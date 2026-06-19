@@ -1,0 +1,113 @@
+# Project Log — thinking traces
+
+The *why* behind the project's current state. Newest entries first. `README.md` holds the
+current state; this file holds the reasoning, alternatives, and research that produced it.
+
+---
+
+## 2026-06-20 — Deep research: GTK4 stack, terminal options, Miller-columns design
+
+Goal of this round: validate the GTK4 direction with concrete libraries — check forgetty's
+status, find GTK4 libs to use or learn from, and pull in any useful Miller-columns research
+— then turn it into a real architecture and phasing.
+
+### Findings
+
+**`euclio/fm` is the key discovery.** A Rust + GTK4 + relm4 file manager that *already
+implements Miller columns*, **MIT-licensed**, ~245★, 143 commits, early-stage ("manipulating
+important files with it risks data loss"). Uses `libpanel`, `libadwaita`, `GtkSourceView`. No
+terminal. This is a far better starting point than porting Pantheon's Vala/GTK3 — same
+language, same toolkit, same view paradigm, permissive license. Pantheon Files drops to a
+*secondary* behavioral reference.
+
+**Terminal embedding — VTE4 first, Ghostty later.**
+- `libghostty-rs` (Uzaaft) — Rust FFI + safe API for libghostty-vt, but renders via
+  **macroquad**, not GTK. So it gives the VT *engine* in Rust but no GTK widget; we'd render
+  cells to a GTK surface ourselves (significant work).
+- `forgetty` (vikgmdev) — the one GTK4 + Ghostty terminal, but **daemon-architected** and of
+  unknown/early maturity. Embedding a daemon-client terminal into our process is awkward.
+- The libghostty ecosystem skews to SwiftUI/AppKit and Flutter; **GTK4 + Ghostty is
+  under-served.**
+- `VTE4` (vte 0.80, GTK4) is mature, LGPL, and proven in Rust+GTK4 (e.g. OxTerm with tabs +
+  split panes).
+- → Decision: ship the MVP terminal on **VTE4** behind a `TerminalBackend` trait, and swap to
+  a Ghostty backend later when forgetty/libghostty-rs (or a GTK renderer over libghostty-vt)
+  is ready. Do not block the project on Ghostty.
+
+**Widget correctness.** `GtkColumnView` is a *table-with-columns* widget — **not** Miller
+columns. Miller columns = a horizontal stack of `GtkListView`s, one per directory level. Each
+list should be backed by **`GtkDirectoryList`**, a `GListModel` that enumerates a directory
+asynchronously and updates live via a file monitor — this hands us async loading + inotify
+for free. `GtkListView` virtualizes rows, so large directories are fine.
+
+**Miller-columns UX research.**
+- One level per column aligns with **Hick's Law** (fewer choices → faster decisions) and the
+  **7±2** working-memory limit — keep columns scannable.
+- Known failure mode: deep nesting packs in more columns until each is too narrow, forcing
+  horizontal scroll. Finder's fix: **fixed/min column width + auto-scroll** to keep the
+  active + preview columns visible. We adopt that.
+- There's research on Miller columns for **graph / knowledge-base navigation** (e.g. library
+  interfaces over knowledge graphs), not just file trees — fuel for the longer-term
+  "insightful navigator" goal (follow symlinks, tags, or relations as columns).
+
+### Architecture & phasing rationale
+- Navigation state modeled as a **path (list of selected entries)**; columns are a pure
+  function of that path → predictable and fully keyboard-driveable. Selecting an entry
+  truncates columns to the right and appends the next column (dir) or a preview pane (file).
+- **Fork-vs-scratch:** lean toward forking / heavily borrowing from `euclio/fm` (MIT) for the
+  column core, since it already solves the hard part; decide for real after a Phase-0 spike.
+  We're read-mostly, so fm's "data loss" caveat (file ops) matters less to us.
+- Phase 0 exists specifically to **re-validate native Wayland kinetic scroll feel** on
+  GtkListView before investing — that feel is the whole reason GPUI was set aside.
+
+See the README for the resulting architecture and roadmap.
+
+---
+
+## 2026-06-19 — Initial exploration and framework decision
+
+Starting question: is a sleek, Finder-style column file browser realistic to build on
+Linux, and how — Electron-wrapping yazi, or something else?
+
+**Rejected wrapping yazi.** Its DDS IPC coordinates *running* yazi instances; it's not a
+headless backend API. The only reusable part (directory listing) is trivial (`std::fs`); the
+hard parts (thumbnails, mounts/trash, file ops, inotify, drag-drop) don't exist in yazi in
+reusable form.
+
+**Existing GUI apps tried and rejected** by the user: Pantheon Files (the one Linux manager
+with a real column view) and COSMIC Files (column view still only a feature request) — neither
+felt right.
+
+**libghostty turned out to be embeddable now** (not just the VT parser, as Hashimoto's older
+essay implied): cmux (macOS), forgetty (GTK4), GPUI+Ghostty, and ghostty-web (Ghostty VT in
+WASM, rendered in a DOM). So Ghostty can be embedded natively or in a webview; you pair its
+engine with a renderer.
+
+**Architecture matrix considered** (navigator × terminal, each native or web):
+- A. All-native GTK4 — best Wayland scroll feel, most cohesive. ← chosen
+- B. All-native GPUI (+ gpui-component) — highest visual ceiling, but blocked by Wayland
+  scroll (below).
+- C. Native shell + webview navigator + native terminal — worst hybrid (WebKitGTK feel-tax
+  *and* native↔web bridge pain). Dropped.
+- D. All-web in one DOM (Electron + ghostty-web) — cleanest *web* integration, but heavy and
+  not native feel.
+
+**Tauri rejected:** its most-cited weakness is Linux/WebKitGTK — the weakest engine, unpinnable,
+worst at exactly the "smooth feel" things (scrolling, `backdrop-filter`, fonts). For a
+Linux-only, feel-driven app that lands squarely on us.
+
+**The deciding factor — Wayland scroll feel.** On Wayland the *toolkit* owns scroll physics.
+GTK4 is the reference implementation; GPUI doesn't match native scroll yet — a tracked gap
+([zed#14473](https://github.com/zed-industries/zed/issues/14473), plus #10081/#45857/#17230).
+The user had already felt GPUI's non-native scroll. The fix,
+[PR #55857](https://github.com/zed-industries/zed/pull/55857), is *implemented* (tests + demo
+video 2026-06-19) but **stalled**: opened 2026-05-06 by a first-time contributor with zero
+maintainer reviews after ~6 weeks. Realistically months from merging, and GPUI is pre-1.0
+(git pin) regardless. → GPUI is a "watch this PR," not a bet.
+
+**GPUI licensing note:** the `gpui` crate is **Apache-2.0** (verified in its `Cargo.toml`),
+separate from the Zed app's GPL-3.0; `gpui-component` (longbridge) adds virtualized List/Table
++ dock layout. Genuinely attractive once the scroll gap closes.
+
+**Decision:** build on **GTK4 + Rust**. Native Wayland scroll feel is the load-bearing
+requirement and GTK4 is the gold standard.
