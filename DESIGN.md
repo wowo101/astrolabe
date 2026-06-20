@@ -12,6 +12,25 @@ our habits — whichever restores coherence. Record the change here, and the rea
 
 ---
 
+## North star
+
+space-explorer is **an explorer for the digital space that is your computer** — not a file
+manager. A file manager is for *operating on files*; an explorer is for *comprehending and
+moving through a space*. Three faculties, unified:
+
+- **Navigation** — seeing where you are and moving through the hierarchy (later: graphs —
+  symlinks, tags, relations). The columns + breadcrumb.
+- **Insight** — understanding the *shape* of the space: sizes, counts, what's where. The
+  per-column summaries today; the treemap (P7) as the spatial view.
+- **Action** — doing things *in* a place (the cwd) and *on* a selection (targets), as
+  recorded commands. The command surface.
+
+These aren't three tools bolted together; they're three views of one space and one state
+(P2). The test for any feature: does it make the machine's space more *comprehensible and
+navigable*? If it's only file-ops, it probably belongs in the terminal (P3 scope).
+
+---
+
 ## Principles
 
 ### P1 — Native feel is the soul
@@ -59,6 +78,10 @@ The history transcript is the record of *commands* (typed, or GUI mutations rend
 commands) — not of navigation, and not raw shell scrollback. This is why it reads like a
 chat: each entry is an intentional act and its result.
 
+The transcript is a **closable layer**: the command line (path bar + input) is always
+present — cheap, always useful — but the scrollback can be shed when you just want to act and
+watch the files update below. History is optional context, not the always-on surface.
+
 ### P6 — Selection is the action target
 What's selected is *what an action operates on*. Single-selection = preview + a thing to
 descend into. **Multi-selection = a set to act on, and is terminal** — selecting several
@@ -68,6 +91,20 @@ once). *Implemented:* `GtkMultiSelection`; plain click = single (descend), Ctrl/
 preview pane. *Open:* keyboard range-extend (Shift-`j`/`k`); surfacing the set elsewhere
 (console/breadcrumb "N selected"); and **how a multi-selection is represented in the treemap**
 (P7) — the selected set as highlighted regions, a lens for "compare/scope these".
+
+### P7 — The treemap is another view of the same state
+Disk-usage as a treemap isn't a separate mode; it's a **spatial projection of the same
+location + selection state** (P2). Size becomes area, so you *see* where the weight is — the
+"insight" faculty made visual.
+
+- A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
+  becomes spatial: "these three, against everything else."
+- The treemap can also *drive* selection (rubber-band a region → select those files) and
+  *scope* it ("treemap of just the selected set"), making it a lens for compare/scope, not a
+  static chart.
+
+*Status:* not built (Phase 4). Captured now because multiselect (P6) raised the question of
+how a set is represented beyond a column — and the answer shapes both.
 
 ---
 

@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Multiselect, closable history, and the north star
+
+Built multiselect (P6) and immediately, looking at it, two things surfaced — the loop working:
+
+- **Multiselect** (`GtkMultiSelection`): plain click stays single-select-and-descend; Ctrl/Shift
+  build a set; >1 collapses the columns to the right and shows a "N items / total size" summary in
+  the preview pane (terminal, non-navigating). Keyboard range-extend deferred (the column nav keys
+  are eaten by the app's capture controller — needs explicit wiring).
+- **Closable history.** First cut toggled the whole console; the user corrected: *the command line
+  stays, only the history closes.* That's the better cut — the input + path bar are cheap and
+  always useful; the scrollback is the layer you shed. So the toggle hides only the transcript and
+  drops the region's fixed height, shrinking it to the input. Captured as P5's "closable layer".
+- **North star.** The clarifications crystallized the framing: this is **an explorer for the digital
+  space of the computer**, not a file manager — navigation + insight + action as three views of one
+  state. Added as DESIGN.md's north star, with the feature test: does it make the space more
+  comprehensible/navigable, or is it just file-ops (→ terminal)?
+- **Treemap ↔ multiselect (P7).** Multiselect raised "how is a set represented beyond a column?" The
+  answer — highlighted regions in the treemap, which can also drive/scope selection — is the same
+  single-source-of-truth state (P2) shown spatially. Captured for Phase 4.
+
+---
+
 ## 2026-06-20 — Formalizing the process and the principles (DESIGN.md)
 
 A meta-step. The navigation/mutation distinction that fell out of the "should GUI actions be

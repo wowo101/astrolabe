@@ -15,6 +15,7 @@ const HEIGHT: i32 = 320;
 pub struct Console {
     pub widget: gtk::Box,
     pub input: gtk::TextView,
+    history: gtk::ScrolledWindow,
     transcript: gtk::Box,
     hint: gtk::Label,
 }
@@ -116,6 +117,7 @@ impl Console {
         Console {
             widget,
             input,
+            history: scroller,
             transcript,
             hint,
         }
@@ -137,6 +139,13 @@ impl Console {
         let label = entry_label(text);
         label.add_css_class("console-out");
         self.push(&label);
+    }
+
+    /// Show/hide the history transcript. The command line (path bar + input)
+    /// stays; only the scrollback collapses, shrinking the region to the input.
+    pub fn set_history_visible(&self, show: bool) {
+        self.history.set_visible(show);
+        self.widget.set_height_request(if show { HEIGHT } else { -1 });
     }
 
     fn push(&self, child: &impl IsA<gtk::Widget>) {

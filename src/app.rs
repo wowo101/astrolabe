@@ -93,6 +93,10 @@ pub enum AppMsg {
     /// Force the terminal to the current folder (discard input + cd).
     #[cfg(feature = "terminal")]
     CatchUp,
+    /// Show/hide the history transcript (the scrollback is a layer, not always
+    /// wanted); the command line itself stays.
+    #[cfg(feature = "console")]
+    ToggleHistory(bool),
     /// A command was submitted in the console input.
     #[cfg(feature = "console")]
     RunCommand(String),
@@ -348,11 +352,24 @@ impl SimpleComponent for App {
         #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
         widgets.outer.append(&model.breadcrumb);
 
-        // The console command surface sits above the browser (fixed height).
+        // The console command surface sits above the browser (fixed height), and
+        // is a toggleable layer — a header button shows/hides it.
         #[cfg(feature = "console")]
-        widgets
-            .outer
-            .insert_child_after(&model.console.widget, Some(&widgets.header_bar));
+        {
+            widgets
+                .outer
+                .insert_child_after(&model.console.widget, Some(&widgets.header_bar));
+
+            let toggle = gtk::ToggleButton::new();
+            toggle.set_icon_name("utilities-terminal-symbolic");
+            toggle.set_tooltip_text(Some("Toggle command history"));
+            toggle.set_active(true);
+            let input = sender.input_sender().clone();
+            toggle.connect_toggled(move |b| {
+                let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
+            });
+            widgets.header_bar.pack_start(&toggle);
+        }
 
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
@@ -550,6 +567,13 @@ impl SimpleComponent for App {
                 if Some(&path) != self.nav.deepest().as_ref() {
                     self.go_to(&path, &sender);
                 }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ToggleHistory(show) => {
+                self.console.set_history_visible(show);
+                // The command line stays; keep the input ready to type.
+                self.console.input.grab_focus();
             }
 
             #[cfg(feature = "console")]

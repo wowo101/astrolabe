@@ -179,6 +179,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**
       (the columns *are* the cwd); other FS changes reflect in the columns via the live monitor.
       Still a one-shot capture (no live streaming) and no ANSI *colour* yet — both are refinements.
+- [x] History is a **closable layer** (header toggle): the command line (path bar + input) stays,
+      only the scrollback collapses — shrinking the region to the input. History is optional
+      context, not the always-on surface (`DESIGN.md` P5).
 - [ ] Extend the seam bar into a **powerline** carrying path (breadcrumb) + git + time.
       (The old "slim live prompt + transient prompt" idea is obsolete under the command-surface
       design: there's no separate shell prompt to slim — the input *is* the prompt and history is
