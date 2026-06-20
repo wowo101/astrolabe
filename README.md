@@ -85,12 +85,21 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 
 ## Project layout
 
+- `src/app.rs` — root component; coordinates the column stack, preview, and terminal. Owns
+  `NavState` (the single source of truth: one directory per column + focused index); columns are
+  kept in sync with it.
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
-  file-monitor updates), dirs-first sort, select-to-emit.
-- `src/app.rs` — the column stack (`FactoryVecDeque`) + select-to-append/truncate navigation
-  + auto-scroll-right on new column.
-- `src/terminal.rs` — VTE pane behind the `terminal` feature (the future `TerminalBackend` seam).
+  file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
+  (`desired` + `SelectionCause`).
+- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon +
+  metadata footer.
+- `src/terminal.rs` — `TerminalBackend` trait + the VTE implementation (`terminal` feature).
+- `src/ghostty.rs` — reads the user's Ghostty config/theme (`syntax`/`terminal` look).
+- `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`).
 - `src/main.rs` — boot.
+
+Tests: `mise exec -- cargo test` (and `--features terminal,syntax` for the gated ones) — pure
+logic only (path chains, config parsing, formatting), no display server needed.
 
 ## Roadmap
 
