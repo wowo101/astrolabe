@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Refactor P2: simpler selection model (SelectionCause)
+
+Replaced the three-flag selection logic (`suppress` + `desired` + `desired_emit`) with two
+fields: `desired: Option<PathBuf>` and `cause: SelectionCause { User, Programmatic }`. The
+selection-changed handler swallows the *echo* of our own programmatic selection (when
+`cause == Programmatic` and the new selection equals `desired`); anything else is the user's
+intent (sets `desired`, `cause = User`, emits). `apply_desired` just re-selects `desired`; the
+handler decides emit-vs-swallow from `cause` — so persistence of a user selection re-emits (the
+preview follows), while the terminal highlight stays silent. Keyboard moves set `cause = User`
+first. Drops one `Rc<Cell>` and the entangled boolean; same behavior, clearer rule.
+
+---
+
 ## 2026-06-20 — Refactor P1: NavState as the single source of truth
 
 Per the architecture review. Replaced the four hand-synced, partly terminal-gated state fields

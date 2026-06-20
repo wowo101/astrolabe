@@ -30,20 +30,26 @@ pub struct ColumnInit {
     pub show_hidden: Rc<Cell<bool>>,
 }
 
+/// How the current `desired` selection was chosen. User selections emit a
+/// navigation; programmatic ones (terminal reverse-sync) are silent so they
+/// don't loop back as a user action.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SelectionCause {
+    User,
+    Programmatic,
+}
+
 #[derive(Debug)]
 pub struct Column {
     selection: gtk::SingleSelection,
     filter: gtk::CustomFilter,
     index: DynamicIndex,
     list_view: Option<gtk::ListView>,
-    /// Set while we select an entry programmatically, so the selection-changed
-    /// handler doesn't mistake it for a user action and emit a navigation.
-    suppress: Rc<Cell<bool>>,
-    /// The path we want selected, re-applied as the (async/live) model changes.
+    /// The path we want selected, re-applied as the (async/live) model changes
+    /// so a refresh or a mid-load click doesn't drop the highlight/preview.
     desired: Rc<RefCell<Option<PathBuf>>>,
-    /// Whether re-applying `desired` should emit (true for user selections,
-    /// false for the terminal-driven highlight, which must not loop back).
-    desired_emit: Rc<Cell<bool>>,
+    /// How `desired` was chosen — decides whether re-applying it emits.
+    cause: Rc<Cell<SelectionCause>>,
 }
 
 #[derive(Debug)]
@@ -130,9 +136,8 @@ impl FactoryComponent for Column {
             filter,
             index: index.clone(),
             list_view: None,
-            suppress: Rc::new(Cell::new(false)),
             desired: Rc::new(RefCell::new(None)),
-            desired_emit: Rc::new(Cell::new(true)),
+            cause: Rc::new(Cell::new(SelectionCause::User)),
         }
     }
 
@@ -193,29 +198,35 @@ impl FactoryComponent for Column {
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());
 
-        // Selecting an entry (mouse or keyboard) drives navigation — unless we
-        // set the selection ourselves to follow the terminal.
+        // Selecting an entry drives navigation. We swallow the echo of our own
+        // programmatic (terminal) selection so it doesn't loop back; everything
+        // else is treated as the user's intent.
         {
             let sender = sender.clone();
             let index = self.index.clone();
-            let suppress = self.suppress.clone();
             let desired = self.desired.clone();
-            let desired_emit = self.desired_emit.clone();
+            let cause = self.cause.clone();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
-                    if suppress.get() {
-                        return;
-                    }
                     let Some(info) = selection.selected_item().and_downcast::<gio::FileInfo>()
                     else {
                         return;
                     };
                     let file = crate::util::file_of(&info)
                         .expect("GtkDirectoryList sets the standard::file attribute");
-                    if let Some(path) = file.path() {
-                        *desired.borrow_mut() = Some(path);
+                    let path = file.path();
+
+                    let echo = {
+                        let want = desired.borrow();
+                        cause.get() == SelectionCause::Programmatic
+                            && path.as_deref() == want.as_deref()
+                    };
+                    if echo {
+                        return;
                     }
-                    desired_emit.set(true);
+
+                    *desired.borrow_mut() = path;
+                    cause.set(SelectionCause::User);
                     let is_dir = info.file_type() == gio::FileType::Directory;
                     let _ = sender.output(ColumnOutput::Selected {
                         index: index.current_index(),
@@ -230,12 +241,10 @@ impl FactoryComponent for Column {
         {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
-            let desired_emit = self.desired_emit.clone();
-            let suppress = self.suppress.clone();
             self.selection
                 .connect_items_changed(move |selection, _, _, _| {
                     update_header(selection, &header);
-                    apply_desired(selection, &desired, &desired_emit, &suppress);
+                    apply_desired(selection, &desired);
                 });
         }
 
@@ -257,6 +266,7 @@ impl FactoryComponent for Column {
                 } else {
                     (current as i64 + delta as i64).clamp(0, n as i64 - 1) as u32
                 };
+                self.cause.set(SelectionCause::User);
                 self.selection.set_selected(new);
                 if let Some(list_view) = &self.list_view {
                     list_view.scroll_to(new, gtk::ListScrollFlags::empty(), None);
@@ -266,6 +276,7 @@ impl FactoryComponent for Column {
                 if self.selection.n_items() > 0
                     && self.selection.selected() == gtk::INVALID_LIST_POSITION
                 {
+                    self.cause.set(SelectionCause::User);
                     self.selection.set_selected(0);
                 }
             }
@@ -280,27 +291,17 @@ impl FactoryComponent for Column {
             #[cfg(feature = "terminal")]
             ColumnInput::SelectChild(path) => {
                 *self.desired.borrow_mut() = Some(path);
-                self.desired_emit.set(false);
-                apply_desired(
-                    &self.selection,
-                    &self.desired,
-                    &self.desired_emit,
-                    &self.suppress,
-                );
+                self.cause.set(SelectionCause::Programmatic);
+                apply_desired(&self.selection, &self.desired);
             }
         }
     }
 }
 
-/// Re-select the desired path if the model no longer has it selected. Emits a
-/// real selection (so the preview/columns follow) for user selections, or a
-/// suppressed one for the terminal-driven highlight.
-fn apply_desired(
-    selection: &gtk::SingleSelection,
-    desired: &Rc<RefCell<Option<PathBuf>>>,
-    desired_emit: &Rc<Cell<bool>>,
-    suppress: &Rc<Cell<bool>>,
-) {
+/// Re-select the desired path if the model no longer has it selected. The
+/// selection-changed handler decides whether that re-selection emits (user
+/// `desired`) or is swallowed (programmatic `desired`), based on `cause`.
+fn apply_desired(selection: &gtk::SingleSelection, desired: &Rc<RefCell<Option<PathBuf>>>) {
     let Some(want) = desired.borrow().clone() else {
         return;
     };
@@ -314,13 +315,7 @@ fn apply_desired(
             .and_then(|info| crate::util::file_of(&info))
             .and_then(|file| file.path());
         if path.as_deref() == Some(want.as_path()) {
-            if desired_emit.get() {
-                selection.set_selected(i);
-            } else {
-                suppress.set(true);
-                selection.set_selected(i);
-                suppress.set(false);
-            }
+            selection.set_selected(i);
             return;
         }
     }
