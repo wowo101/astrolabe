@@ -5,7 +5,10 @@
 //! `gio::File` for a row via the synthetic `"standard::file"` attribute that
 //! `GtkDirectoryList` attaches to each `GFileInfo`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+#[cfg(feature = "terminal")]
+use std::cell::RefCell;
+#[cfg(feature = "terminal")]
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -21,23 +24,30 @@ const WIDTH: i32 = 240;
 pub struct Column {
     selection: gtk::SingleSelection,
     index: DynamicIndex,
+    list_view: Option<gtk::ListView>,
     /// Set while we select an entry programmatically, so the selection-changed
-    /// handler doesn't mistake it for a user click and emit a navigation.
+    /// handler doesn't mistake it for a user action and emit a navigation.
     suppress: Rc<Cell<bool>>,
     /// A child path to highlight once the (async) directory listing contains it.
+    #[cfg(feature = "terminal")]
     pending: Rc<RefCell<Option<PathBuf>>>,
 }
 
 #[derive(Debug)]
-// `SelectChild` is only ever sent with the `terminal` feature (reverse sync).
-#[cfg_attr(not(feature = "terminal"), allow(dead_code))]
 pub enum ColumnInput {
-    /// Highlight the row for this child path (used when the terminal cd's and
-    /// the navigator follows). Highlights without emitting a selection.
+    /// Move the selection by a delta (keyboard up/down); emits a selection.
+    MoveSelection(i32),
+    /// Select the first entry if nothing is selected (entering a column).
+    SelectFirst,
+    /// Give the list keyboard focus.
+    GrabFocus,
+    /// Highlight the row for this child path *without* emitting (terminal reverse
+    /// sync, so following the shell's cwd doesn't loop back as a navigation).
+    #[cfg(feature = "terminal")]
     SelectChild(PathBuf),
 }
 
-/// Emitted when the user selects an entry in this column.
+/// Emitted when an entry in this column becomes selected.
 #[derive(Debug)]
 pub enum ColumnOutput {
     Selected {
@@ -92,7 +102,9 @@ impl FactoryComponent for Column {
         Column {
             selection,
             index: index.clone(),
+            list_view: None,
             suppress: Rc::new(Cell::new(false)),
+            #[cfg(feature = "terminal")]
             pending: Rc::new(RefCell::new(None)),
         }
     }
@@ -146,9 +158,10 @@ impl FactoryComponent for Column {
         let widgets = view_output!();
         widgets.list_view.set_factory(Some(&factory));
         widgets.list_view.set_model(Some(&self.selection));
+        self.list_view = Some(widgets.list_view.clone());
 
-        // Selecting an entry (mouse click or keyboard) drives navigation —
-        // unless we set the selection ourselves to follow the terminal.
+        // Selecting an entry (mouse or keyboard) drives navigation — unless we
+        // set the selection ourselves to follow the terminal.
         let sender = sender.clone();
         let index = self.index.clone();
         let suppress = self.suppress.clone();
@@ -174,18 +187,47 @@ impl FactoryComponent for Column {
 
         // The directory loads asynchronously, so retry any pending highlight as
         // items arrive.
-        let pending = self.pending.clone();
-        let suppress = self.suppress.clone();
-        self.selection
-            .connect_items_changed(move |selection, _, _, _| {
-                apply_pending(selection, &pending, &suppress);
-            });
+        #[cfg(feature = "terminal")]
+        {
+            let pending = self.pending.clone();
+            let suppress = self.suppress.clone();
+            self.selection
+                .connect_items_changed(move |selection, _, _, _| {
+                    apply_pending(selection, &pending, &suppress);
+                });
+        }
 
         widgets
     }
 
     fn update(&mut self, msg: Self::Input, _sender: FactorySender<Self>) {
         match msg {
+            ColumnInput::MoveSelection(delta) => {
+                let n = self.selection.n_items();
+                if n == 0 {
+                    return;
+                }
+                let current = self.selection.selected();
+                let new = if current == gtk::INVALID_LIST_POSITION {
+                    0
+                } else {
+                    (current as i64 + delta as i64).clamp(0, n as i64 - 1) as u32
+                };
+                self.selection.set_selected(new);
+            }
+            ColumnInput::SelectFirst => {
+                if self.selection.n_items() > 0
+                    && self.selection.selected() == gtk::INVALID_LIST_POSITION
+                {
+                    self.selection.set_selected(0);
+                }
+            }
+            ColumnInput::GrabFocus => {
+                if let Some(list_view) = &self.list_view {
+                    list_view.grab_focus();
+                }
+            }
+            #[cfg(feature = "terminal")]
             ColumnInput::SelectChild(path) => {
                 *self.pending.borrow_mut() = Some(path);
                 apply_pending(&self.selection, &self.pending, &self.suppress);
@@ -196,6 +238,7 @@ impl FactoryComponent for Column {
 
 /// Select the row whose file matches the pending child path, if present in the
 /// model yet. Suppresses the selection-changed → navigation echo.
+#[cfg(feature = "terminal")]
 fn apply_pending(
     selection: &gtk::SingleSelection,
     pending: &Rc<RefCell<Option<PathBuf>>>,

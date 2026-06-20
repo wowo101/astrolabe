@@ -16,15 +16,17 @@ use std::path::PathBuf;
 
 use relm4::adw;
 use relm4::factory::FactoryVecDeque;
-use relm4::gtk::{self, gio, prelude::*};
+use relm4::gtk::{self, gio, glib, prelude::*};
 use relm4::prelude::*;
 
-#[cfg(feature = "terminal")]
-use crate::column::ColumnInput;
-use crate::column::{Column, ColumnOutput};
+use crate::column::{Column, ColumnInput, ColumnOutput};
+use crate::preview::PreviewPane;
 
 pub struct App {
     columns: FactoryVecDeque<Column>,
+    preview: PreviewPane,
+    /// Index of the column the keyboard currently acts on.
+    focused_col: usize,
     #[cfg(feature = "terminal")]
     root_path: PathBuf,
     /// Deepest directory currently shown — the sync anchor for the terminal.
@@ -37,6 +39,15 @@ pub struct App {
     terminal: crate::terminal::TerminalPane,
 }
 
+/// Keyboard navigation directions (arrows or vim hjkl).
+#[derive(Debug)]
+pub enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Debug)]
 pub enum AppMsg {
     /// An entry was selected in the column at `index`.
@@ -45,6 +56,8 @@ pub enum AppMsg {
         file: gio::File,
         is_dir: bool,
     },
+    /// Keyboard navigation within/between columns.
+    Nav(Nav),
     /// The shell reported a new working directory (terminal → navigator).
     #[cfg(feature = "terminal")]
     TerminalCd(PathBuf),
@@ -118,19 +131,25 @@ impl SimpleComponent for App {
 
                 adw::HeaderBar {},
 
-                #[name = "columns_scroller"]
-                gtk::ScrolledWindow {
-                    add_css_class: "columns-pane",
+                #[name = "main_area"]
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
                     set_vexpand: true,
-                    set_hexpand: true,
-                    set_hscrollbar_policy: gtk::PolicyType::Automatic,
-                    set_vscrollbar_policy: gtk::PolicyType::Never,
 
-                    #[local_ref]
-                    columns_box -> gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 0,
-                        add_css_class: "columns",
+                    #[name = "columns_scroller"]
+                    gtk::ScrolledWindow {
+                        add_css_class: "columns-pane",
+                        set_vexpand: true,
+                        set_hexpand: true,
+                        set_hscrollbar_policy: gtk::PolicyType::Automatic,
+                        set_vscrollbar_policy: gtk::PolicyType::Never,
+
+                        #[local_ref]
+                        columns_box -> gtk::Box {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_spacing: 0,
+                            add_css_class: "columns",
+                        },
                     },
                 },
             }
@@ -168,6 +187,8 @@ impl SimpleComponent for App {
 
         let mut model = App {
             columns,
+            preview: PreviewPane::new(),
+            focused_col: 0,
             #[cfg(feature = "terminal")]
             root_path: root_path.clone(),
             #[cfg(feature = "terminal")]
@@ -187,6 +208,10 @@ impl SimpleComponent for App {
             .guard()
             .push_back(gio::File::for_path(&root_path));
 
+        // The preview pane sits to the right of the columns (hidden until a file
+        // is selected).
+        widgets.main_area.append(&model.preview.widget);
+
         // When a new column widens the content, scroll right to reveal it.
         widgets
             .columns_scroller
@@ -196,13 +221,13 @@ impl SimpleComponent for App {
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
         {
-            // The explorer pane shares the terminal's background.
+            // The explorer + preview panes share the terminal's background.
             relm4::set_global_css(&format!(
-                ".columns-pane, .column, .column listview {{ background-color: {}; }}",
+                ".columns-pane, .column, .column listview, .preview {{ background-color: {}; }}",
                 look.background
             ));
 
-            widgets.outer.remove(&widgets.columns_scroller);
+            widgets.outer.remove(&widgets.main_area);
             let paned = gtk::Paned::new(gtk::Orientation::Vertical);
             paned.add_css_class("split");
             paned.set_vexpand(true);
@@ -210,11 +235,40 @@ impl SimpleComponent for App {
             paned.set_resize_start_child(true);
             paned.set_resize_end_child(false);
             paned.set_shrink_end_child(false);
-            paned.set_start_child(Some(&widgets.columns_scroller));
+            paned.set_start_child(Some(&widgets.main_area));
             paned.set_end_child(Some(&model.terminal.widget));
             paned.set_position(440);
             widgets.outer.append(&paned);
         }
+
+        // Keyboard navigation, scoped to the columns area so it never intercepts
+        // typing in the terminal pane (which lives outside `main_area`).
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let input = sender.input_sender().clone();
+            keys.connect_key_pressed(move |_, keyval, _, _| {
+                use gtk::gdk::Key;
+                let nav = match keyval {
+                    Key::Down | Key::j => Some(Nav::Down),
+                    Key::Up | Key::k => Some(Nav::Up),
+                    Key::Right | Key::l => Some(Nav::Right),
+                    Key::Left | Key::h => Some(Nav::Left),
+                    _ => None,
+                };
+                match nav {
+                    Some(direction) => {
+                        let _ = input.send(AppMsg::Nav(direction));
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            });
+        }
+        widgets.main_area.add_controller(keys);
+
+        // Focus the first column so the keyboard works without a click first.
+        model.columns.send(0, ColumnInput::GrabFocus);
 
         ComponentParts { model, widgets }
     }
@@ -226,6 +280,7 @@ impl SimpleComponent for App {
                 file,
                 is_dir,
             } => {
+                self.focused_col = index;
                 {
                     let mut guard = self.columns.guard();
                     while guard.len() > index + 1 {
@@ -234,6 +289,13 @@ impl SimpleComponent for App {
                     if is_dir {
                         guard.push_back(file.clone());
                     }
+                }
+
+                // A directory opens a new column; a file shows a preview instead.
+                if is_dir {
+                    self.preview.hide();
+                } else {
+                    self.preview.show(&file);
                 }
 
                 // Keep our mirror + the terminal in sync with the selection.
@@ -253,6 +315,33 @@ impl SimpleComponent for App {
                     if let Some(dir) = new_dir {
                         self.active_dir = dir.clone();
                         self.terminal.set_directory(&dir);
+                    }
+                }
+            }
+
+            AppMsg::Nav(direction) => {
+                let n_cols = self.columns.len();
+                match direction {
+                    Nav::Down => {
+                        self.columns
+                            .send(self.focused_col, ColumnInput::MoveSelection(1));
+                    }
+                    Nav::Up => {
+                        self.columns
+                            .send(self.focused_col, ColumnInput::MoveSelection(-1));
+                    }
+                    Nav::Right => {
+                        if self.focused_col + 1 < n_cols {
+                            self.focused_col += 1;
+                            self.columns.send(self.focused_col, ColumnInput::SelectFirst);
+                            self.columns.send(self.focused_col, ColumnInput::GrabFocus);
+                        }
+                    }
+                    Nav::Left => {
+                        if self.focused_col > 0 {
+                            self.focused_col -= 1;
+                            self.columns.send(self.focused_col, ColumnInput::GrabFocus);
+                        }
                     }
                 }
             }

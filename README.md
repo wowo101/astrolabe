@@ -4,12 +4,12 @@ A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column v
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phase 0 **complete**; terminal integration prototyped and feeling natural. The VTE
-> pane matches the user's Ghostty (font/colors/padding, read live from the Ghostty config),
-> starts at a clean fish prompt, shares one cohesive background with the explorer pane, and
-> stays cwd-synced both ways — incrementally, with the followed path highlighted, and without
-> clobbering a half-typed command line — in a resizable split. Next: Phase 1 (preview + keyboard
-> nav). This file is the *current state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
+> **Status:** Phases 0–1 done. A GTK4/Rust Miller-column navigator: keyboard (arrows + `hjkl`)
+> and mouse navigation, a file preview pane (image / text / metadata), and an optional embedded
+> terminal that matches the user's Ghostty, starts at a clean fish prompt, and stays cwd-synced
+> both ways (incremental, path highlighted, won't clobber typing) in a resizable split. Next:
+> Phase 2 leftovers (terminal "catch up", `TerminalBackend` trait) and Phase 3 polish. This file
+> is the *current state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
 
 ## What it is
 
@@ -105,9 +105,10 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
 
 **Phase 1 — Core column navigator (MVP)**
-- [ ] Horizontal column stack: select → truncate-right → append next column.
-- [ ] Keyboard nav + path state + horizontal auto-scroll with fixed column widths.
-- [ ] File preview column (text / image / metadata).
+- [x] Horizontal column stack: select → truncate-right → append next column.
+- [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
+      scoped to the columns so it never intercepts terminal typing.
+- [x] File preview pane: image (`GdkTexture`), text (UTF-8, capped), else metadata.
 
 **Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
 - [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only
@@ -118,11 +119,14 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Resizable vertical split (`gtk::Paned`) with a 1px divider matching the column
       separators; list padding (horizontal inset + top).
 - [x] Smarter cd: skip the auto-cd while the command line has unsubmitted input.
+- [ ] Terminal "catch up" action: discard the current input and jump to the navigator's dir
+      (the manual override for when smart-cd is holding back).
 - [ ] Promote `TerminalPane` to a `TerminalBackend` trait (the VTE→Ghostty seam).
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
+- [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
 - [ ] Scroll feel: tune kinetic speedup, and add a macOS-style overscroll **bounce** at
       boundaries. GTK4 has no built-in rubber-band (only a subtle edge undershoot shadow), so
       this is custom: a scroll controller detecting overscroll past the adjustment bounds +

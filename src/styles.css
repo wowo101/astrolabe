@@ -14,6 +14,14 @@
     padding: 12px;
 }
 
+/* File preview pane: a column-like separator on its left, and some text inset. */
+.preview {
+    border-left: 1px solid alpha(currentColor, 0.12);
+}
+.preview-text {
+    padding: 8px;
+}
+
 /* Make the columns/terminal split divider match the column separators (1px). */
 paned.split > separator {
     min-width: 1px;

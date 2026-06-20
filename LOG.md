@@ -5,6 +5,36 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Phase 1: file preview pane + keyboard navigation
+
+**Preview pane** (`preview.rs`, plain `PreviewPane` struct like `TerminalPane`): a fixed-width
+pane to the right of the columns (in a new `main_area` HBox), hidden until a file is selected.
+On a file selection it queries the file info and shows: image (`gdk::Texture::from_file` →
+`Picture`), text (UTF-8, capped at 256 KB; strict so binary falls through), or a metadata grid
+(name/type/size/modified). Shares the terminal background and gets a left separator. (Avoided
+`ContentFit`/`Picture` v4_8 builder — not in our gtk feature set; `Picture::new()` scales by
+default.)
+
+**Keyboard navigation:** columns gained `MoveSelection(delta)`, `SelectFirst`, `GrabFocus`
+inputs. An `EventControllerKey` on `main_area` (capture phase) maps arrows + vim `hjkl` to
+`AppMsg::Nav`: up/down move the selection within `focused_col` (emitting a normal selection, so
+preview/columns/terminal all follow); right/left move between columns (right does SelectFirst +
+GrabFocus on the next column). Scoping the controller to `main_area` — not the window — is what
+keeps it from stealing `hjkl` while typing in the terminal (which lives in the paned's other
+child). `focused_col` tracks the active column (set on every selection).
+
+Notes: dropped the `gtk::ListView::scroll_to` call (v4_12-gated, not in our features) — selection
+moves but doesn't auto-scroll-to-visible yet; minor. Startup focus is grabbed on column 0 (may
+need a click if it doesn't take before first map). Verified: both feature configs compile and the
+app launches and stays up with no warnings/criticals; interactive feel (key nav, preview
+rendering) is for the user — screenshotting our window is unreliable here (focus contention with
+the session's own Ghostty).
+
+Backlog captured from testing feedback: terminal "catch up" action (discard input + jump), and
+the split divider still reading slightly thick.
+
+---
+
 ## 2026-06-20 — Fix: forward-cd regression + thin split divider
 
 Testing surfaced that browse→terminal cd had regressed (reverse + highlight still fine).
