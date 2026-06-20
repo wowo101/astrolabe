@@ -1,5 +1,7 @@
 [tools]
 rust = "1.96.0"
+# Required by the `mise run` task runner (task arg parsing / completions).
+usage = "3.5.2"
 
 [tasks.run]
 description = "Run the navigator (no terminal pane)"

@@ -27,6 +27,8 @@ installed — gtk4 + libadwaita):
 
 **Infra:** rustup was present but had no default toolchain; rather than set a system-wide
 default, mise pins Rust 1.96.0 for the project (`mise.toml`) and provides the task runner.
+The `mise run` task runner additionally needs the `usage` CLI (it errors without it), so
+that's pinned in `mise.toml` too and installs automatically.
 
 **Result:** builds clean (after dropping one unused import) and **launches + renders on
 Wayland** (6-second smoke test, no crash, no GLib criticals). The binary stays up and shows

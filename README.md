@@ -78,7 +78,8 @@ mise run check      # type-check
 ```
 
 The first argument is the starting directory (defaults to `.`). mise pins the Rust
-toolchain (1.96.0); no system-wide rustup default is required.
+toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
+default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
 ## Project layout
 
