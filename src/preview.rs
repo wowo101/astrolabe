@@ -1,5 +1,6 @@
-//! File preview pane: shows a selected file's contents (image or text), falling
-//! back to metadata. Hidden when a directory is selected (a column shows instead).
+//! File preview pane: a content area (image / syntax-highlighted text / a generic
+//! icon for anything else) with a compact, always-visible metadata footer.
+//! Hidden when a directory is selected (a column shows instead).
 
 use std::io::Read;
 
@@ -10,11 +11,14 @@ use sourceview5::prelude::*;
 /// Roughly double a regular column (240) so previews have room to breathe.
 const WIDTH: i32 = 480;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
+/// Content inset, matching the columns' list padding.
+const PAD: i32 = 8;
 
 pub struct PreviewPane {
     pub widget: gtk::Box,
     stack: gtk::Stack,
     picture: gtk::Picture,
+    icon: gtk::Image,
     #[cfg(feature = "syntax")]
     source_buffer: sourceview5::Buffer,
     #[cfg(not(feature = "syntax"))]
@@ -37,7 +41,6 @@ impl PreviewPane {
         stack.add_named(&picture, Some("image"));
 
         let text_scroll = gtk::ScrolledWindow::new();
-
         #[cfg(feature = "syntax")]
         let source_buffer = {
             let buffer = sourceview5::Buffer::new(None);
@@ -49,7 +52,7 @@ impl PreviewPane {
             view.set_cursor_visible(false);
             view.set_monospace(true);
             view.set_show_line_numbers(true);
-            view.add_css_class("preview-text");
+            set_text_margins(&view);
             text_scroll.set_child(Some(&view));
             buffer
         };
@@ -60,30 +63,37 @@ impl PreviewPane {
                 .cursor_visible(false)
                 .monospace(true)
                 .build();
-            view.add_css_class("preview-text");
+            set_text_margins(&view);
             let buffer = view.buffer();
             text_scroll.set_child(Some(&view));
             buffer
         };
-
         stack.add_named(&text_scroll, Some("text"));
 
+        // Fallback for files we can't render inline: a big themed icon.
+        let icon = gtk::Image::new();
+        icon.set_pixel_size(64);
+        icon.set_halign(gtk::Align::Center);
+        icon.set_valign(gtk::Align::Center);
+        icon.add_css_class("dim-label");
+        stack.add_named(&icon, Some("none"));
+
+        // Compact metadata footer — always visible, below the content.
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .valign(gtk::Align::Start)
+            .spacing(4)
             .build();
-        meta.set_margin_top(12);
-        meta.set_margin_start(12);
-        meta.set_margin_end(12);
-        stack.add_named(&meta, Some("meta"));
+        meta.add_css_class("preview-meta");
 
         widget.append(&stack);
+        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        widget.append(&meta);
 
         PreviewPane {
             widget,
             stack,
             picture,
+            icon,
             #[cfg(feature = "syntax")]
             source_buffer,
             #[cfg(not(feature = "syntax"))]
@@ -99,18 +109,23 @@ impl PreviewPane {
     pub fn show(&self, file: &gio::File) {
         self.widget.set_visible(true);
 
-        let info = file.query_info(
-            "standard::content-type,standard::size,standard::display-name,time::modified",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        );
+        let info = file
+            .query_info(
+                "standard::content-type,standard::size,standard::display-name,standard::icon,time::modified,time::created",
+                gio::FileQueryInfoFlags::NONE,
+                gio::Cancellable::NONE,
+            )
+            .ok();
         let content_type = info
             .as_ref()
-            .ok()
             .and_then(|i| i.content_type())
             .map(|s| s.to_string())
             .unwrap_or_default();
 
+        // Metadata footer is always populated.
+        self.show_meta(file, info.as_ref());
+
+        // Content area: image, then text, else a generic icon.
         if content_type.starts_with("image/") {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
                 self.picture.set_paintable(Some(&texture));
@@ -118,7 +133,6 @@ impl PreviewPane {
                 return;
             }
         }
-
         if is_textual(&content_type) {
             if let Some(text) = read_text(file) {
                 self.set_text(&text, file, &content_type);
@@ -126,8 +140,10 @@ impl PreviewPane {
                 return;
             }
         }
-
-        self.show_meta(file, info.ok().as_ref());
+        if let Some(gicon) = info.as_ref().and_then(|i| i.icon()) {
+            self.icon.set_from_gicon(&gicon);
+        }
+        self.stack.set_visible_child_name("none");
     }
 
     #[cfg(feature = "syntax")]
@@ -161,15 +177,26 @@ impl PreviewPane {
                 add_meta_row(&self.meta, "Type", &ct);
             }
             add_meta_row(&self.meta, "Size", &format_size(info.size().max(0) as u64));
+            if let Some(dt) = info.creation_date_time() {
+                if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
+                    add_meta_row(&self.meta, "Created", &s);
+                }
+            }
             if let Some(dt) = info.modification_date_time() {
                 if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
                     add_meta_row(&self.meta, "Modified", &s);
                 }
             }
         }
-
-        self.stack.set_visible_child_name("meta");
     }
+}
+
+fn set_text_margins(view: &impl IsA<gtk::TextView>) {
+    let view = view.as_ref();
+    view.set_top_margin(PAD);
+    view.set_bottom_margin(PAD);
+    view.set_left_margin(PAD);
+    view.set_right_margin(PAD);
 }
 
 /// Pick a dark style scheme that matches the rest of the UI, with fallbacks.
@@ -201,7 +228,7 @@ fn read_text(file: &gio::File) -> Option<String> {
     let handle = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     handle.take(MAX_TEXT_BYTES).read_to_end(&mut buf).ok()?;
-    // Strict UTF-8: binary or mid-char truncation falls through to metadata.
+    // Strict UTF-8: binary or mid-char truncation falls through to the icon page.
     String::from_utf8(buf).ok()
 }
 

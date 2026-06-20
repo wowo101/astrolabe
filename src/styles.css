@@ -14,12 +14,13 @@
     padding: 12px;
 }
 
-/* File preview pane: a column-like separator on its left, and some text inset. */
+/* File preview pane: a column-like separator on its left. */
 .preview {
     border-left: 1px solid alpha(currentColor, 0.12);
 }
-.preview-text {
+.preview-meta {
     padding: 8px;
+    font-size: 0.9em;
 }
 
 /* Make the columns/terminal split divider match the column separators (1px). */

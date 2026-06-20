@@ -109,8 +109,10 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing.
 - [x] File preview as the rightmost column *in* the scrolling stack (≈2× width): image
-      (`GdkTexture`), text (UTF-8, capped), else metadata. Text is syntax-highlighted via
-      GtkSourceView with a dark scheme + line numbers (`syntax` feature; MD/JSON/etc.).
+      (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
+      metadata footer (name/type/size/created/modified) and content inset matching the columns.
+      Text is syntax-highlighted via GtkSourceView with a dark scheme + line numbers
+      (`syntax` feature; MD/JSON/etc.).
 
 **Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
 - [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only

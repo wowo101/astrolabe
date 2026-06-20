@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Preview polish: content inset, always-on metadata, icon fallback
+
+Feedback round on the preview pane:
+- Content inset (top/sides) now matches the columns' 8px list padding, via TextView margins
+  (`set_top/bottom/left/right_margin`) rather than CSS (GtkSourceView doesn't honor CSS padding
+  on its text area).
+- The metadata is now an **always-visible compact footer** below the content (separator + Name /
+  Type / Size / Created / Modified), instead of a fallback-only page. Added `time::created`.
+- Files we can't render inline (binary, etc.) show a large themed icon in the content area
+  rather than nothing.
+
+---
+
 ## 2026-06-20 — Syntax highlighting in the preview (GtkSourceView)
 
 Chose **GtkSourceView** (`sourceview5` 0.9, matching gtk4 0.9) — the GTK-native source viewer
