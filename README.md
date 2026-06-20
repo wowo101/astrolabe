@@ -108,7 +108,8 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Horizontal column stack: select → truncate-right → append next column.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing.
-- [x] File preview pane: image (`GdkTexture`), text (UTF-8, capped), else metadata.
+- [x] File preview as the rightmost column *in* the scrolling stack (≈2× width): image
+      (`GdkTexture`), text (UTF-8, capped), else metadata.
 
 **Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
 - [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only

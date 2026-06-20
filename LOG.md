@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Preview moved into the column stack
+
+Per feedback, the preview shouldn't be a pinned right pane — it should be the rightmost column
+of the scrolling stack, just after the selected file's column. Restructured: the scroller's
+child is now a `stack_box` (HBox) holding the factory `columns_box` *and* the preview widget, so
+both scroll together and the preview sits right after the columns. Since a file selection
+truncates columns to the selected one, the preview always lands immediately to its right.
+Widened to ≈2× a column (480px). Dropped the separate `main_area` wrapper; the keyboard
+controller now lives on `columns_scroller` (still excludes the terminal, which is the paned's
+other child). Builds clean; launches without warnings.
+
+Next (requested): syntax highlighting / structure for at least Markdown and JSON — likely via
+GtkSourceView (`sourceview5`), the GTK-native source viewer with built-in language definitions.
+
+---
+
 ## 2026-06-20 — Phase 1: file preview pane + keyboard navigation
 
 **Preview pane** (`preview.rs`, plain `PreviewPane` struct like `TerminalPane`): a fixed-width

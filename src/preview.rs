@@ -5,7 +5,8 @@ use std::io::Read;
 
 use relm4::gtk::{self, gio, prelude::*};
 
-const WIDTH: i32 = 360;
+/// Roughly double a regular column (240) so previews have room to breathe.
+const WIDTH: i32 = 480;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 
 pub struct PreviewPane {

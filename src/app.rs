@@ -131,18 +131,18 @@ impl SimpleComponent for App {
 
                 adw::HeaderBar {},
 
-                #[name = "main_area"]
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
+                #[name = "columns_scroller"]
+                gtk::ScrolledWindow {
+                    add_css_class: "columns-pane",
                     set_vexpand: true,
+                    set_hexpand: true,
+                    set_hscrollbar_policy: gtk::PolicyType::Automatic,
+                    set_vscrollbar_policy: gtk::PolicyType::Never,
 
-                    #[name = "columns_scroller"]
-                    gtk::ScrolledWindow {
-                        add_css_class: "columns-pane",
-                        set_vexpand: true,
-                        set_hexpand: true,
-                        set_hscrollbar_policy: gtk::PolicyType::Automatic,
-                        set_vscrollbar_policy: gtk::PolicyType::Never,
+                    #[name = "stack_box"]
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 0,
 
                         #[local_ref]
                         columns_box -> gtk::Box {
@@ -208,9 +208,10 @@ impl SimpleComponent for App {
             .guard()
             .push_back(gio::File::for_path(&root_path));
 
-        // The preview pane sits to the right of the columns (hidden until a file
-        // is selected).
-        widgets.main_area.append(&model.preview.widget);
+        // The preview is the rightmost element of the scrolling stack, so it
+        // appears just after the selected file's column and scrolls with it
+        // (hidden until a file is selected).
+        widgets.stack_box.append(&model.preview.widget);
 
         // When a new column widens the content, scroll right to reveal it.
         widgets
@@ -227,7 +228,7 @@ impl SimpleComponent for App {
                 look.background
             ));
 
-            widgets.outer.remove(&widgets.main_area);
+            widgets.outer.remove(&widgets.columns_scroller);
             let paned = gtk::Paned::new(gtk::Orientation::Vertical);
             paned.add_css_class("split");
             paned.set_vexpand(true);
@@ -235,7 +236,7 @@ impl SimpleComponent for App {
             paned.set_resize_start_child(true);
             paned.set_resize_end_child(false);
             paned.set_shrink_end_child(false);
-            paned.set_start_child(Some(&widgets.main_area));
+            paned.set_start_child(Some(&widgets.columns_scroller));
             paned.set_end_child(Some(&model.terminal.widget));
             paned.set_position(440);
             widgets.outer.append(&paned);
@@ -265,7 +266,7 @@ impl SimpleComponent for App {
                 }
             });
         }
-        widgets.main_area.add_controller(keys);
+        widgets.columns_scroller.add_controller(keys);
 
         // Focus the first column so the keyboard works without a click first.
         model.columns.send(0, ColumnInput::GrabFocus);
