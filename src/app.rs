@@ -22,7 +22,7 @@ use relm4::gtk::{self, gio, glib, prelude::*};
 use relm4::prelude::*;
 
 use crate::column::{Column, ColumnInit, ColumnInput, ColumnOutput};
-use crate::preview::PreviewPane;
+use crate::preview::{Preview, PreviewMsg};
 
 /// The navigator's location and the single source of truth for "where am I":
 /// one directory per visible column (`path[0]` is the root), plus which column
@@ -48,7 +48,7 @@ impl NavState {
 
 pub struct App {
     columns: FactoryVecDeque<Column>,
-    preview: PreviewPane,
+    preview: Controller<Preview>,
     nav: NavState,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
@@ -235,9 +235,11 @@ impl SimpleComponent for App {
             })
         };
 
+        let preview = Preview::builder().launch(()).detach();
+
         let mut model = App {
             columns,
-            preview: PreviewPane::new(),
+            preview,
             nav: NavState {
                 path: vec![root_path.clone()],
                 focused: 0,
@@ -260,7 +262,7 @@ impl SimpleComponent for App {
         // The preview is the rightmost element of the scrolling stack, so it
         // appears just after the selected file's column and scrolls with it
         // (hidden until a file is selected).
-        widgets.stack_box.append(&model.preview.widget);
+        widgets.stack_box.append(model.preview.widget());
 
         // When a new column widens the content, scroll right to reveal it.
         widgets
@@ -365,9 +367,9 @@ impl SimpleComponent for App {
 
                 // A directory opens a new column; a file shows a preview instead.
                 if is_dir {
-                    self.preview.hide();
+                    self.preview.emit(PreviewMsg::Hide);
                 } else {
-                    self.preview.show(&file);
+                    self.preview.emit(PreviewMsg::Show(file.clone()));
                 }
 
                 // The deepest shown directory is the terminal's sync anchor.

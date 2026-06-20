@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Refactor P3a: PreviewPane → relm4 Component
+
+Promoted the preview from a plain struct (poked via `show`/`hide`) to a relm4 `SimpleComponent`
+with inputs `Show(gio::File)` / `Hide`. `App` now holds a `Controller<Preview>`, embeds
+`preview.widget()`, and sends messages via `preview.emit(...)` — idiomatic, encapsulated, and
+the right seam for the planned structural-preview growth. The `#[watch] set_visible` handles
+show/hide. Also added a unit test for `is_textual`.
+
+Note on P3b (TerminalPane → Component): deferred. The terminal already has the `TerminalBackend`
+trait as its swap seam (VTE→Ghostty) and a clean message-ish boundary via the `on_dir_change`
+callback; converting it to a full relm4 Component is churn with little marginal value right now.
+Revisit if/when the terminal grows more behavior.
+
+---
+
 ## 2026-06-20 — Refactor P2: simpler selection model (SelectionCause)
 
 Replaced the three-flag selection logic (`suppress` + `desired` + `desired_emit`) with two

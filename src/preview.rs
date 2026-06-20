@@ -1,10 +1,11 @@
-//! File preview pane: a content area (image / syntax-highlighted text / a generic
-//! icon for anything else) with a compact, always-visible metadata footer.
-//! Hidden when a directory is selected (a column shows instead).
+//! File preview: a relm4 component showing a selected file's contents (image /
+//! syntax-highlighted text / a generic icon) with a compact, always-visible
+//! metadata footer. Hidden when a directory is selected.
 
 use std::io::Read;
 
 use relm4::gtk::{self, gio, prelude::*};
+use relm4::prelude::*;
 #[cfg(feature = "syntax")]
 use sourceview5::prelude::*;
 
@@ -14,8 +15,8 @@ const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;
 
-pub struct PreviewPane {
-    pub widget: gtk::Box,
+pub struct Preview {
+    visible: bool,
     stack: gtk::Stack,
     picture: gtk::Picture,
     icon: gtk::Image,
@@ -26,13 +27,36 @@ pub struct PreviewPane {
     meta: gtk::Box,
 }
 
-impl PreviewPane {
-    pub fn new() -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.set_width_request(WIDTH);
-        widget.add_css_class("preview");
-        widget.set_visible(false);
+#[derive(Debug)]
+pub enum PreviewMsg {
+    /// Show a preview of this file.
+    Show(gio::File),
+    /// Hide the pane (a directory is selected).
+    Hide,
+}
 
+#[relm4::component(pub)]
+impl SimpleComponent for Preview {
+    type Init = ();
+    type Input = PreviewMsg;
+    type Output = ();
+
+    view! {
+        #[root]
+        gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
+            set_width_request: WIDTH,
+            add_css_class: "preview",
+            #[watch]
+            set_visible: model.visible,
+        }
+    }
+
+    fn init(
+        _init: Self::Init,
+        root: Self::Root,
+        _sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         stack.set_hexpand(true);
@@ -70,7 +94,6 @@ impl PreviewPane {
         };
         stack.add_named(&text_scroll, Some("text"));
 
-        // Fallback for files we can't render inline: a big themed icon.
         let icon = gtk::Image::new();
         icon.set_pixel_size(64);
         icon.set_halign(gtk::Align::Center);
@@ -78,19 +101,18 @@ impl PreviewPane {
         icon.add_css_class("dim-label");
         stack.add_named(&icon, Some("none"));
 
-        // Compact metadata footer — always visible, below the content.
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
             .build();
         meta.add_css_class("preview-meta");
 
-        widget.append(&stack);
-        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        widget.append(&meta);
+        root.append(&stack);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&meta);
 
-        PreviewPane {
-            widget,
+        let model = Preview {
+            visible: false,
             stack,
             picture,
             icon,
@@ -99,16 +121,24 @@ impl PreviewPane {
             #[cfg(not(feature = "syntax"))]
             text_buffer,
             meta,
+        };
+        let widgets = view_output!();
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+        match msg {
+            PreviewMsg::Hide => self.visible = false,
+            PreviewMsg::Show(file) => {
+                self.visible = true;
+                self.render(&file);
+            }
         }
     }
+}
 
-    pub fn hide(&self) {
-        self.widget.set_visible(false);
-    }
-
-    pub fn show(&self, file: &gio::File) {
-        self.widget.set_visible(true);
-
+impl Preview {
+    fn render(&self, file: &gio::File) {
         let info = file
             .query_info(
                 "standard::content-type,standard::size,standard::display-name,standard::icon,time::modified,time::created",
@@ -122,10 +152,8 @@ impl PreviewPane {
             .map(|s| s.to_string())
             .unwrap_or_default();
 
-        // Metadata footer is always populated.
         self.show_meta(file, info.as_ref());
 
-        // Content area: image, then text, else a generic icon.
         if content_type.starts_with("image/") {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
                 self.picture.set_paintable(Some(&texture));
@@ -212,7 +240,7 @@ fn pick_scheme() -> Option<sourceview5::StyleScheme> {
         .find_map(|id| manager.scheme(id))
 }
 
-fn is_textual(content_type: &str) -> bool {
+pub fn is_textual(content_type: &str) -> bool {
     content_type.starts_with("text/")
         || content_type.ends_with("+xml")
         || content_type.ends_with("+json")
@@ -255,3 +283,18 @@ fn add_meta_row(parent: &gtk::Box, key: &str, value: &str) {
     parent.append(&row);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::is_textual;
+
+    #[test]
+    fn recognises_text_types() {
+        assert!(is_textual("text/plain"));
+        assert!(is_textual("text/markdown"));
+        assert!(is_textual("application/json"));
+        assert!(is_textual("image/svg+xml"));
+        assert!(is_textual("application/x-yaml"));
+        assert!(!is_textual("image/png"));
+        assert!(!is_textual("application/octet-stream"));
+    }
+}
