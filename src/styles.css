@@ -68,6 +68,7 @@
 .breadcrumb-segment {
     padding: 1px 6px;
     min-height: 0;
+    font-weight: normal;
 }
 .breadcrumb-sep {
     opacity: 0.4;
@@ -98,11 +99,17 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     box-shadow: none;
 }
 
-/* Treemap: a little chrome (inset + subtle ground) to tie it to the app, and a
-   1px seam above matching the column separators. */
+/* Treemap: a little chrome (inset + subtle ground) to tie it to the app. */
 .treemap {
-    padding: 8px;
+    padding: 4px;
     background-color: alpha(currentColor, 0.04);
-    border-top: 1px solid alpha(currentColor, 0.12);
     box-shadow: none;
+}
+/* Seam chrome above the map carrying the framed directory's name + size. */
+.treemap-header {
+    padding: 5px 9px;
+    background-color: alpha(currentColor, 0.06);
+    border-top: 1px solid alpha(currentColor, 0.12);
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+    font-size: 0.9em;
 }

@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap header in the seam; de-bold breadcrumb (prepping the bar)
+
+Small refinements:
+- The framed dir's name was a dark band *inside* the map (read like stray chrome). Moved it out
+  into a real **header strip in the seam** between browser and map (a `gtk::Label` above the
+  `DrawingArea`, styled as chrome) — and added the dir's **size after the name** in the same
+  toned-down shade the cells use for sizes (Pango `alpha`). The map drawing is now pure map.
+- **De-bolded the breadcrumb** segments (`font-weight: normal`) — tidying the bar before we
+  return to it to add git/time (the powerline).
+
+---
+
 ## 2026-06-20 — Treemap: zoomable single level + glow + go-up
 
 The nested multi-level map kept "too many levels open." Pivoted to the **standard zoomable

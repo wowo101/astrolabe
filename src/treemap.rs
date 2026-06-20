@@ -14,10 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use relm4::gtk::{self, cairo, prelude::*};
-
-/// Title strip reserved at the top for the framed directory's name.
-const HEADER: f64 = 17.0;
+use relm4::gtk::{self, cairo, glib, prelude::*};
 
 struct Node {
     name: String,
@@ -41,7 +38,10 @@ impl Rect {
 }
 
 pub struct Treemap {
-    pub widget: gtk::DrawingArea,
+    /// Header (framed dir name, in the seam chrome) on top of the drawing area.
+    pub widget: gtk::Box,
+    area: gtk::DrawingArea,
+    header: gtk::Label,
     /// The framed (current) directory.
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Its children (flat — one level).
@@ -53,44 +53,38 @@ impl Treemap {
     /// `on_activate(path, is_dir)`: a child rectangle (drill in) or the frame
     /// itself (`path` == the current dir → the app treats it as "go up").
     pub fn new(on_activate: impl Fn(PathBuf, bool) + 'static) -> Self {
-        let widget = gtk::DrawingArea::new();
-        widget.set_hexpand(true);
-        widget.set_vexpand(true);
-        widget.add_css_class("treemap");
+        let area = gtk::DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_vexpand(true);
+        area.add_css_class("treemap");
 
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
 
         {
-            let current = current.clone();
             let nodes = nodes.clone();
-            widget.set_draw_func(move |_, cr, w, h| {
-                let title = current
-                    .borrow()
-                    .as_deref()
-                    .map(name_of)
-                    .unwrap_or_default();
-                draw(cr, w as f64, h as f64, &title, &nodes.borrow());
+            area.set_draw_func(move |_, cr, w, h| {
+                draw(cr, w as f64, h as f64, &nodes.borrow());
             });
         }
 
         {
             let current = current.clone();
             let nodes = nodes.clone();
-            let area = widget.clone();
+            let area_ref = area.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
                 let rect = Rect {
                     x: 0.0,
                     y: 0.0,
-                    w: area.width() as f64,
-                    h: area.height() as f64,
+                    w: area_ref.width() as f64,
+                    h: area_ref.height() as f64,
                 };
                 let nodes = nodes.borrow();
                 match child_at(&nodes, rect, x, y) {
                     // A child rectangle → drill into it.
                     Some(i) => on_activate(nodes[i].path.clone(), nodes[i].is_dir),
-                    // The frame (title / gaps) → go up a level.
+                    // The frame (gaps) → go up a level.
                     None => {
                         if let Some(dir) = current.borrow().clone() {
                             on_activate(dir, true);
@@ -98,11 +92,24 @@ impl Treemap {
                     }
                 }
             });
-            widget.add_controller(click);
+            area.add_controller(click);
         }
+
+        // The framed directory's name + size live in the seam chrome above the map.
+        let header = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        header.add_css_class("treemap-header");
+
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        widget.append(&header);
+        widget.append(&area);
 
         Treemap {
             widget,
+            area,
+            header,
             current,
             nodes,
             sizes: Rc::new(RefCell::new(HashMap::new())),
@@ -111,10 +118,20 @@ impl Treemap {
 
     /// Frame `dir` and show its children.
     pub fn show(&self, dir: &Path) {
-        let mut sizes = self.sizes.borrow_mut();
-        *self.nodes.borrow_mut() = compute_children(dir, &mut sizes);
+        let children = {
+            let mut sizes = self.sizes.borrow_mut();
+            compute_children(dir, &mut sizes)
+        };
+        let total: u64 = children.iter().map(|n| n.size as u64).sum();
+        *self.nodes.borrow_mut() = children;
         *self.current.borrow_mut() = Some(dir.to_path_buf());
-        self.widget.queue_draw();
+        // Name in full shade, size in the same toned-down shade as the cells.
+        self.header.set_markup(&format!(
+            "{}  <span alpha=\"55%\">{}</span>",
+            glib::markup_escape_text(&name_of(dir)),
+            crate::util::format_size(total)
+        ));
+        self.area.queue_draw();
     }
 }
 
@@ -180,11 +197,12 @@ fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
 
 /// The children area (below the title strip), where child rectangles live.
 fn children_rect(w: f64, h: f64) -> Rect {
+    // Small inset so the glow border doesn't overlap the cells.
     Rect {
-        x: 1.0,
-        y: HEADER,
-        w: w - 2.0,
-        h: h - HEADER - 1.0,
+        x: 3.0,
+        y: 3.0,
+        w: w - 6.0,
+        h: h - 6.0,
     }
 }
 
@@ -196,18 +214,11 @@ fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, title: &str, nodes: &[Node]) {
+fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node]) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(11.0);
 
-    // Title of the framed directory.
-    if !title.is_empty() {
-        cr.set_source_rgba(0.97, 0.97, 0.97, 0.85);
-        cr.move_to(6.0, 12.0);
-        let _ = cr.show_text(title);
-    }
-
-    // Children.
+    // Children fill the area; the framed dir's name + size live in the seam chrome.
     let inner = children_rect(w, h);
     for (i, r) in node_layout(nodes, inner) {
         let node = &nodes[i];
