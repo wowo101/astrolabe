@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Phase 0 gate PASSED: native scroll feel confirmed
+
+Tested the spike interactively on the Wayland session. **Scroll feel is good** — the
+trackpad kinetic/inertial momentum decelerates natively, the way Nautilus does and the way
+GPUI conspicuously did *not*. This validates the central thesis of the whole project: GTK4
+over GPUI was the right call precisely on the load-bearing requirement (native feel), and
+GPUI's stalled Wayland-scroll PR no longer matters to us.
+
+Two scroll-polish wants surfaced, both deferred to Phase 3 (neither is a blocker):
+- **Kinetic speedup** — scrolling could be a touch faster per gesture. GTK4 exposes
+  `kinetic-scrolling` as on/off only; there's no public deceleration/speed knob, so tuning
+  means a custom scroll controller adjusting scroll deltas.
+- **Overscroll bounce** — there's no macOS-style rubber-band at the edges. GTK4 has no
+  built-in bounce (only a faint undershoot shadow), so this is genuinely custom: detect
+  overscroll past the adjustment bounds and animate a spring-back transform
+  (`adw::SpringAnimation` is the natural tool).
+
+Decision impact: GTK4 is now locked as the stack. Next real fork is build-fresh vs. fork
+`euclio/fm` (still leaning build-fresh + borrow).
+
+---
+
 ## 2026-06-20 — Phase 0 spike: it builds and runs
 
 Assessed `euclio/fm` with two sub-agents (one on the column/view/nav architecture, one on

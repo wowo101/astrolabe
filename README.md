@@ -4,10 +4,10 @@ A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column v
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phase 0 spike — **builds and runs on Wayland** (a horizontal stack of
-> live directory columns). Open items: native scroll-feel validation (needs a human at a
-> trackpad) and the terminal pane. This file is the *current state*; see
-> [`LOG.md`](./LOG.md) for the reasoning and history.
+> **Status:** Phase 0 **complete** — builds and runs on Wayland, and native scroll feel is
+> confirmed good (the GPUI-disqualifier; the GTK4 bet is validated). Open items: terminal
+> pane and Phase 1. This file is the *current state*; see [`LOG.md`](./LOG.md) for the
+> reasoning and history.
 
 ## What it is
 
@@ -97,8 +97,9 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Assessed `euclio/fm` (sub-agents) for the column/nav patterns.
 - [~] Embed a VTE4 terminal running a shell — scaffolded behind the `terminal` feature;
       not yet compile-verified (needs the `vte4` system lib).
-- [ ] **Validate native kinetic scroll feel on Wayland** (the thing that set GPUI aside).
-      Gate: if it doesn't feel native, stop and reconsider. *Needs interactive testing.*
+- [x] **Native kinetic scroll feel on Wayland confirmed good** (the thing that set GPUI
+      aside) → the GTK4 bet is validated. Polish deferred to Phase 3: kinetic speedup, and a
+      macOS-style overscroll bounce.
 - [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
 
 **Phase 1 — Core column navigator (MVP)**
@@ -112,6 +113,10 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
+- [ ] Scroll feel: tune kinetic speedup, and add a macOS-style overscroll **bounce** at
+      boundaries. GTK4 has no built-in rubber-band (only a subtle edge undershoot shadow), so
+      this is custom: a scroll controller detecting overscroll past the adjustment bounds +
+      a spring-back transform (e.g. `adw::SpringAnimation`).
 
 **Phase 4 — Ghostty swap & "insightful" features**
 - [ ] Replace VTE with a Ghostty backend when mature.
