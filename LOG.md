@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Fix: "preview only on 2nd click" was a scroll/layout race
+
+Adding `eprintln` instrumentation made the bug vanish → it's a timing race, not a logic error.
+Cause: the auto-scroll-to-right hack ran `set_value(upper)` *synchronously* inside the
+hadjustment `"upper"` notify, which fires before the newly-shown preview (or new column) is
+allocated — so it scrolled to a stale maximum and left the preview just off the right edge; a
+second click forced another layout that revealed it. Fix: defer the scroll to `idle_add_local_once`
+so it runs after allocation. (The `eprintln` had been accidentally delaying the same chain.)
+Removed the debug instrumentation.
+
+---
+
 ## 2026-06-20 — Refactor P7: test seams
 
 Extracted pure functions and covered them with unit tests (no display server needed): `util::

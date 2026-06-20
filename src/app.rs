@@ -265,11 +265,17 @@ impl SimpleComponent for App {
         // (hidden until a file is selected).
         widgets.stack_box.append(model.preview.widget());
 
-        // When a new column widens the content, scroll right to reveal it.
+        // When content grows (a new column or the preview), reveal the right
+        // edge — deferred to idle so it runs *after* the new widget is allocated.
+        // Doing it synchronously in the notify races the layout, which left the
+        // preview scrolled just out of view on first show (needed a 2nd click).
         widgets
             .columns_scroller
             .hadjustment()
-            .connect_notify_local(Some("upper"), |adj, _| adj.set_value(adj.upper()));
+            .connect_notify_local(Some("upper"), |adj, _| {
+                let adj = adj.clone();
+                glib::idle_add_local_once(move || adj.set_value(adj.upper()));
+            });
 
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
