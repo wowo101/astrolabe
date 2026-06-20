@@ -46,13 +46,19 @@ pub struct Treemap {
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Its children (flat — one level).
     nodes: Rc<RefCell<Vec<Node>>>,
+    /// Path highlighted by hover (from the map or the browser).
+    hover: Rc<RefCell<Option<PathBuf>>>,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
 }
 
 impl Treemap {
     /// `on_activate(path, is_dir)`: a child rectangle (drill in) or the frame
     /// itself (`path` == the current dir → the app treats it as "go up").
-    pub fn new(on_activate: impl Fn(PathBuf, bool) + 'static) -> Self {
+    /// `on_hover(path)`: the child under the pointer (cross-modal highlight).
+    pub fn new(
+        on_activate: impl Fn(PathBuf, bool) + 'static,
+        on_hover: impl Fn(Option<PathBuf>) + 'static,
+    ) -> Self {
         let area = gtk::DrawingArea::new();
         area.set_hexpand(true);
         area.set_vexpand(true);
@@ -60,12 +66,59 @@ impl Treemap {
 
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
+        let hover: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
 
         {
             let nodes = nodes.clone();
+            let hover = hover.clone();
             area.set_draw_func(move |_, cr, w, h| {
-                draw(cr, w as f64, h as f64, &nodes.borrow());
+                draw(cr, w as f64, h as f64, &nodes.borrow(), hover.borrow().as_deref());
             });
+        }
+
+        // Hover: brighten the cell under the pointer and report it to the app.
+        {
+            let nodes = nodes.clone();
+            let hover = hover.clone();
+            let area_ref = area.clone();
+            let on_hover = std::rc::Rc::new(on_hover);
+            let motion = gtk::EventControllerMotion::new();
+            {
+                let nodes = nodes.clone();
+                let hover = hover.clone();
+                let area_ref = area_ref.clone();
+                let on_hover = on_hover.clone();
+                motion.connect_motion(move |_, x, y| {
+                    let rect = Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: area_ref.width() as f64,
+                        h: area_ref.height() as f64,
+                    };
+                    let new = {
+                        let nb = nodes.borrow();
+                        child_at(&nb, rect, x, y).map(|i| nb[i].path.clone())
+                    };
+                    if *hover.borrow() != new {
+                        *hover.borrow_mut() = new.clone();
+                        area_ref.queue_draw();
+                        on_hover(new);
+                    }
+                });
+            }
+            {
+                let hover = hover.clone();
+                let area_ref = area_ref.clone();
+                let on_hover = on_hover.clone();
+                motion.connect_leave(move |_| {
+                    if hover.borrow().is_some() {
+                        *hover.borrow_mut() = None;
+                        area_ref.queue_draw();
+                        on_hover(None);
+                    }
+                });
+            }
+            area.add_controller(motion);
         }
 
         {
@@ -112,7 +165,16 @@ impl Treemap {
             header,
             current,
             nodes,
+            hover,
             sizes: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
+
+    /// Highlight the cell for `path` (driven by a hover in the browser).
+    pub fn set_hover(&self, path: Option<PathBuf>) {
+        if *self.hover.borrow() != path {
+            *self.hover.borrow_mut() = path;
+            self.area.queue_draw();
         }
     }
 
@@ -214,7 +276,7 @@ fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node]) {
+fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node], hover: Option<&Path>) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(11.0);
 
@@ -222,12 +284,23 @@ fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node]) {
     let inner = children_rect(w, h);
     for (i, r) in node_layout(nodes, inner) {
         let node = &nodes[i];
-        let (red, green, blue) = color_for(node);
+        let hovered = hover == Some(node.path.as_path());
+        let (mut red, mut green, mut blue) = color_for(node);
+        if hovered {
+            red = (red + 0.16).min(1.0);
+            green = (green + 0.16).min(1.0);
+            blue = (blue + 0.16).min(1.0);
+        }
         cr.rectangle(r.x, r.y, r.w, r.h);
         cr.set_source_rgb(red, green, blue);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        cr.set_line_width(1.0);
+        if hovered {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
+            cr.set_line_width(2.0);
+        } else {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+            cr.set_line_width(1.0);
+        }
         let _ = cr.stroke();
 
         if r.w > 30.0 && r.h > 14.0 {

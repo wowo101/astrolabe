@@ -89,6 +89,8 @@ pub enum AppMsg {
         count: usize,
         total_size: u64,
     },
+    /// The pointer is hovering an entry (path) — cross-modal highlight.
+    Hover(Option<PathBuf>),
     /// Keyboard navigation within/between columns.
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
@@ -292,6 +294,7 @@ impl SimpleComponent for App {
                     count,
                     total_size,
                 },
+                ColumnOutput::Hovered(path) => AppMsg::Hover(path),
             });
 
         #[cfg(feature = "terminal")]
@@ -324,9 +327,15 @@ impl SimpleComponent for App {
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
         let treemap = {
             let input = sender.input_sender().clone();
-            crate::treemap::Treemap::new(move |path, is_dir| {
-                let _ = input.send(AppMsg::TreemapActivate(path, is_dir));
-            })
+            let hinput = sender.input_sender().clone();
+            crate::treemap::Treemap::new(
+                move |path, is_dir| {
+                    let _ = input.send(AppMsg::TreemapActivate(path, is_dir));
+                },
+                move |path| {
+                    let _ = hinput.send(AppMsg::Hover(path));
+                },
+            )
         };
 
         let mut model = App {
@@ -575,6 +584,14 @@ impl SimpleComponent for App {
                 self.nav.path.truncate(index + 1);
                 self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.rebuild_breadcrumb(&sender);
+            }
+
+            AppMsg::Hover(path) => {
+                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                self.treemap.set_hover(path.clone());
+                for i in 0..self.columns.len() {
+                    self.columns.send(i, ColumnInput::SetHover(path.clone()));
+                }
             }
 
             AppMsg::NavigateTo(path) => {

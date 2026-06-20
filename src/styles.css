@@ -24,6 +24,12 @@
     opacity: 0.6;
 }
 
+/* Cross-modal hover highlight on a row (set on the child box, not the row node). */
+.column listview .hover-hl {
+    background-color: alpha(currentColor, 0.08);
+    border-radius: 5px;
+}
+
 /* Ghostty-style inner padding for the terminal grid. */
 .terminal-pane {
     padding: 12px;

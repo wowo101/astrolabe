@@ -50,6 +50,11 @@ pub struct Column {
     desired: Rc<RefCell<Option<PathBuf>>>,
     /// How `desired` was chosen — decides whether re-applying it emits.
     cause: Rc<Cell<SelectionCause>>,
+    /// Currently-bound rows by path — for cross-modal hover highlight (we hold
+    /// the child box we own, never the GTK-managed row node).
+    hover_rows: Rc<RefCell<Vec<(PathBuf, gtk::Box)>>>,
+    /// Path highlighted by an external (map) hover, if any.
+    hover: Rc<RefCell<Option<PathBuf>>>,
 }
 
 #[derive(Debug)]
@@ -66,6 +71,8 @@ pub enum ColumnInput {
     /// navigation is driven from outside the column — terminal `cd` or a
     /// breadcrumb click — so it doesn't loop back as a user navigation).
     SelectChild(PathBuf),
+    /// Highlight the row for this path on external (map) hover, or clear it.
+    SetHover(Option<PathBuf>),
 }
 
 /// Emitted when this column's selection changes.
@@ -85,6 +92,8 @@ pub enum ColumnOutput {
         count: usize,
         total_size: u64,
     },
+    /// The pointer entered/left a row — its path (for cross-modal hover).
+    Hovered(Option<PathBuf>),
 }
 
 #[relm4::factory(pub)]
@@ -145,6 +154,8 @@ impl FactoryComponent for Column {
             list_view: None,
             desired: Rc::new(RefCell::new(None)),
             cause: Rc::new(Cell::new(SelectionCause::User)),
+            hover_rows: Rc::new(RefCell::new(Vec::new())),
+            hover: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -157,7 +168,9 @@ impl FactoryComponent for Column {
     ) -> Self::Widgets {
         let factory = gtk::SignalListItemFactory::new();
 
-        factory.connect_setup(|_, item| {
+        let setup_rows = self.hover_rows.clone();
+        let setup_sender = sender.clone();
+        factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             // A little more line-height (on the child box, not the row node).
@@ -176,9 +189,34 @@ impl FactoryComponent for Column {
             row.append(&label);
             row.append(&arrow);
             item.set_child(Some(&row));
+
+            // Hovering a row reports its path (for cross-modal highlight in the map).
+            let motion = gtk::EventControllerMotion::new();
+            {
+                let rows = setup_rows.clone();
+                let sender = setup_sender.clone();
+                let row = row.clone();
+                motion.connect_enter(move |_, _, _| {
+                    let path = rows
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row)
+                        .map(|(p, _)| p.clone());
+                    let _ = sender.output(ColumnOutput::Hovered(path));
+                });
+            }
+            {
+                let sender = setup_sender.clone();
+                motion.connect_leave(move |_| {
+                    let _ = sender.output(ColumnOutput::Hovered(None));
+                });
+            }
+            row.add_controller(motion);
         });
 
-        factory.connect_bind(|_, item| {
+        let bind_rows = self.hover_rows.clone();
+        let bind_hover = self.hover.clone();
+        factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
             let row = item.child().and_downcast::<gtk::Box>().unwrap();
@@ -200,6 +238,26 @@ impl FactoryComponent for Column {
                 row.add_css_class("hidden");
             } else {
                 row.remove_css_class("hidden");
+            }
+            // Register this row by path; reflect any active external hover.
+            if let Some(path) = crate::util::file_of(&info).and_then(|f| f.path()) {
+                let mut rows = bind_rows.borrow_mut();
+                rows.retain(|(_, b)| *b != row);
+                rows.push((path.clone(), row.clone()));
+                if bind_hover.borrow().as_deref() == Some(path.as_path()) {
+                    row.add_css_class("hover-hl");
+                } else {
+                    row.remove_css_class("hover-hl");
+                }
+            }
+        });
+
+        let unbind_rows = self.hover_rows.clone();
+        factory.connect_unbind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            if let Some(row) = item.child().and_downcast::<gtk::Box>() {
+                unbind_rows.borrow_mut().retain(|(_, b)| *b != row);
+                row.remove_css_class("hover-hl");
             }
         });
 
@@ -333,6 +391,16 @@ impl FactoryComponent for Column {
                 *self.desired.borrow_mut() = Some(path);
                 self.cause.set(SelectionCause::Programmatic);
                 apply_desired(&self.selection, &self.desired);
+            }
+            ColumnInput::SetHover(path) => {
+                *self.hover.borrow_mut() = path.clone();
+                for (p, row) in self.hover_rows.borrow().iter() {
+                    if Some(p.as_path()) == path.as_deref() {
+                        row.add_css_class("hover-hl");
+                    } else {
+                        row.remove_css_class("hover-hl");
+                    }
+                }
             }
         }
     }

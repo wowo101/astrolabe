@@ -171,9 +171,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       co-visible pane below the browser (resizable split, on by default) so you see the **hierarchy
       and the map at once**. A **zoomable single-level** map: the current directory is a glowing
       frame + its children, squarified and sized by cached recursive `du`; **synced to the browser**;
-      click a child directory to **zoom in**, click the frame to **go up** (`DESIGN.md` P7). Next:
-      cross-modal hover (browser↔map), the zoom animation, file interaction, the multiselect↔map
-      tie, and off-thread sizing.
+      click a child directory to **zoom in**, click the frame to **go up**. **Cross-modal hover**:
+      hovering a row in the browser highlights the matching map cell and vice-versa (`DESIGN.md` P7).
+      Next: the zoom animation, file interaction, the multiselect↔map tie, and off-thread sizing.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on

@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Cross-modal hover (browser ↔ map)
+
+The shared selection state made tangible: hovering a directory row in the browser highlights the
+matching cell in the treemap, and hovering a map cell highlights the matching browser row.
+- **Map → browser**: a motion controller on the DrawingArea hit-tests the cell under the pointer,
+  brightens it, and reports the path (`on_hover`) → app → `ColumnInput::SetHover`.
+- **Browser → map**: a per-row motion controller (added in the factory *setup*, on the child box we
+  own — never the GTK row node, per the earlier crash lesson) reports the row's path on enter/leave
+  via `ColumnOutput::Hovered` → app → `Treemap::set_hover`. Rows are looked up by path through a
+  per-column registry (path ↔ child box) maintained in bind/unbind; the highlight is a CSS class on
+  the child box (`.hover-hl`), safe against listview recycling.
+- App routes a single `AppMsg::Hover(Option<PathBuf>)` to both sides (idempotent, no feedback loop).
+
+Builds across all feature combos; no init crash. The *feel* needs hands-on testing. Next: the zoom
+animation, then the browser-scroll boundary bounce.
+
+---
+
 ## 2026-06-20 — Clock → time-since-last-commit; console history closed by default
 
 Two quick ones ahead of the motion pass:
