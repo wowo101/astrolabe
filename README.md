@@ -9,7 +9,8 @@ of the machine, not to be a full file-operations manager.
 > terminal that matches the user's Ghostty, starts at a clean fish prompt, and stays cwd-synced
 > both ways (incremental, path highlighted, won't clobber typing) in a resizable split. Next:
 > Phase 2 leftovers (terminal "catch up", `TerminalBackend` trait) and Phase 3 polish. This file
-> is the *current state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
+> is the *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
+> [`LOG.md`](./LOG.md) for the reasoning and history.
 
 ## What it is
 
@@ -121,6 +122,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       header-bar switch to show/hide them (the future home for sorting options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
+- [ ] **Multiselect** (next): a column's selection can be a *set*. Non-navigating (you can't
+      descend into many things), so it's the target for acting-on-selection — and the prerequisite
+      for recorded batch mutations. See `DESIGN.md` P6.
 - [x] File preview as the rightmost column *in* the scrolling stack (same column width): image
       (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
       metadata header (name/type/size/created/modified) on top. Width is robustly capped to a
@@ -172,8 +176,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**
       (the columns *are* the cwd); other FS changes reflect in the columns via the live monitor.
       Still a one-shot capture (no live streaming) and no ANSI *colour* yet — both are refinements.
-- [ ] Powerline bar carrying path (breadcrumb) + git + time; slim live prompt + transient prompt
-      in history.
+- [ ] Extend the seam bar into a **powerline** carrying path (breadcrumb) + git + time.
+      (The old "slim live prompt + transient prompt" idea is obsolete under the command-surface
+      design: there's no separate shell prompt to slim — the input *is* the prompt and history is
+      the transcript, not shell scrollback.) Waits until multiselect is validated.
 - [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 

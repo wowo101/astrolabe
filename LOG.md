@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Formalizing the process and the principles (DESIGN.md)
+
+A meta-step. The navigation/mutation distinction that fell out of the "should GUI actions be
+recorded?" question turned out to be load-bearing, so we're capturing principles as first-class
+artifacts instead of letting them live only in commit messages.
+
+- New **`DESIGN.md`**: the principles layer between README (state) and LOG (traces). Seeded with
+  P1 native feel, P2 location-as-single-source-of-truth, **P3 navigation vs. mutation** (the
+  central cut), P4 one-app-owned-cwd, P5 transcript-logs-the-command-modality, P6
+  selection-is-the-action-target.
+- **CLAUDE.md** now states the working loop: *experience → abstraction → experiment → experience*,
+  aiming at a reflective equilibrium among principles / design / habits — held by changing
+  whichever layer is the odd one out, not always the design.
+- Sharpened P3 with the user's reframe: **navigation is *between* directories; actions happen *in*
+  a directory (cwd) and *on* the selection (targets).** This makes the scope question (what the
+  navigator does vs. what's delegated) explicit and important rather than incidental — flagged as
+  an open, growing question rather than a settled line.
+- Roadmap: the **slim/transient-prompt** item is retired as obsolete — under the command-surface
+  design there's no separate shell prompt to slim (the input *is* the prompt; history is the
+  transcript, not scrollback). The seam bar instead grows into a **powerline** (path + git + time),
+  deferred until **multiselect** is validated. Multiselect added to Phase 1 as the next step:
+  non-navigating, the target for acting-on-selection and recorded batch mutations.
+
+---
+
 ## 2026-06-20 — Console polish: breadcrumb-in-bar, input `❯` prompt, icon margin
 
 Post-stage-2 feedback ("feel is already very nice"):

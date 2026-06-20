@@ -1,17 +1,34 @@
 # space-explorer — working conventions
 
+## How we work: experience → abstraction → experiment
+
+We work in a loop. **Experience** (using the thing; noticing what feels right or wrong)
+→ **abstraction** (naming the principle behind the feeling) → **experiment** (changing the
+design to test the principle) → back to **experience**. Each pass should move us toward a
+*reflective equilibrium* among three layers: our **principles**, the **design**, and our
+**habits**.
+
+The point of equilibrium is that no layer is privileged. When experience and principle
+conflict, don't just patch the design — ask *which layer should give*. Sometimes we revise
+a **principle** (it was wrong or too broad), sometimes the **design** (it failed to honor a
+principle we still hold), sometimes our **habits** (the principle and design were fine; we
+were using them wrong). Coherence across all three is the target, and it's something we
+sustain, not reach once.
+
 ## Project documentation model
 
-This repo keeps two living documents with distinct jobs:
+Three living documents with distinct jobs:
 
 - **`README.md` = current state.** What the project *is* right now: vision, constraints,
   the chosen architecture, and the current roadmap. No history, no rejected paths — just
   where things stand. If a decision is reversed, the README simply reflects the new state.
-- **`LOG.md` = thinking traces.** The *why* behind the current state: exploration,
-  alternatives considered and rejected, research findings, and decision rationale, in
-  dated entries (newest first). This is the project's memory of how it got here.
+- **`DESIGN.md` = principles & the architecture they shape.** The durable abstractions
+  arrived at through the loop above — the *why it's shaped this way* at the principle level.
+  Revisable, but not chronological. This is the "abstraction" artifact of the process.
+- **`LOG.md` = thinking traces.** The dated *why* behind each change: exploration,
+  alternatives considered and rejected, research, and rationale (newest first). The
+  project's memory of how it got here — including *which layer gave* when a principle moved.
 
-**Both must be updated with every commit.** When a commit changes direction or adds
-research, update the README to the new current state *and* append/update a LOG entry
-explaining the reasoning. A commit that touches the project without updating both is
-incomplete.
+**README and LOG must be updated with every commit.** Update `DESIGN.md` whenever a commit
+changes or adds a principle (and note in `LOG.md` what moved and why). A commit that touches
+the project without keeping these in sync is incomplete.
