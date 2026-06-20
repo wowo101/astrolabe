@@ -1,0 +1,4 @@
+/* Thin separators between Miller columns. */
+.columns > .column {
+    border-right: 1px solid alpha(currentColor, 0.12);
+}

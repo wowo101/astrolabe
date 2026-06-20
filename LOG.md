@@ -5,6 +5,45 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Phase 0 spike: it builds and runs
+
+Assessed `euclio/fm` with two sub-agents (one on the column/view/nav architecture, one on
+build infra) and used the findings to write the first runnable code.
+
+**What fm taught us (and we borrowed):**
+- Columns = a `FactoryVecDeque` of directory components; model chain is
+  `GtkDirectoryList → SortListModel → selection → GtkListView`.
+- The per-row `gio::File` comes from the synthetic **`"standard::file"`** attribute that
+  `GtkDirectoryList` attaches to each `GFileInfo` (the one non-obvious API detail).
+- Stack: relm4 0.9 / gtk4 0.9 / libadwaita 0.7, **MIT**. System deps: gtk4, libadwaita,
+  libpanel, gtksourceview5, poppler.
+
+**Two deliberate simplifications vs fm** (to keep the spike's system deps to what's already
+installed — gtk4 + libadwaita):
+- Plain horizontal `gtk::Box` instead of `libpanel`'s `Paned` (no resizable dividers yet;
+  fine for a spike).
+- `GtkSingleSelection` with single-click drill-in instead of `MultiSelection` (simpler, and
+  matches the "click to expand the next column" feel we want).
+
+**Infra:** rustup was present but had no default toolchain; rather than set a system-wide
+default, mise pins Rust 1.96.0 for the project (`mise.toml`) and provides the task runner.
+
+**Result:** builds clean (after dropping one unused import) and **launches + renders on
+Wayland** (6-second smoke test, no crash, no GLib criticals). The binary stays up and shows
+the starting directory as the first column.
+
+**Still open:**
+- The real Phase-0 gate — *does the trackpad scroll feel native?* — needs interactive testing;
+  it can't be judged headlessly. This is the whole reason GPUI was set aside, so it's the
+  decision point before investing further.
+- The `terminal` feature is scaffolded but not compile-verified: needs `vte4` installed
+  (`pacman -S vte4`) and possibly a `spawn_async` signature tweak.
+- Fork vs. build-fresh on fm: currently leaning **build-fresh + borrow**, since the spike
+  already stands alone, we want a clean/permissive base, and we need terminal integration
+  that fm doesn't have.
+
+---
+
 ## 2026-06-20 — Deep research: GTK4 stack, terminal options, Miller-columns design
 
 Goal of this round: validate the GTK4 direction with concrete libraries — check forgetty's

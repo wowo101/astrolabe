@@ -4,8 +4,10 @@ A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column v
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** design phase, no code yet. Architecture and phasing below are the current plan.
-> This file is the *current state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
+> **Status:** Phase 0 spike — **builds and runs on Wayland** (a horizontal stack of
+> live directory columns). Open items: native scroll-feel validation (needs a human at a
+> trackpad) and the terminal pane. This file is the *current state*; see
+> [`LOG.md`](./LOG.md) for the reasoning and history.
 
 ## What it is
 
@@ -67,14 +69,36 @@ columns are a pure function of that path. Predictable, and fully keyboard-drivea
 6. **GPUI is a "watch this," not a bet** — revisit if/when its Wayland kinetic-scroll fix
    ([zed#55857](https://github.com/zed-industries/zed/pull/55857)) merges and stabilizes.
 
+## Running it
+
+```sh
+mise run run        # navigator only (needs gtk4 + libadwaita, both already present)
+mise run run-term   # + VTE terminal pane (needs: sudo pacman -S vte4)
+mise run check      # type-check
+```
+
+The first argument is the starting directory (defaults to `.`). mise pins the Rust
+toolchain (1.96.0); no system-wide rustup default is required.
+
+## Project layout
+
+- `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
+  file-monitor updates), dirs-first sort, select-to-emit.
+- `src/app.rs` — the column stack (`FactoryVecDeque`) + select-to-append/truncate navigation
+  + auto-scroll-right on new column.
+- `src/terminal.rs` — VTE pane behind the `terminal` feature (the future `TerminalBackend` seam).
+- `src/main.rs` — boot.
+
 ## Roadmap
 
-**Phase 0 — Spike / de-risk** (the two unknowns)
-- [ ] `gtk4-rs` + `relm4` window; one `GtkListView` backed by `GtkDirectoryList`.
-- [ ] Embed a VTE4 terminal running a shell.
-- [ ] **Validate native kinetic scroll feel on Wayland** in the list (the thing that set GPUI
-      aside). Gate: if it doesn't feel native, stop and reconsider.
-- [ ] Run/read `euclio/fm`; decide fork vs. build-fresh.
+**Phase 0 — Spike / de-risk**
+- [x] `gtk4-rs` + `relm4` window; columns are `GtkListView`s backed by `GtkDirectoryList`.
+- [x] Assessed `euclio/fm` (sub-agents) for the column/nav patterns.
+- [~] Embed a VTE4 terminal running a shell — scaffolded behind the `terminal` feature;
+      not yet compile-verified (needs the `vte4` system lib).
+- [ ] **Validate native kinetic scroll feel on Wayland** (the thing that set GPUI aside).
+      Gate: if it doesn't feel native, stop and reconsider. *Needs interactive testing.*
+- [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
 
 **Phase 1 — Core column navigator (MVP)**
 - [ ] Horizontal column stack: select → truncate-right → append next column.

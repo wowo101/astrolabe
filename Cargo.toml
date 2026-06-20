@@ -1,0 +1,19 @@
+[package]
+name = "space-explorer"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+description = "A Miller-column file navigator for Linux/Wayland (Phase 0 spike)"
+publish = false
+
+[features]
+default = []
+# Adds an embedded VTE terminal pane. Requires the `vte4` system library
+# (Arch: `pacman -S vte4`). Scaffolded; validate the spawn API after enabling.
+terminal = ["dep:vte4"]
+
+[dependencies]
+relm4 = { version = "0.9", features = ["libadwaita"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+vte4 = { version = "0.8", optional = true }
