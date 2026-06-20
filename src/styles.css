@@ -34,13 +34,26 @@
     padding: 8px;
     opacity: 0.4;
 }
+/* Inset so entry carets line up with the input prompt below. */
+.console-transcript {
+    padding: 4px 8px;
+}
 .console-bar {
-    padding: 2px 8px;
     border-top: 1px solid alpha(currentColor, 0.12);
     background-color: alpha(currentColor, 0.06);
 }
+/* The breadcrumb provides the bar content; the bar provides the chrome. */
+.console-bar .breadcrumb {
+    border: none;
+    padding: 2px 4px;
+}
 .console-input {
     padding: 6px 8px;
+}
+/* `❯` prompt aligned with the transcript carets; dim like chrome. */
+.console-prompt {
+    margin-right: 8px;
+    opacity: 0.5;
 }
 
 /* Breadcrumb path bar at the columns/terminal seam. */

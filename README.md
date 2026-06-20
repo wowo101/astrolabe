@@ -164,8 +164,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
-      top, browser below; scrolling transcript (entries bottom-anchored, chat-style), a placeholder
-      bar, and a multi-line input pinned at the seam (Enter submits, Shift+Enter = newline).
+      top, browser below; scrolling transcript (entries bottom-anchored, chat-style), the path
+      **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt (aligned with the
+      transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
 - [x] Execution (**stateless per-command + app-owned cwd** — the decided model): each command runs
       once via `gio::Subprocess` (async on the main loop) in the navigator's current dir; output is
       ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**

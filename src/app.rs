@@ -282,7 +282,7 @@ impl SimpleComponent for App {
         #[cfg(feature = "console")]
         let console = {
             let input = sender.input_sender().clone();
-            crate::console::Console::new(move |cmd| {
+            crate::console::Console::new(&breadcrumb, move |cmd| {
                 let _ = input.send(AppMsg::RunCommand(cmd));
             })
         };

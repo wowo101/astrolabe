@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Console polish: breadcrumb-in-bar, input `❯` prompt, icon margin
+
+Post-stage-2 feedback ("feel is already very nice"):
+- The seam bar was empty under `console` — the breadcrumb widget was built but never parented (only
+  the terminal/no-terminal layouts placed it). Now `Console::new` takes the breadcrumb and embeds it
+  as the bar content; CSS strips the breadcrumb's own border/padding inside `.console-bar` so the bar
+  provides the chrome. The path now shows (and stays clickable) right where the prompt info lives.
+- Input grew a `❯` prompt, top-aligned (stays put as the input wraps to multiple lines). A
+  `.console-transcript` inset (8px) matches the input prompt inset so entry carets and the input
+  caret line up vertically — the chat-stream read.
+- No-preview file icon was jammed under the metadata; now top-aligned with a 32px margin.
+
+---
+
 ## 2026-06-20 — Command surface stage 2: execution (stateless + app-owned cwd)
 
 The console now *runs* things. Decided model (confirmed): **stateless per-command, app-owned cwd** —

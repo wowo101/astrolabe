@@ -20,8 +20,10 @@ pub struct Console {
 }
 
 impl Console {
-    /// `on_submit` is called with the (trimmed, non-empty) command on Enter.
-    pub fn new(on_submit: impl Fn(String) + 'static) -> Self {
+    /// `breadcrumb` is the app's path bar, embedded as the seam bar between the
+    /// transcript and the input. `on_submit` fires with the (trimmed, non-empty)
+    /// command on Enter.
+    pub fn new(breadcrumb: &gtk::Box, on_submit: impl Fn(String) + 'static) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("console");
         widget.set_height_request(HEIGHT);
@@ -36,6 +38,8 @@ impl Console {
             .build();
         let transcript = gtk::Box::new(gtk::Orientation::Vertical, 2);
         transcript.set_vexpand(true);
+        // Horizontal inset so entry `❯` carets line up with the input prompt.
+        transcript.add_css_class("console-transcript");
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
         transcript.append(&spacer);
@@ -58,20 +62,20 @@ impl Console {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
-        // Path/git/time bar — placeholder for now.
+        // Seam bar carrying the path (and later git/time) — the app's breadcrumb.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("console-bar");
-        let bar_label = gtk::Label::builder().label("~").xalign(0.0).build();
-        bar.append(&bar_label);
+        bar.append(breadcrumb);
         widget.append(&bar);
 
-        // Growable multi-line input pinned at the bottom.
+        // Growable multi-line input pinned at the bottom, with a `❯` prompt that
+        // lines up with the transcript's command carets.
         let input = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
             .cursor_visible(true)
             .build();
-        input.add_css_class("console-input");
+        input.set_hexpand(true);
         input.add_css_class("monospace");
 
         // Enter submits; Shift+Enter falls through to insert a newline. Capture
@@ -97,7 +101,17 @@ impl Console {
             });
         }
         input.add_controller(keys);
-        widget.append(&input);
+
+        let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        input_row.add_css_class("console-input");
+        let prompt = gtk::Label::new(Some("❯"));
+        prompt.add_css_class("console-prompt");
+        prompt.add_css_class("monospace");
+        // Top-align so the caret stays put as the input grows to multiple lines.
+        prompt.set_valign(gtk::Align::Start);
+        input_row.append(&prompt);
+        input_row.append(&input);
+        widget.append(&input_row);
 
         Console {
             widget,

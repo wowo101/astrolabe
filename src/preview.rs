@@ -100,7 +100,9 @@ impl SimpleComponent for Preview {
         let icon = gtk::Image::new();
         icon.set_pixel_size(64);
         icon.set_halign(gtk::Align::Center);
-        icon.set_valign(gtk::Align::Center);
+        // Sit below the metadata with breathing room, not jammed under it.
+        icon.set_valign(gtk::Align::Start);
+        icon.set_margin_top(32);
         icon.add_css_class("dim-label");
         stack.add_named(&icon, Some("none"));
 
