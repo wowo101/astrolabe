@@ -8,6 +8,9 @@
 .column listview {
     padding: 8px;
 }
+/* (Line-height is bumped via child-box margins in column.rs — padding on the
+   `row` node itself breaks GtkListView's virtualization geometry. Zebra
+   pin-striping is deferred: touching the GTK-owned row node crashed the view.) */
 
 /* Per-column summary header (folders / files / size). */
 .column-header {
@@ -87,17 +90,19 @@ paned.split > separator {
     box-shadow: none;
 }
 
-/* No drop shadow from the browser onto the treemap below it. */
-.treemap {
-    box-shadow: none;
-}
-.columns-pane {
-    box-shadow: none;
-}
-.columns-pane undershoot.top,
-.columns-pane undershoot.bottom,
-.columns-pane overshoot.top,
-.columns-pane overshoot.bottom {
+/* Kill GTK's scroll edge shadows (the "drop shadow" under the columns). */
+undershoot.top, undershoot.bottom, undershoot.left, undershoot.right,
+overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     background: none;
+    background-image: none;
+    box-shadow: none;
+}
+
+/* Treemap: a little chrome (inset + subtle ground) to tie it to the app, and a
+   1px seam above matching the column separators. */
+.treemap {
+    padding: 8px;
+    background-color: alpha(currentColor, 0.04);
+    border-top: 1px solid alpha(currentColor, 0.12);
     box-shadow: none;
 }

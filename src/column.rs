@@ -160,6 +160,9 @@ impl FactoryComponent for Column {
         factory.connect_setup(|_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            // A little more line-height (on the child box, not the row node).
+            row.set_margin_top(3);
+            row.set_margin_bottom(3);
             let icon = gtk::Image::new();
             let label = gtk::Label::builder()
                 .ellipsize(pango::EllipsizeMode::Middle)

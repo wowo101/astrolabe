@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Cohesion polish (and two GtkListView gotchas)
+
+Engaging with the map "while it's hot" — the verifiable polish, ahead of the deeper map
+interaction rewrite:
+- **Window opacity 0.93** (`root.set_opacity`). Backdrop blur postponed — it's a compositor
+  feature and niri has none.
+- **Preview width doubled** (240 → 480) — a preview wants more room than a directory listing.
+- **Map chrome**: an 8px inset + subtle ground + a 1px top seam, to tie it into the app.
+- **Killed the scroll-edge shadow** (the "drop shadow" under the columns): global `undershoot`/
+  `overshoot` nodes set to no background/box-shadow. That was GTK's overflow indicator, not a real
+  drop shadow.
+- **Line-height**: a touch more, via margins on the row's *child box*.
+
+Two GtkListView gotchas cost a couple of crashes (logged so we don't repeat them):
+1. **Padding on the `row` node breaks virtualization** — `gtk_list_base_update_adjustments:
+   bounds.y == 0` bail-out. Bump line-height on the child box (margins), never the row node.
+2. **Don't mutate the GTK-owned row node during `bind`** — reaching `row.parent()` to add a
+   stripe class crashed it (`gtk_widget_insert_after`/`measure` null-widget). So zebra
+   **pin-striping is deferred** until there's a safe approach (likely a custom drawing or a
+   gizmo), rather than touching the listitem widget.
+
+---
+
 ## 2026-06-20 — Treemap: nested contextual view (mirror the browser's segment)
 
 Refining the map to see if it really works. The ask: the map should show *the same segment the

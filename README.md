@@ -128,10 +128,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       acting-on-selection and the prerequisite for recorded batch mutations. See `DESIGN.md` P6.
       (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
       by the app controller, so it needs explicit wiring.)
-- [x] File preview as the rightmost column *in* the scrolling stack (same column width): image
-      (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
-      metadata header (name/type/size/created/modified) on top. Width is robustly capped to a
-      column (scroller with hscroll Never + wrapping content).
+- [x] File preview as the rightmost column *in* the scrolling stack (double a column's width —
+      a preview wants more room to read): image (`GdkTexture`), text (UTF-8, capped), else a
+      generic icon — with an always-visible metadata header (name/type/size/created/modified) on
+      top. Width is robustly capped (scroller with hscroll Never + wrapping content).
       Text is syntax-highlighted via GtkSourceView with a dark scheme + line numbers
       (`syntax` feature; MD/JSON/etc.).
 

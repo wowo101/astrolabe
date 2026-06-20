@@ -9,8 +9,9 @@ use relm4::prelude::*;
 #[cfg(feature = "syntax")]
 use sourceview5::prelude::*;
 
-/// Same width as a regular column, so the preview reads as just another column.
-const WIDTH: i32 = 240;
+/// Double a regular column's width — a file preview wants more room to read than
+/// a directory listing.
+const WIDTH: i32 = 480;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;

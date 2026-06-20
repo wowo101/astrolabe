@@ -289,6 +289,10 @@ impl SimpleComponent for App {
         // a light system theme).
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
+        // Slightly translucent window. (Backdrop blur would be a compositor
+        // feature — niri has none — so that part is postponed.)
+        root.set_opacity(0.93);
+
         let columns = FactoryVecDeque::builder()
             .launch(gtk::Box::default())
             .forward(sender.input_sender(), |output| match output {
