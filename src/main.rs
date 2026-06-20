@@ -8,6 +8,8 @@
 mod app;
 mod column;
 #[cfg(feature = "terminal")]
+mod ghostty;
+#[cfg(feature = "terminal")]
 mod terminal;
 
 use relm4::RelmApp;

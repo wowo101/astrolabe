@@ -4,11 +4,12 @@ A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column v
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phase 0 **complete** — builds and runs on Wayland; native scroll feel confirmed
-> good (the GPUI-disqualifier; GTK4 bet validated); and the optional terminal pane embeds a
-> VTE shell with **bidirectional cwd sync** (browse ⇄ shell). Interactive feel of the sync is
-> the open question; Phase 1 (preview + keyboard nav) is next. This file is the *current
-> state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
+> **Status:** Phase 0 **complete**; terminal integration prototyped and feeling good. The VTE
+> pane matches the user's Ghostty (font/colors/padding/opacity, read live from the Ghostty
+> config), starts at a clean fish prompt, and stays cwd-synced with the navigator both ways —
+> incrementally, so only changed columns move — in a resizable split. Next: more sync polish
+> or Phase 1 (preview + keyboard nav). This file is the *current state*; see [`LOG.md`](./LOG.md)
+> for the reasoning and history.
 
 ## What it is
 
@@ -108,11 +109,16 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [ ] Keyboard nav + path state + horizontal auto-scroll with fixed column widths.
 - [ ] File preview column (text / image / metadata).
 
-**Phase 2 — Integrated terminal** (core prototyped in the Phase 0 spike)
-- [x] VTE4 pane with `cwd` synced both ways (browse ⇄ shell).
-- [ ] Promote `TerminalPane` to a proper `TerminalBackend` trait (the VTE→Ghostty seam).
-- [ ] Resizable split (gtk::Paned) instead of a fixed-height bottom pane; "open terminal here"
-      action; smarter cd that doesn't disturb a half-typed command line.
+**Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
+- [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only
+      changed columns mutate — no full rebuild/flicker).
+- [x] Ghostty-matched look (font, colors, padding, opacity) via a runtime Ghostty-config reader
+      (`ghostty.rs`); clean fish prompt (CachyOS fastfetch greeting suppressed).
+- [x] Resizable vertical split (`gtk::Paned`).
+- [ ] Promote `TerminalPane` to a `TerminalBackend` trait (the VTE→Ghostty seam).
+- [ ] "Open terminal here" action; smarter cd that doesn't disturb a half-typed command line.
+- [ ] True transparency/blur: window transparency is wired, but niri has no blur, so the effect
+      is subtle — revisit whether it's worth it.
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.

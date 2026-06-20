@@ -5,6 +5,40 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Terminal UX: Ghostty look, clean prompt, incremental sync, resizable split
+
+The wager held ("kinda cool"), so polished the terminal toward daily-driver feel.
+
+- **Ghostty look, read live** (`ghostty.rs`): a small parser for `~/.config/ghostty/config`
+  + its referenced theme (config overrides theme). Applied to VTE: font (JetBrainsMono Nerd
+  Font 11), `cell-height-scale` from `adjust-cell-height`, dankcolors palette/fg/bg, white
+  cursor, selection colors, `background-opacity`. Reading at runtime means matugen theme
+  regens are picked up for free.
+- **Clean prompt**: the prior build spawned `$SHELL` (zsh → p10k/CachyOS wizard). Now we spawn
+  the login shell **fish** (matching Ghostty, which has no `command=` so uses the passwd shell)
+  with `-C 'function fish_greeting; end'` to blank the CachyOS fastfetch greeting. Result: fish
+  + Starship, clean.
+- **Incremental sync** (`navigate_to`): instead of clear-and-rebuild, diff the current column
+  dirs (`column_dirs`) against the target chain, pop past the common prefix, push only the new
+  tail. Maximises visual stability; also makes echoed cds no-ops. `column_dirs` mirrors the
+  factory and is maintained on both selection and terminal-driven moves.
+- **Resizable split**: replaced the appended fixed-height terminal with a vertical `gtk::Paned`
+  (start = columns, end = terminal, end non-resizing/non-shrinking).
+- **Transparency**: window background set transparent via CSS (`window.se-root`), columns pane
+  given an opaque backdrop, VTE paints its own 0.95 bg → desktop shows through the terminal
+  only. Effect is subtle on niri (no blur); flagged for a later keep/drop decision.
+
+**Bug found via screenshot + fixed:** the terminal spawned in `$HOME`, reported that cwd via
+OSC 7 on startup, and the (working!) reverse-sync yanked the navigator to `~`. Fix: spawn the
+shell in the navigator's root dir so both start aligned. Verified by focusing our window by
+app-id (`niri msg --json windows` → `focus-window` → `screenshot-window`) — columns and prompt
+both show the launch dir. (Targeting by app-id matters: a plain `screenshot-window` had grabbed
+whatever was focused — once Cider's onboarding.)
+
+Interactive feel of the tightened sync is the next thing for the user to judge.
+
+---
+
 ## 2026-06-20 — Terminal embedded + bidirectional cwd sync (the wager)
 
 Completed the spike by adding an embedded terminal and wiring it to the navigator both ways —

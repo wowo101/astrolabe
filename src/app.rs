@@ -6,12 +6,13 @@
 //! appends a fresh column. The visible columns are therefore always a function
 //! of the current path.
 //!
-//! With the `terminal` feature, the active directory is kept in sync with the
-//! shell in both directions (see `terminal.rs`).
+//! With the `terminal` feature the active directory is kept in sync with the
+//! shell in both directions, and terminal-driven moves mutate only the columns
+//! that differ (no full rebuild — see `navigate_to`).
 
-use std::path::PathBuf;
 #[cfg(feature = "terminal")]
 use std::path::Path;
+use std::path::PathBuf;
 
 use relm4::adw;
 use relm4::factory::FactoryVecDeque;
@@ -27,6 +28,9 @@ pub struct App {
     /// Deepest directory currently shown — the sync anchor for the terminal.
     #[cfg(feature = "terminal")]
     active_dir: PathBuf,
+    /// Mirrors the directory shown in each live column, for incremental sync.
+    #[cfg(feature = "terminal")]
+    column_dirs: Vec<PathBuf>,
     #[cfg(feature = "terminal")]
     terminal: crate::terminal::TerminalPane,
 }
@@ -46,9 +50,10 @@ pub enum AppMsg {
 
 #[cfg(feature = "terminal")]
 impl App {
-    /// Rebuild the column stack so the rightmost column is `target`.
-    fn navigate_to(&mut self, target: &Path) {
-        let chain: Vec<PathBuf> = match target.strip_prefix(&self.root_path) {
+    /// The chain of directories from the navigator root down to `target`
+    /// (or just `[target]` if it's outside the root).
+    fn chain_for(&self, target: &Path) -> Vec<PathBuf> {
+        match target.strip_prefix(&self.root_path) {
             Ok(rel) => {
                 let mut acc = self.root_path.clone();
                 let mut chain = vec![acc.clone()];
@@ -58,14 +63,29 @@ impl App {
                 }
                 chain
             }
-            // cd'd outside our root: show the target as a fresh single column.
             Err(_) => vec![target.to_path_buf()],
-        };
+        }
+    }
+
+    /// Move the column stack to `target`, mutating only the columns that differ
+    /// from what's already shown — shared left columns stay put (no flicker).
+    fn navigate_to(&mut self, target: &Path) {
+        let chain = self.chain_for(target);
+        let common = self
+            .column_dirs
+            .iter()
+            .zip(chain.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
 
         let mut guard = self.columns.guard();
-        guard.clear();
-        for dir in chain {
-            guard.push_back(gio::File::for_path(&dir));
+        while guard.len() > common {
+            guard.pop_back();
+        }
+        self.column_dirs.truncate(common);
+        for dir in &chain[common..] {
+            guard.push_back(gio::File::for_path(dir));
+            self.column_dirs.push(dir.clone());
         }
     }
 }
@@ -78,6 +98,7 @@ impl SimpleComponent for App {
 
     view! {
         adw::ApplicationWindow {
+            add_css_class: "se-root",
             set_title: Some("space-explorer"),
             set_default_width: 1100,
             set_default_height: 700,
@@ -90,6 +111,7 @@ impl SimpleComponent for App {
 
                 #[name = "columns_scroller"]
                 gtk::ScrolledWindow {
+                    add_css_class: "columns-pane",
                     set_vexpand: true,
                     set_hexpand: true,
                     set_hscrollbar_policy: gtk::PolicyType::Automatic,
@@ -128,7 +150,7 @@ impl SimpleComponent for App {
         #[cfg(feature = "terminal")]
         let terminal = {
             let input = sender.input_sender().clone();
-            crate::terminal::TerminalPane::new(move |path| {
+            crate::terminal::TerminalPane::new(&root_path, move |path| {
                 let _ = input.send(AppMsg::TerminalCd(path));
             })
         };
@@ -139,6 +161,8 @@ impl SimpleComponent for App {
             root_path: root_path.clone(),
             #[cfg(feature = "terminal")]
             active_dir: root_path.clone(),
+            #[cfg(feature = "terminal")]
+            column_dirs: vec![root_path.clone()],
             #[cfg(feature = "terminal")]
             terminal,
         };
@@ -158,8 +182,21 @@ impl SimpleComponent for App {
             .hadjustment()
             .connect_notify_local(Some("upper"), |adj, _| adj.set_value(adj.upper()));
 
+        // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
-        widgets.outer.append(&model.terminal.widget);
+        {
+            widgets.outer.remove(&widgets.columns_scroller);
+            let paned = gtk::Paned::new(gtk::Orientation::Vertical);
+            paned.set_vexpand(true);
+            paned.set_wide_handle(true);
+            paned.set_resize_start_child(true);
+            paned.set_resize_end_child(false);
+            paned.set_shrink_end_child(false);
+            paned.set_start_child(Some(&widgets.columns_scroller));
+            paned.set_end_child(Some(&model.terminal.widget));
+            paned.set_position(440);
+            widgets.outer.append(&paned);
+        }
 
         ComponentParts { model, widgets }
     }
@@ -181,9 +218,15 @@ impl SimpleComponent for App {
                     }
                 }
 
-                // Sync the terminal to the directory we're now looking at.
+                // Keep our mirror + the terminal in sync with the selection.
                 #[cfg(feature = "terminal")]
                 {
+                    self.column_dirs.truncate(index + 1);
+                    if is_dir {
+                        if let Some(path) = file.path() {
+                            self.column_dirs.push(path);
+                        }
+                    }
                     let new_dir = if is_dir {
                         file.path()
                     } else {
@@ -198,7 +241,8 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "terminal")]
             AppMsg::TerminalCd(path) => {
-                // Ignore the echo of a cd we initiated; otherwise follow the shell.
+                // Ignore the echo of a cd we initiated; otherwise follow the shell
+                // (incrementally — navigate_to is a no-op when nothing changed).
                 if path != self.active_dir {
                     self.active_dir = path.clone();
                     self.navigate_to(&path);
