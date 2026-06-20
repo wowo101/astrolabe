@@ -156,10 +156,20 @@ logic only (path chains, config parsing, formatting), no display server needed.
       this is custom: a scroll controller detecting overscroll past the adjustment bounds +
       a spring-back transform (e.g. `adw::SpringAnimation`).
 
-**Phase 4 — Ghostty swap & "insightful" features**
-- [ ] Replace VTE with a Ghostty backend when mature.
+**Phase 4 — "insightful" features**
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
       graphs), search, bookmarks.
+- [ ] Treemap of disk usage from the root, tied to the selection.
+
+**Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
+- [ ] Layout: command region (fixed height) on top, browser below; chat-style — scrolling history
+      transcript, the path/git/time bar, and a growable multi-line input pinned at the seam.
+- [ ] Execution via a PTY with styled (ANSI-parsed) history entries. **Open:** stateless
+      per-command + app-owned cwd (`cd` = navigate) vs. a persistent shell session.
+- [ ] Powerline bar carrying path (breadcrumb) + git + time; slim live prompt + transient prompt
+      in history.
+- [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
+- [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**

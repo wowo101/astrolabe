@@ -5,6 +5,46 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Design pivot: chat-style command surface (replacing the VTE terminal)
+
+A long design discussion (the path bar → the prompt-drift problem → "must the terminal behave
+like a terminal?"). The drift problem: a fixed GTK bar can't stay glued to a terminal prompt that
+moves down as output accumulates — because prompt info lives *with* the moving prompt. Resolved by
+rethinking the terminal itself.
+
+**Converged model — a chat-style command surface, not an embedded terminal.**
+Layout top→bottom: header / **command region (fixed height)** / **browser**. The command region is
+a chat panel: a scrolling **history transcript** at the top (empty slack when sparse — can show
+hints), the **path/git/time bar**, and a **growable multi-line input** pinned at the bottom (the
+seam with the browser). Multi-line input grows *upward* (pushes the bar up), chat-style; the region
+height is **fixed** (history scrolls within it) — not growing the window (no-go on niri) nor
+shrinking the browser (jumpy). May A/B fixed vs growing later. On send, command + output fly up
+into history; input stays at the seam. The bar is the input's permanent header → **slim live prompt
++ transient (full) prompt in history** finally coheres (and keeps per-command context in scrollback).
+
+**Deliberate constraint:** a chat composer is not a full terminal screen, so **no in-app
+full-screen/interactive TUIs** (vim/top/less/ssh-TUI) — those launch an external terminal. Accepted
+— it keeps the surface to what's genuinely useful in a file tool, and most file ops reflect into the
+browser anyway.
+
+**Implementation:** custom surface (NOT VTE) — a GTK textarea input + a transcript view; commands
+run via a PTY (for colors/exit codes) with ANSI parsed into styled history entries (a small parser,
+or `libghostty-vt`). Replaces `terminal.rs`/VTE; build behind a new feature during the transition.
+
+**Open decision (gates execution):** cwd + shell state —
+- (a) **Stateless per-command + app-owned cwd**: each command spawns fresh in `NavState`'s current
+  dir; `cd` is intercepted → navigates the browser (one cwd = nav = bar = where commands run).
+  Simple, deepest integration; *but* no persistent shell env/aliases/functions across commands.
+- (b) **Persistent shell session in a PTY**: feed commands to a long-lived shell, capture per
+  prompt; preserves env/aliases, `cd` persists (OSC 7); more complex, closer to "a terminal."
+  Lean: (a).
+
+**Staged build:** (1) layout + growable input + transcript skeleton (test the feel); (2) PTY
+execution + styled output + the cwd model; (3) powerline bar + slim/transient prompt; (4)
+results-into-the-browser (grep highlight, etc.).
+
+---
+
 ## 2026-06-20 — Breadcrumb path bar at the seam (browser↔terminal integration)
 
 The shared concept between browser, terminal, and prompt is the current path — so a breadcrumb
