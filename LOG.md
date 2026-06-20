@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Clock → time-since-last-commit; console history closed by default
+
+Two quick ones ahead of the motion pass:
+- The powerline **clock** now shows **time since the last commit** when in a repo (async
+  `git log -1 --format=%ct`, relative "now/5m/3h/2d/1w", recomposed each second); falls back to the
+  wall clock outside a repo. ("Last git status change" read as repo freshness = last commit.)
+- **Console history closed by default** — we're optimising the browser/map half now, so the
+  scrollback starts collapsed (command line stays). Toggle to open it.
+
+---
+
 ## 2026-06-20 — Powerline status bar (path + runtimes + git + clock)
 
 The seam bar became a real powerline (`powerline.rs`), replacing the plain breadcrumb:

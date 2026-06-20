@@ -44,6 +44,8 @@ pub struct Powerline {
     git: Rc<RefCell<String>>,
     runtimes: Rc<RefCell<String>>,
     versions: Rc<RefCell<HashMap<String, String>>>,
+    /// Unix time of the repo's last commit (the "last change"), if in a repo.
+    git_time: Rc<RefCell<Option<i64>>>,
 }
 
 impl Powerline {
@@ -69,18 +71,20 @@ impl Powerline {
 
         let git: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let runtimes: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+        let git_time: Rc<RefCell<Option<i64>>> = Rc::new(RefCell::new(None));
 
-        // Clock: recompose once a second (cheap; picks up the latest git/runtime).
+        // Recompose once a second so the clock / "time since last change" ticks.
         {
             let info = info.clone();
             let git = git.clone();
             let runtimes = runtimes.clone();
+            let git_time = git_time.clone();
             glib::timeout_add_seconds_local(1, move || {
-                recompose(&info, &runtimes.borrow(), &git.borrow());
+                recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
                 glib::ControlFlow::Continue
             });
         }
-        recompose(&info, &runtimes.borrow(), &git.borrow());
+        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
 
         Powerline {
             widget,
@@ -90,6 +94,7 @@ impl Powerline {
             git,
             runtimes,
             versions: Rc::new(RefCell::new(HashMap::new())),
+            git_time,
         }
     }
 
@@ -122,19 +127,37 @@ impl Powerline {
             return;
         };
 
-        // Git: branch synchronously (cheap), dirty asynchronously.
+        // Git: branch synchronously (cheap); dirty + last-commit-time async.
         match git_branch(deepest) {
             Some((repo, branch)) => {
                 *self.git.borrow_mut() = git_frag(&branch, false);
-                let git = self.git.clone();
-                let runtimes = self.runtimes.clone();
-                let info = self.info.clone();
-                run(&["git", "status", "--porcelain"], Some(&repo), move |out| {
-                    *git.borrow_mut() = git_frag(&branch, !out.trim().is_empty());
-                    recompose(&info, &runtimes.borrow(), &git.borrow());
-                });
+                {
+                    let git = self.git.clone();
+                    let runtimes = self.runtimes.clone();
+                    let info = self.info.clone();
+                    let git_time = self.git_time.clone();
+                    let branch = branch.clone();
+                    let repo2 = repo.clone();
+                    run(&["git", "status", "--porcelain"], Some(&repo2), move |out| {
+                        *git.borrow_mut() = git_frag(&branch, !out.trim().is_empty());
+                        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
+                    });
+                }
+                {
+                    let git = self.git.clone();
+                    let runtimes = self.runtimes.clone();
+                    let info = self.info.clone();
+                    let git_time = self.git_time.clone();
+                    run(&["git", "log", "-1", "--format=%ct"], Some(&repo), move |out| {
+                        *git_time.borrow_mut() = out.trim().parse::<i64>().ok();
+                        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
+                    });
+                }
             }
-            None => self.git.borrow_mut().clear(),
+            None => {
+                self.git.borrow_mut().clear();
+                *self.git_time.borrow_mut() = None;
+            }
         }
 
         // Runtimes: detect by marker; show cached versions now, fetch the rest.
@@ -150,6 +173,7 @@ impl Powerline {
             let runtimes = self.runtimes.clone();
             let git = self.git.clone();
             let info = self.info.clone();
+            let git_time = self.git_time.clone();
             let mut argv = vec![rt.cmd];
             argv.extend_from_slice(rt.args);
             run(&argv, None, move |out| {
@@ -157,21 +181,35 @@ impl Powerline {
                     .borrow_mut()
                     .insert(tool.to_string(), parse_version(&out));
                 *runtimes.borrow_mut() = runtime_frag(&detected, &versions.borrow());
-                recompose(&info, &runtimes.borrow(), &git.borrow());
+                recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
             });
         }
 
-        recompose(&self.info, &self.runtimes.borrow(), &self.git.borrow());
+        recompose(
+            &self.info,
+            &self.runtimes.borrow(),
+            &self.git.borrow(),
+            *self.git_time.borrow(),
+        );
     }
 }
 
 /// Compose the right group markup: runtimes · git · clock, joined by thin seps.
-fn recompose(info: &gtk::Label, runtimes: &str, git: &str) {
-    let now = glib::DateTime::now_local()
-        .and_then(|dt| dt.format("%H:%M"))
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let clock = format!("<span foreground='#9aa0a6'>{CLOCK} {now}</span>");
+/// The clock shows time since the last commit when in a repo, else the wall clock.
+fn recompose(info: &gtk::Label, runtimes: &str, git: &str, git_time: Option<i64>) {
+    let clock = match git_time {
+        Some(ts) => {
+            let now = glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(ts);
+            format!("<span foreground='#9aa0a6'>{CLOCK} {}</span>", relative(now - ts))
+        }
+        None => {
+            let now = glib::DateTime::now_local()
+                .and_then(|dt| dt.format("%H:%M"))
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            format!("<span foreground='#9aa0a6'>{CLOCK} {now}</span>")
+        }
+    };
 
     let sep = format!("<span foreground='#5a5a5a'> {THIN} </span>");
     let mut parts: Vec<&str> = Vec::new();
@@ -187,6 +225,22 @@ fn recompose(info: &gtk::Label, runtimes: &str, git: &str) {
     }
     markup.push_str(&clock);
     info.set_markup(&markup);
+}
+
+/// Coarse relative time ("now", "5m", "3h", "2d", "1w").
+fn relative(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        "now".to_string()
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else if s < 86_400 {
+        format!("{}h", s / 3600)
+    } else if s < 604_800 {
+        format!("{}d", s / 86_400)
+    } else {
+        format!("{}w", s / 604_800)
+    }
 }
 
 fn git_frag(branch: &str, dirty: bool) -> String {

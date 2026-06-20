@@ -392,12 +392,13 @@ impl SimpleComponent for App {
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("utilities-terminal-symbolic");
             toggle.set_tooltip_text(Some("Toggle command history"));
-            toggle.set_active(true);
             let input = sender.input_sender().clone();
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
             });
             widgets.header_bar.pack_start(&toggle);
+            // History closed by default — the command line stays, scrollback hidden.
+            model.console.set_history_visible(false);
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a

@@ -185,12 +185,13 @@ logic only (path chains, config parsing, formatting), no display server needed.
       ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**
       (the columns *are* the cwd); other FS changes reflect in the columns via the live monitor.
       Still a one-shot capture (no live streaming) and no ANSI *colour* yet — both are refinements.
-- [x] History is a **closable layer** (header toggle): the command line (path bar + input) stays,
-      only the scrollback collapses — shrinking the region to the input. History is optional
-      context, not the always-on surface (`DESIGN.md` P5).
+- [x] History is a **closable layer** (header toggle), **closed by default**: the command line
+      (path bar + input) stays, only the scrollback collapses — shrinking the region to the input.
+      History is optional context, not the always-on surface (`DESIGN.md` P5).
 - [x] The seam bar is a **powerline** (`powerline.rs`): clickable path breadcrumb (left) + a
       right group with **runtime** versions (detected per dir — rust/node/go/python), **git**
-      (branch + dirty), and a **clock**. Nerd Font glyphs (JetBrainsMono Nerd Font) with an angled
+      (branch + dirty), and a **clock** showing time since the last commit when in a repo (else the
+      wall clock). Nerd Font glyphs (JetBrainsMono Nerd Font) with an angled
       cap; slow probes (git status, `<tool> --version`) run async, versions cached. Runtimes need
       the tool on `PATH`, so launch via `mise run` (mise-activated env). (The old slim/transient-
       prompt idea stays obsolete — the input is the prompt, history is the transcript.)
