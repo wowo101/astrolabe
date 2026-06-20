@@ -26,6 +26,20 @@
     padding: 12px;
 }
 
+/* Breadcrumb path bar at the columns/terminal seam. */
+.breadcrumb {
+    padding: 2px 6px;
+    border-top: 1px solid alpha(currentColor, 0.12);
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+.breadcrumb-segment {
+    padding: 1px 6px;
+    min-height: 0;
+}
+.breadcrumb-sep {
+    opacity: 0.4;
+}
+
 /* File preview pane: a column-like separator on its left. */
 .preview {
     border-left: 1px solid alpha(currentColor, 0.12);

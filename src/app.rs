@@ -11,9 +11,7 @@
 //! that differ (no full rebuild — see `navigate_to`).
 
 use std::cell::Cell;
-#[cfg(feature = "terminal")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use relm4::adw;
@@ -32,15 +30,13 @@ struct NavState {
     focused: usize,
 }
 
-// Currently only the terminal sync reads these accessors; a future treemap /
-// breadcrumb will use them in the default build too.
-#[cfg(feature = "terminal")]
 impl NavState {
     fn root(&self) -> &Path {
         &self.path[0]
     }
 
     /// Deepest directory currently shown — the sync anchor for the terminal.
+    #[cfg(feature = "terminal")]
     fn deepest(&self) -> Option<PathBuf> {
         self.path.last().cloned()
     }
@@ -50,6 +46,8 @@ pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: Controller<Preview>,
     nav: NavState,
+    /// Clickable path bar at the columns/terminal seam; rebuilt from `nav.path`.
+    breadcrumb: gtk::Box,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -75,6 +73,8 @@ pub enum AppMsg {
     },
     /// Keyboard navigation within/between columns.
     Nav(Nav),
+    /// Jump to a directory (breadcrumb click).
+    NavigateTo(PathBuf),
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
     /// The shell reported a new working directory (terminal → navigator).
@@ -87,7 +87,6 @@ pub enum AppMsg {
 
 /// The chain of directories from `root` down to `target` (or just `[target]`
 /// if it's outside the root). Pure, so it's unit-testable.
-#[cfg(feature = "terminal")]
 fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
     match target.strip_prefix(root) {
         Ok(rel) => {
@@ -103,11 +102,11 @@ fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
     }
 }
 
-#[cfg(feature = "terminal")]
 impl App {
     /// Move the column stack to `target`, mutating only the columns that differ
-    /// from what's already shown — shared left columns stay put (no flicker).
-    fn navigate_to(&mut self, target: &Path) {
+    /// from what's already shown — shared left columns stay put (no flicker) —
+    /// and refresh the breadcrumb. Used by the breadcrumb and the terminal cd.
+    fn go_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
         let chain = dir_chain(self.nav.root(), target);
         let common = self
             .nav
@@ -138,6 +137,35 @@ impl App {
         for i in 0..self.nav.path.len().saturating_sub(1) {
             self.columns
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
+        }
+
+        self.rebuild_breadcrumb(sender);
+    }
+
+    /// Rebuild the breadcrumb from `nav.path`; each segment navigates on click.
+    fn rebuild_breadcrumb(&self, sender: &ComponentSender<Self>) {
+        while let Some(child) = self.breadcrumb.first_child() {
+            self.breadcrumb.remove(&child);
+        }
+        for (i, dir) in self.nav.path.iter().enumerate() {
+            if i > 0 {
+                let sep = gtk::Label::new(Some("›"));
+                sep.add_css_class("breadcrumb-sep");
+                self.breadcrumb.append(&sep);
+            }
+            let name = dir
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+            let button = gtk::Button::builder().label(name).build();
+            button.add_css_class("flat");
+            button.add_css_class("breadcrumb-segment");
+            let path = dir.clone();
+            let input = sender.input_sender().clone();
+            button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::NavigateTo(path.clone()));
+            });
+            self.breadcrumb.append(&button);
         }
     }
 }
@@ -238,6 +266,9 @@ impl SimpleComponent for App {
 
         let preview = Preview::builder().launch(()).detach();
 
+        let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        breadcrumb.add_css_class("breadcrumb");
+
         let mut model = App {
             columns,
             preview,
@@ -245,6 +276,7 @@ impl SimpleComponent for App {
                 path: vec![root_path.clone()],
                 focused: 0,
             },
+            breadcrumb,
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -277,6 +309,11 @@ impl SimpleComponent for App {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
+        // Without a terminal, the breadcrumb sits below the columns (Finder-style).
+        // With one, it goes at the seam atop the terminal pane (below).
+        #[cfg(not(feature = "terminal"))]
+        widgets.outer.append(&model.breadcrumb);
+
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
         {
@@ -295,7 +332,12 @@ impl SimpleComponent for App {
             paned.set_resize_end_child(false);
             paned.set_shrink_end_child(false);
             paned.set_start_child(Some(&widgets.columns_scroller));
-            paned.set_end_child(Some(&model.terminal.widget()));
+
+            // Terminal pane = breadcrumb (the seam) on top of the terminal.
+            let term_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            term_pane.append(&model.breadcrumb);
+            term_pane.append(&model.terminal.widget());
+            paned.set_end_child(Some(&term_pane));
 
             // A button to force-sync the terminal to the current folder, even
             // when smart-cd is holding back because the user is mid-typing.
@@ -338,11 +380,12 @@ impl SimpleComponent for App {
 
         // Focus the first column so the keyboard works without a click first.
         model.columns.send(0, ColumnInput::GrabFocus);
+        model.rebuild_breadcrumb(&sender);
 
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             AppMsg::ColumnSelected {
                 index,
@@ -384,6 +427,16 @@ impl SimpleComponent for App {
                 if let Some(dir) = self.nav.deepest() {
                     self.terminal.set_directory(&dir);
                 }
+
+                self.rebuild_breadcrumb(&sender);
+            }
+
+            AppMsg::NavigateTo(path) => {
+                self.go_to(&path, &sender);
+                self.preview.emit(PreviewMsg::Hide);
+                self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
+                #[cfg(feature = "terminal")]
+                self.terminal.set_directory(&path);
             }
 
             AppMsg::SetShowHidden(show) => {
@@ -432,14 +485,14 @@ impl SimpleComponent for App {
                 // Ignore the echo of a cd we initiated; otherwise follow the shell
                 // (incrementally — navigate_to is a no-op when nothing changed).
                 if Some(&path) != self.nav.deepest().as_ref() {
-                    self.navigate_to(&path);
+                    self.go_to(&path, &sender);
                 }
             }
         }
     }
 }
 
-#[cfg(all(test, feature = "terminal"))]
+#[cfg(test)]
 mod tests {
     use super::dir_chain;
     use std::path::{Path, PathBuf};

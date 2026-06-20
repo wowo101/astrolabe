@@ -62,9 +62,9 @@ pub enum ColumnInput {
     GrabFocus,
     /// Re-evaluate the hidden-files filter (the global toggle changed).
     RefreshFilter,
-    /// Highlight the row for this child path *without* emitting (terminal reverse
-    /// sync, so following the shell's cwd doesn't loop back as a navigation).
-    #[cfg(feature = "terminal")]
+    /// Highlight the row for this child path *without* emitting (used when
+    /// navigation is driven from outside the column — terminal `cd` or a
+    /// breadcrumb click — so it doesn't loop back as a user navigation).
     SelectChild(PathBuf),
 }
 
@@ -288,7 +288,6 @@ impl FactoryComponent for Column {
             ColumnInput::RefreshFilter => {
                 self.filter.changed(gtk::FilterChange::Different);
             }
-            #[cfg(feature = "terminal")]
             ColumnInput::SelectChild(path) => {
                 *self.desired.borrow_mut() = Some(path);
                 self.cause.set(SelectionCause::Programmatic);

@@ -139,6 +139,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] Terminal "catch up" action (header-bar button): discard current input and jump to the
       navigator's dir — the manual override for when smart-cd is holding back.
 - [x] `TerminalBackend` trait (the VTE→Ghostty seam); `App` holds `Box<dyn TerminalBackend>`.
+- [x] Breadcrumb path bar at the columns/terminal seam: clickable segments built from `NavState`,
+      so it updates from clicks / `hjkl` / terminal `cd`; clicking a crumb navigates and cd's the
+      shell. (Below the columns when there's no terminal.)
+- [ ] Slim + transient prompt: drop the path from the live shell prompt (breadcrumb is the path)
+      while a transient prompt bakes it into scrollback so history keeps per-command context.
+      Opt-in; injects Starship config.
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.

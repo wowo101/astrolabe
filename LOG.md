@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Breadcrumb path bar at the seam (browser↔terminal integration)
+
+The shared concept between browser, terminal, and prompt is the current path — so a breadcrumb
+built from `NavState` is the natural integration point. Added a clickable breadcrumb at the
+columns/terminal seam (top of the terminal pane; below the columns when there's no terminal). It
+rebuilds from `nav.path` on every change, so it reflects clicks, keyboard `hjkl`, *and* terminal
+`cd`. Clicking a segment navigates the columns and cd's the shell.
+
+Implementation: generalized the old terminal-only `navigate_to` into a core `go_to(target, sender)`
+(rebuilds columns via `dir_chain` + common-prefix diff, highlights the trail, rebuilds the
+breadcrumb); un-gated `ColumnInput::SelectChild` and `NavState::root` (now used by core
+navigation); added `AppMsg::NavigateTo(PathBuf)`. `dir_chain` is fully core now, so its tests run
+in the default build (5 tests total). Decided against literally fusing breadcrumb + prompt — the
+prompt is shell-rendered text inside the VTE grid, so the seam placement gives the unified feel
+instead. Verified via screenshot (breadcrumb renders at the seam).
+
+Follow-up (agreed): slim + transient prompt so the live prompt drops the path (breadcrumb owns it)
+while scrollback keeps per-command context. Opt-in; injects Starship config.
+
+---
+
 ## 2026-06-20 — Fix: "preview only on 2nd click" was a scroll/layout race
 
 Adding `eprintln` instrumentation made the bug vanish → it's a timing race, not a logic error.
