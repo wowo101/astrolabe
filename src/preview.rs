@@ -8,8 +8,8 @@ use relm4::gtk::{self, gio, prelude::*};
 #[cfg(feature = "syntax")]
 use sourceview5::prelude::*;
 
-/// Roughly double a regular column (240) so previews have room to breathe.
-const WIDTH: i32 = 480;
+/// Same width as a regular column, so the preview reads as just another column.
+const WIDTH: i32 = 240;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;

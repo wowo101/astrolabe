@@ -109,10 +109,10 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing.
 - [x] Per-column header (folders / files / total size); hidden dotfiles dimmed, with a
-      header-bar toggle to show/hide them (the future home for sorting options). Selection
+      header-bar switch to show/hide them (the future home for sorting options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
-- [x] File preview as the rightmost column *in* the scrolling stack (≈2× width): image
+- [x] File preview as the rightmost column *in* the scrolling stack (same column width): image
       (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
       metadata footer (name/type/size/created/modified) and content inset matching the columns.
       Text is syntax-highlighted via GtkSourceView with a dark scheme + line numbers

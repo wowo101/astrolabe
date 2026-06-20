@@ -139,12 +139,19 @@ impl SimpleComponent for App {
                 set_orientation: gtk::Orientation::Vertical,
 
                 adw::HeaderBar {
-                    pack_end = &gtk::ToggleButton {
-                        set_icon_name: "view-reveal-symbolic",
-                        set_tooltip_text: Some("Show hidden files"),
-                        set_active: true,
-                        connect_toggled[sender] => move |btn| {
-                            sender.input(AppMsg::SetShowHidden(btn.is_active()));
+                    pack_end = &gtk::Box {
+                        set_orientation: gtk::Orientation::Horizontal,
+                        set_spacing: 6,
+                        set_valign: gtk::Align::Center,
+
+                        gtk::Label {
+                            set_label: "Show hidden",
+                        },
+                        gtk::Switch {
+                            set_active: true,
+                            connect_active_notify[sender] => move |switch| {
+                                sender.input(AppMsg::SetShowHidden(switch.is_active()));
+                            },
                         },
                     },
                 },

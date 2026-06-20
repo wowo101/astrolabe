@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Tweaks: preview width, lighter dimming, real toggle
+
+- Preview pane back to a regular column width (240) — reads as just another column.
+- Hidden-file dimming lightened (opacity 0.45 → 0.6).
+- Replaced the icon ToggleButton with a labelled `gtk::Switch` ("Show hidden") in the header bar.
+
+---
+
 ## 2026-06-20 — Hidden-files toggle
 
 Each column's model chain now has a `FilterListModel` whose `CustomFilter` reads a shared
