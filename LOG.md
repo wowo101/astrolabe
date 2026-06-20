@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Column robustness: selection persistence, overview header, hidden dimming
+
+- **Fixed two selection bugs**, both rooted in the `GtkDirectoryList` refresh/async-load dropping
+  the `SingleSelection`: (1) the highlight vanishing on a live refresh — `~/.claude.json` churns
+  because Claude rewrites it; (2) "preview only appears on the 2nd click" when clicking during a
+  load. Fix: remember the chosen path (`desired`) and re-apply it on every `items-changed`,
+  re-emitting so the preview/columns follow. The terminal-driven highlight uses the same path but
+  suppressed (`desired_emit = false`) so reverse-sync doesn't loop. (CPU stays ~11% on load — no
+  runaway from the re-apply.)
+- **Per-column header**: folders / files / total (immediate, non-recursive) size, recomputed on
+  `items-changed`. Added `standard::size`.
+- **Hidden files dimmed** via a `.hidden` row class (full hide-toggle next).
+- FS changes from the terminal already refresh columns (`GtkDirectoryList` monitors); the
+  persistence fix makes that robust.
+
+---
+
 ## 2026-06-20 — Preview polish: content inset, always-on metadata, icon fallback
 
 Feedback round on the preview pane:

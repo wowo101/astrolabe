@@ -9,6 +9,18 @@
     padding: 8px;
 }
 
+/* Per-column summary header (folders / files / size). */
+.column-header {
+    padding: 4px 10px;
+    font-size: 0.8em;
+    opacity: 0.6;
+}
+
+/* Hidden (dot)files are dimmed when shown. */
+.hidden {
+    opacity: 0.45;
+}
+
 /* Ghostty-style inner padding for the terminal grid. */
 .terminal-pane {
     padding: 12px;

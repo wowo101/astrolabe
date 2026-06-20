@@ -108,6 +108,9 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Horizontal column stack: select → truncate-right → append next column.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing.
+- [x] Per-column header (folders / files / total size); hidden dotfiles dimmed. Selection
+      persists across live directory refreshes (re-applied on change, so a churning file or a
+      click during load doesn't drop the highlight/preview).
 - [x] File preview as the rightmost column *in* the scrolling stack (≈2× width): image
       (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
       metadata footer (name/type/size/created/modified) and content inset matching the columns.
