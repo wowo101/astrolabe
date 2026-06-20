@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Hidden-files toggle
+
+Each column's model chain now has a `FilterListModel` whose `CustomFilter` reads a shared
+`show_hidden` flag (`Rc<Cell<bool>>`, passed in via `ColumnInit`). A `ToggleButton` in the header
+bar flips the flag and broadcasts `RefreshFilter` to every column (`filter.changed(Different)`).
+Default = show (dimmed); toggle hides. This header bar is the planned home for sorting options.
+(The dimming itself landed with the column-robustness commit.)
+
+---
+
 ## 2026-06-20 — Force dark theme (fix light-mode black-on-black)
 
 In light mode the explorer showed black text on our forced-dark pane background (we pin the pane

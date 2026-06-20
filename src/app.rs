@@ -10,16 +10,18 @@
 //! shell in both directions, and terminal-driven moves mutate only the columns
 //! that differ (no full rebuild — see `navigate_to`).
 
+use std::cell::Cell;
 #[cfg(feature = "terminal")]
 use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use relm4::adw;
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk::{self, gio, glib, prelude::*};
 use relm4::prelude::*;
 
-use crate::column::{Column, ColumnInput, ColumnOutput};
+use crate::column::{Column, ColumnInit, ColumnInput, ColumnOutput};
 use crate::preview::PreviewPane;
 
 pub struct App {
@@ -27,6 +29,8 @@ pub struct App {
     preview: PreviewPane,
     /// Index of the column the keyboard currently acts on.
     focused_col: usize,
+    /// Shared with every column's hidden-files filter.
+    show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
     root_path: PathBuf,
     /// Deepest directory currently shown — the sync anchor for the terminal.
@@ -58,6 +62,8 @@ pub enum AppMsg {
     },
     /// Keyboard navigation within/between columns.
     Nav(Nav),
+    /// Toggle whether hidden files are shown.
+    SetShowHidden(bool),
     /// The shell reported a new working directory (terminal → navigator).
     #[cfg(feature = "terminal")]
     TerminalCd(PathBuf),
@@ -100,7 +106,10 @@ impl App {
             }
             self.column_dirs.truncate(common);
             for dir in &chain[common..] {
-                guard.push_back(gio::File::for_path(dir));
+                guard.push_back(ColumnInit {
+                    dir: gio::File::for_path(dir),
+                    show_hidden: self.show_hidden.clone(),
+                });
                 self.column_dirs.push(dir.clone());
             }
         }
@@ -129,7 +138,16 @@ impl SimpleComponent for App {
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
 
-                adw::HeaderBar {},
+                adw::HeaderBar {
+                    pack_end = &gtk::ToggleButton {
+                        set_icon_name: "view-reveal-symbolic",
+                        set_tooltip_text: Some("Show hidden files"),
+                        set_active: true,
+                        connect_toggled[sender] => move |btn| {
+                            sender.input(AppMsg::SetShowHidden(btn.is_active()));
+                        },
+                    },
+                },
 
                 #[name = "columns_scroller"]
                 gtk::ScrolledWindow {
@@ -194,6 +212,7 @@ impl SimpleComponent for App {
             columns,
             preview: PreviewPane::new(),
             focused_col: 0,
+            show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             root_path: root_path.clone(),
             #[cfg(feature = "terminal")]
@@ -208,10 +227,11 @@ impl SimpleComponent for App {
         let widgets = view_output!();
 
         // The leftmost column is the starting directory.
-        model
-            .columns
-            .guard()
-            .push_back(gio::File::for_path(&root_path));
+        let show_hidden = model.show_hidden.clone();
+        model.columns.guard().push_back(ColumnInit {
+            dir: gio::File::for_path(&root_path),
+            show_hidden,
+        });
 
         // The preview is the rightmost element of the scrolling stack, so it
         // appears just after the selected file's column and scrolls with it
@@ -293,7 +313,10 @@ impl SimpleComponent for App {
                         guard.pop_back();
                     }
                     if is_dir {
-                        guard.push_back(file.clone());
+                        guard.push_back(ColumnInit {
+                            dir: file.clone(),
+                            show_hidden: self.show_hidden.clone(),
+                        });
                     }
                 }
 
@@ -322,6 +345,13 @@ impl SimpleComponent for App {
                         self.active_dir = dir.clone();
                         self.terminal.set_directory(&dir);
                     }
+                }
+            }
+
+            AppMsg::SetShowHidden(show) => {
+                self.show_hidden.set(show);
+                for i in 0..self.columns.len() {
+                    self.columns.send(i, ColumnInput::RefreshFilter);
                 }
             }
 

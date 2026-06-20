@@ -23,9 +23,17 @@ use relm4::gtk::{self, gio, pango, prelude::*};
 /// visible instead of shrinking columns.
 const WIDTH: i32 = 240;
 
+/// What a column needs to display a directory: the directory itself and the
+/// shared "show hidden files" flag (so the filter reacts to the global toggle).
+pub struct ColumnInit {
+    pub dir: gio::File,
+    pub show_hidden: Rc<Cell<bool>>,
+}
+
 #[derive(Debug)]
 pub struct Column {
     selection: gtk::SingleSelection,
+    filter: gtk::CustomFilter,
     index: DynamicIndex,
     list_view: Option<gtk::ListView>,
     /// Set while we select an entry programmatically, so the selection-changed
@@ -46,6 +54,8 @@ pub enum ColumnInput {
     SelectFirst,
     /// Give the list keyboard focus.
     GrabFocus,
+    /// Re-evaluate the hidden-files filter (the global toggle changed).
+    RefreshFilter,
     /// Highlight the row for this child path *without* emitting (terminal reverse
     /// sync, so following the shell's cwd doesn't loop back as a navigation).
     #[cfg(feature = "terminal")]
@@ -64,7 +74,7 @@ pub enum ColumnOutput {
 
 #[relm4::factory(pub)]
 impl FactoryComponent for Column {
-    type Init = gio::File;
+    type Init = ColumnInit;
     type Input = ColumnInput;
     type Output = ColumnOutput;
     type CommandOutput = ();
@@ -97,7 +107,7 @@ impl FactoryComponent for Column {
         }
     }
 
-    fn init_model(dir: Self::Init, index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+    fn init_model(init: Self::Init, index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
         let attributes = [
             "standard::name",
             "standard::display-name",
@@ -110,8 +120,16 @@ impl FactoryComponent for Column {
         ]
         .join(",");
 
-        let directory_list = gtk::DirectoryList::new(Some(attributes.as_str()), Some(&dir));
-        let sort_model = gtk::SortListModel::new(Some(directory_list), Some(file_sorter()));
+        let directory_list = gtk::DirectoryList::new(Some(attributes.as_str()), Some(&init.dir));
+
+        let show_hidden = init.show_hidden.clone();
+        let filter = gtk::CustomFilter::new(move |obj| {
+            obj.downcast_ref::<gio::FileInfo>()
+                .map(|info| show_hidden.get() || !info.is_hidden())
+                .unwrap_or(true)
+        });
+        let filter_model = gtk::FilterListModel::new(Some(directory_list), Some(filter.clone()));
+        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(file_sorter()));
         let selection = gtk::SingleSelection::builder()
             .model(&sort_model)
             .autoselect(false)
@@ -120,6 +138,7 @@ impl FactoryComponent for Column {
 
         Column {
             selection,
+            filter,
             index: index.clone(),
             list_view: None,
             suppress: Rc::new(Cell::new(false)),
@@ -264,6 +283,9 @@ impl FactoryComponent for Column {
                 if let Some(list_view) = &self.list_view {
                     list_view.grab_focus();
                 }
+            }
+            ColumnInput::RefreshFilter => {
+                self.filter.changed(gtk::FilterChange::Different);
             }
             #[cfg(feature = "terminal")]
             ColumnInput::SelectChild(path) => {
