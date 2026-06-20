@@ -176,7 +176,11 @@ impl PreviewPane {
             if let Some(ct) = info.content_type() {
                 add_meta_row(&self.meta, "Type", &ct);
             }
-            add_meta_row(&self.meta, "Size", &format_size(info.size().max(0) as u64));
+            add_meta_row(
+                &self.meta,
+                "Size",
+                &crate::util::format_size(info.size().max(0) as u64),
+            );
             if let Some(dt) = info.creation_date_time() {
                 if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
                     add_meta_row(&self.meta, "Created", &s);
@@ -251,17 +255,3 @@ fn add_meta_row(parent: &gtk::Box, key: &str, value: &str) {
     parent.append(&row);
 }
 
-fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
-}

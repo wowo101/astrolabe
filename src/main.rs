@@ -8,6 +8,7 @@
 mod app;
 mod column;
 mod preview;
+mod util;
 #[cfg(feature = "terminal")]
 mod ghostty;
 #[cfg(feature = "terminal")]

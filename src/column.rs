@@ -108,19 +108,8 @@ impl FactoryComponent for Column {
     }
 
     fn init_model(init: Self::Init, index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
-        let attributes = [
-            "standard::name",
-            "standard::display-name",
-            "standard::icon",
-            "standard::type",
-            "standard::is-symlink",
-            "standard::is-hidden",
-            "standard::content-type",
-            "standard::size",
-        ]
-        .join(",");
-
-        let directory_list = gtk::DirectoryList::new(Some(attributes.as_str()), Some(&init.dir));
+        let directory_list =
+            gtk::DirectoryList::new(Some(crate::util::DIR_ATTRS), Some(&init.dir));
 
         let show_hidden = init.show_hidden.clone();
         let filter = gtk::CustomFilter::new(move |obj| {
@@ -221,9 +210,7 @@ impl FactoryComponent for Column {
                     else {
                         return;
                     };
-                    let file = info
-                        .attribute_object("standard::file")
-                        .and_downcast::<gio::File>()
+                    let file = crate::util::file_of(&info)
                         .expect("GtkDirectoryList sets the standard::file attribute");
                     if let Some(path) = file.path() {
                         *desired.borrow_mut() = Some(path);
@@ -324,7 +311,7 @@ fn apply_desired(
         let path = selection
             .item(i)
             .and_downcast::<gio::FileInfo>()
-            .and_then(|info| info.attribute_object("standard::file").and_downcast::<gio::File>())
+            .and_then(|info| crate::util::file_of(&info))
             .and_then(|file| file.path());
         if path.as_deref() == Some(want.as_path()) {
             if desired_emit.get() {
@@ -343,7 +330,7 @@ fn selected_path(selection: &gtk::SingleSelection) -> Option<PathBuf> {
     selection
         .selected_item()
         .and_downcast::<gio::FileInfo>()
-        .and_then(|info| info.attribute_object("standard::file").and_downcast::<gio::File>())
+        .and_then(|info| crate::util::file_of(&info))
         .and_then(|file| file.path())
 }
 
@@ -364,7 +351,7 @@ fn update_header(selection: &gtk::SingleSelection, header: &gtk::Label) {
     }
     header.set_text(&format!(
         "{dirs} folders · {files} files · {}",
-        format_size(size)
+        crate::util::format_size(size)
     ));
 }
 
@@ -386,19 +373,4 @@ fn file_sorter() -> gtk::Sorter {
         }
     })
     .upcast()
-}
-
-fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit < UNITS.len() - 1 {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
 }
