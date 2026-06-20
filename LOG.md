@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap prototype (the "insight" modality)
+
+Prototyped the treemap (P7) behind a `treemap` feature (`mise run run-map`) — the new, unvalidated
+modality, so build it small and *look*.
+
+- `treemap.rs`: read the current dir's children, size each by recursive `du` (symlink-safe, budgeted),
+  squarified layout (Bruls/Huizing/van Wijk — fill rows along the shorter side while aspect ratio
+  improves), drawn on a `DrawingArea` with cairo (per-name hue, dirs brighter; name + size labels).
+  No new deps (cairo via gtk4). Unit test asserts the layout tiles the whole rect within bounds.
+- Integration: a header toggle swaps the columns area for the map; clicking a directory drills in
+  (the map *navigates*), up is via the breadcrumb; the map follows nav (rebuilt in `go_to`). Gated
+  `not(terminal)` — it targets the console future, and the terminal layout nests columns in a Paned.
+- **First look = immediate insight**: the repo is `target` at 3.2 GB, everything else KB. That's the
+  honest answer to "where's my disk going?" — but it also shows the dynamic-range failure mode: one
+  dominant item degenerates the map to a single rect. Drilling fixes it (target's own breakdown is
+  balanced); log-area scaling is the other lever, at the cost of area-honesty. Noted, not solved.
+- Deliberately *not* yet: the selection tie (P7's real promise — highlight a multi-selection as
+  regions, and let the map drive/scope selection), file interaction, and off-thread sizing.
+
+Validates the modality: a treemap of my space reads as insightful and is navigable by drill. Next
+per the plan: the powerline bar, then iterate the map's selection tie.
+
+---
+
 ## 2026-06-20 — Multiselect, closable history, and the north star
 
 Built multiselect (P6) and immediately, looking at it, two things surfaced — the loop working:

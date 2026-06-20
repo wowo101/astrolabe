@@ -35,9 +35,9 @@ impl NavState {
         &self.path[0]
     }
 
-    /// Deepest directory currently shown — the sync anchor for the terminal and
-    /// the working directory for console commands.
-    #[cfg(any(feature = "terminal", feature = "console"))]
+    /// Deepest directory currently shown — the sync anchor for the terminal, the
+    /// working directory for console commands, and the treemap's subject.
+    #[cfg(any(feature = "terminal", feature = "console", feature = "treemap"))]
     fn deepest(&self) -> Option<PathBuf> {
         self.path.last().cloned()
     }
@@ -56,6 +56,14 @@ pub struct App {
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
     terminal: Box<dyn crate::terminal::TerminalBackend>,
+    /// Treemap "insight" view; toggled in place of the columns area.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    treemap: crate::treemap::Treemap,
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    treemap_visible: Cell<bool>,
+    /// Handle to the columns scroller so the treemap can take its place.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    columns_scroller: Option<gtk::ScrolledWindow>,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -103,6 +111,12 @@ pub enum AppMsg {
     /// A console command finished; its (ANSI-stripped) output.
     #[cfg(feature = "console")]
     CommandOutput { output: String },
+    /// Show/hide the treemap insight view (replaces the columns area).
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    ToggleTreemap(bool),
+    /// An entry was clicked in the treemap.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    TreemapActivate(PathBuf, bool),
 }
 
 /// The chain of directories from `root` down to `target` (or just `[target]`
@@ -160,6 +174,13 @@ impl App {
         }
 
         self.rebuild_breadcrumb(sender);
+
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        if self.treemap_visible.get() {
+            if let Some(dir) = self.nav.deepest() {
+                self.treemap.show_dir(&dir);
+            }
+        }
     }
 
     /// Rebuild the breadcrumb from `nav.path`; each segment navigates on click.
@@ -306,6 +327,14 @@ impl SimpleComponent for App {
             })
         };
 
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        let treemap = {
+            let input = sender.input_sender().clone();
+            crate::treemap::Treemap::new(move |path, is_dir| {
+                let _ = input.send(AppMsg::TreemapActivate(path, is_dir));
+            })
+        };
+
         let mut model = App {
             columns,
             preview,
@@ -319,10 +348,21 @@ impl SimpleComponent for App {
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            treemap,
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            treemap_visible: Cell::new(false),
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            columns_scroller: None,
         };
 
         let columns_box = model.columns.widget();
         let widgets = view_output!();
+
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        {
+            model.columns_scroller = Some(widgets.columns_scroller.clone());
+        }
 
         // The leftmost column is the starting directory.
         let show_hidden = model.show_hidden.clone();
@@ -367,6 +407,24 @@ impl SimpleComponent for App {
             let input = sender.input_sender().clone();
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
+            });
+            widgets.header_bar.pack_start(&toggle);
+        }
+
+        // Treemap insight view: a sibling of the columns scroller, hidden until
+        // toggled (then it takes the columns' place). Not wired into the
+        // terminal layout, where the columns live inside a Paned.
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        {
+            model.treemap.widget.set_visible(false);
+            widgets.outer.append(&model.treemap.widget);
+
+            let toggle = gtk::ToggleButton::new();
+            toggle.set_icon_name("view-grid-symbolic");
+            toggle.set_tooltip_text(Some("Toggle treemap (disk usage)"));
+            let input = sender.input_sender().clone();
+            toggle.connect_toggled(move |b| {
+                let _ = input.send(AppMsg::ToggleTreemap(b.is_active()));
             });
             widgets.header_bar.pack_start(&toggle);
         }
@@ -631,6 +689,29 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::CommandOutput { output } => {
                 self.console.append_output(&output);
+            }
+
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            AppMsg::ToggleTreemap(show) => {
+                self.treemap_visible.set(show);
+                self.treemap.widget.set_visible(show);
+                if let Some(scroller) = &self.columns_scroller {
+                    scroller.set_visible(!show);
+                }
+                if show {
+                    if let Some(dir) = self.nav.deepest() {
+                        self.treemap.show_dir(&dir);
+                    }
+                }
+            }
+
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            AppMsg::TreemapActivate(path, is_dir) => {
+                // Drill into a directory (the map navigates); go_to refreshes the
+                // treemap. File interaction (select/dive) is a follow-up.
+                if is_dir {
+                    self.go_to(&path, &sender);
+                }
             }
         }
     }

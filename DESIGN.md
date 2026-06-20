@@ -103,8 +103,11 @@ location + selection state** (P2). Size becomes area, so you *see* where the wei
   *scope* it ("treemap of just the selected set"), making it a lens for compare/scope, not a
   static chart.
 
-*Status:* not built (Phase 4). Captured now because multiselect (P6) raised the question of
-how a set is represented beyond a column — and the answer shapes both.
+*Status:* **prototyped** (`treemap` feature) — current dir's children sized by recursive `du`,
+squarified, click-a-dir to drill. Validated the modality; the selection tie (highlight a
+multi-selection as regions; map drives/scopes selection) is the next iteration. Observed: with
+extreme size disparity the map degenerates to one rect — which is *honest* ("target is 3.2 GB,
+the rest is noise") but limits navigation; drilling resolves it, log-area scaling is an option.
 
 ---
 

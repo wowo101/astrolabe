@@ -17,6 +17,9 @@ syntax = ["dep:sourceview5"]
 # Chat-style command surface (WIP replacement for the VTE terminal). Use instead
 # of `terminal`, not alongside it.
 console = []
+# Treemap "insight" view (disk usage as area). No extra system deps — cairo via
+# gtk4. Best with `console,syntax`; not wired into the `terminal` layout.
+treemap = []
 
 [dependencies]
 relm4 = { version = "0.9", features = ["libadwaita"] }

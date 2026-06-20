@@ -10,6 +10,8 @@ mod column;
 #[cfg(feature = "console")]
 mod console;
 mod preview;
+#[cfg(all(feature = "treemap", not(feature = "terminal")))]
+mod treemap;
 mod util;
 #[cfg(feature = "terminal")]
 mod ghostty;

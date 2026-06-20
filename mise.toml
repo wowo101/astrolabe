@@ -15,6 +15,10 @@ run = "cargo run --features terminal,syntax"
 description = "Run with the chat-style command surface (WIP) + syntax highlighting"
 run = "cargo run --features console,syntax"
 
+[tasks.run-map]
+description = "Run with the command surface + treemap insight view"
+run = "cargo run --features console,syntax,treemap"
+
 [tasks.build]
 description = "Debug build"
 run = "cargo build"
