@@ -42,15 +42,21 @@ fn config_dir() -> Option<PathBuf> {
         .map(|p| p.join("ghostty"))
 }
 
-/// Parse a Ghostty-format file into (scalar keys, palette index → hex).
+type Parsed = (HashMap<String, String>, HashMap<usize, String>);
+
+fn parse(path: &Path) -> Parsed {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_str(&text),
+        Err(_) => (HashMap::new(), HashMap::new()),
+    }
+}
+
+/// Parse Ghostty-format text into (scalar keys, palette index → hex).
 /// Lines starting with `#` are comments; values may themselves contain `#`
 /// (hex colors), so we only split on the first `=`.
-fn parse(path: &Path) -> (HashMap<String, String>, HashMap<usize, String>) {
+fn parse_str(text: &str) -> Parsed {
     let mut scalars = HashMap::new();
     let mut palette = HashMap::new();
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (scalars, palette);
-    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -75,19 +81,24 @@ fn parse(path: &Path) -> (HashMap<String, String>, HashMap<usize, String>) {
 }
 
 pub fn load() -> GhosttyLook {
-    let mut look = GhosttyLook::default();
     let Some(dir) = config_dir() else {
-        return look;
+        return GhosttyLook::default();
     };
-
-    let (cfg, cfg_palette) = parse(&dir.join("config"));
-
+    let cfg = parse(&dir.join("config"));
     // Seed colors/palette from the referenced theme, then let the config win.
-    let (mut colors, mut palette) = match cfg.get("theme") {
-        Some(theme) => parse(&dir.join("themes").join(theme)),
+    let theme = match cfg.0.get("theme") {
+        Some(name) => parse(&dir.join("themes").join(name)),
         None => (HashMap::new(), HashMap::new()),
     };
-    colors.extend(cfg.iter().map(|(k, v)| (k.clone(), v.clone())));
+    resolve(cfg, theme)
+}
+
+/// Merge config over theme and build the look. Pure, so it's unit-testable.
+fn resolve(cfg: Parsed, theme: Parsed) -> GhosttyLook {
+    let mut look = GhosttyLook::default();
+    let (cfg_scalars, cfg_palette) = cfg;
+    let (mut colors, mut palette) = theme;
+    colors.extend(cfg_scalars);
     palette.extend(cfg_palette);
 
     if let Some(family) = colors.get("font-family") {
@@ -133,4 +144,53 @@ pub fn load() -> GhosttyLook {
     }
 
     look
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_str, resolve};
+    use std::collections::HashMap;
+
+    #[test]
+    fn parse_keeps_hash_values_skips_comments_and_indexes_palette() {
+        let text = "\
+# a comment
+font-family = JetBrainsMono Nerd Font
+background = #222226
+palette = 1=#ff2767
+
+  font-size = 11  ";
+        let (scalars, palette) = parse_str(text);
+        assert_eq!(scalars["font-family"], "JetBrainsMono Nerd Font");
+        assert_eq!(scalars["background"], "#222226"); // '#' in value preserved
+        assert_eq!(scalars["font-size"], "11"); // trimmed
+        assert_eq!(palette[&1], "#ff2767");
+        assert!(!scalars.contains_key("# a comment"));
+    }
+
+    #[test]
+    fn config_overrides_theme() {
+        let theme = (
+            HashMap::from([
+                ("background".into(), "#000000".into()),
+                ("cursor-color".into(), "#3584e4".into()),
+            ]),
+            HashMap::from([(0usize, "#111111".to_string())]),
+        );
+        let cfg = (
+            HashMap::from([
+                ("cursor-color".into(), "#ffffff".into()),
+                ("font-family".into(), "Mono".into()),
+                ("font-size".into(), "12".into()),
+                ("adjust-cell-height".into(), "15%".into()),
+            ]),
+            HashMap::new(),
+        );
+        let look = resolve(cfg, theme);
+        assert_eq!(look.background, "#000000"); // only in theme
+        assert_eq!(look.cursor, "#ffffff"); // config wins over theme
+        assert_eq!(look.font, "Mono 12");
+        assert!((look.cell_height_scale - 1.15).abs() < 1e-9);
+        assert_eq!(look.palette[0], "#111111");
+    }
 }

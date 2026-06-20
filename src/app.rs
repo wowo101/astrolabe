@@ -85,29 +85,30 @@ pub enum AppMsg {
     CatchUp,
 }
 
+/// The chain of directories from `root` down to `target` (or just `[target]`
+/// if it's outside the root). Pure, so it's unit-testable.
+#[cfg(feature = "terminal")]
+fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
+    match target.strip_prefix(root) {
+        Ok(rel) => {
+            let mut acc = root.to_path_buf();
+            let mut chain = vec![acc.clone()];
+            for component in rel.components() {
+                acc = acc.join(component);
+                chain.push(acc.clone());
+            }
+            chain
+        }
+        Err(_) => vec![target.to_path_buf()],
+    }
+}
+
 #[cfg(feature = "terminal")]
 impl App {
-    /// The chain of directories from the navigator root down to `target`
-    /// (or just `[target]` if it's outside the root).
-    fn chain_for(&self, target: &Path) -> Vec<PathBuf> {
-        match target.strip_prefix(self.nav.root()) {
-            Ok(rel) => {
-                let mut acc = self.nav.root().to_path_buf();
-                let mut chain = vec![acc.clone()];
-                for component in rel.components() {
-                    acc = acc.join(component);
-                    chain.push(acc.clone());
-                }
-                chain
-            }
-            Err(_) => vec![target.to_path_buf()],
-        }
-    }
-
     /// Move the column stack to `target`, mutating only the columns that differ
     /// from what's already shown — shared left columns stay put (no flicker).
     fn navigate_to(&mut self, target: &Path) {
-        let chain = self.chain_for(target);
+        let chain = dir_chain(self.nav.root(), target);
         let common = self
             .nav
             .path
@@ -429,5 +430,39 @@ impl SimpleComponent for App {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "terminal"))]
+mod tests {
+    use super::dir_chain;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn chain_under_root() {
+        assert_eq!(
+            dir_chain(Path::new("/a"), Path::new("/a/b/c")),
+            vec![
+                PathBuf::from("/a"),
+                PathBuf::from("/a/b"),
+                PathBuf::from("/a/b/c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn chain_at_root() {
+        assert_eq!(
+            dir_chain(Path::new("/a"), Path::new("/a")),
+            vec![PathBuf::from("/a")]
+        );
+    }
+
+    #[test]
+    fn chain_outside_root_is_just_target() {
+        assert_eq!(
+            dir_chain(Path::new("/a"), Path::new("/x/y")),
+            vec![PathBuf::from("/x/y")]
+        );
     }
 }

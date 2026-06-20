@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Refactor P7: test seams
+
+Extracted pure functions and covered them with unit tests (no display server needed): `util::
+format_size`, `preview::is_textual`, `ghostty::parse_str` + `ghostty::resolve` (the config/theme
+parser + override precedence + palette indexing the review flagged as zero-coverage edge cases),
+and `app::dir_chain` (the path-chain / navigation math, extracted from `App::chain_for`). 7 tests
+green (`cargo test` = 2 default; `--features terminal,syntax` = 7). `mise run lint` clean.
+
+---
+
 ## 2026-06-20 — Refactor P3a: PreviewPane → relm4 Component
 
 Promoted the preview from a plain struct (poked via `show`/`hide`) to a relm4 `SimpleComponent`
