@@ -1,13 +1,13 @@
 //! Chat-style command surface (the `console` feature) — the planned replacement
 //! for the embedded VTE terminal.
 //!
-//! Stage 1: layout only, no execution yet. A fixed-height region with a scrolling
-//! history transcript on top, the path/git/time bar, and a growable multi-line
-//! input pinned at the bottom (the seam with the browser). Typing multiple lines
-//! grows the input upward, pushing the bar up; the region height stays fixed and
-//! history scrolls within it.
+//! A fixed-height region: a scrolling history transcript on top (entries
+//! bottom-anchored, chat-style), the path/git/time bar (placeholder for now),
+//! and a growable multi-line input pinned at the bottom (the seam with the
+//! browser). Enter submits; Shift+Enter inserts a newline. Submitted commands
+//! and their output are appended to the transcript.
 
-use relm4::gtk::{self, prelude::*};
+use relm4::gtk::{self, gdk, glib, prelude::*};
 
 /// Fixed height of the command region (we may A/B this vs. growing later).
 const HEIGHT: i32 = 320;
@@ -15,50 +15,57 @@ const HEIGHT: i32 = 320;
 pub struct Console {
     pub widget: gtk::Box,
     pub input: gtk::TextView,
-}
-
-impl Default for Console {
-    fn default() -> Self {
-        Self::new()
-    }
+    transcript: gtk::Box,
+    hint: gtk::Label,
 }
 
 impl Console {
-    pub fn new() -> Self {
+    /// `on_submit` is called with the (trimmed, non-empty) command on Enter.
+    pub fn new(on_submit: impl Fn(String) + 'static) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("console");
         widget.set_height_request(HEIGHT);
-        // Fixed height: don't let the transcript's vexpand bubble up and make the
-        // whole region grow (GTK compute-expand). The browser takes the slack.
+        // Fixed height: don't let the transcript's vexpand bubble up and grow it.
         widget.set_vexpand(false);
 
-        // History transcript — fills the slack above the bar, bottom-anchored so
-        // entries sit just above it. Placeholder hint until execution lands.
-        let transcript = gtk::ScrolledWindow::builder()
+        // History transcript — entries are bottom-anchored via a vexpanding
+        // spacer, so they sit just above the bar and grow upward (chat-style).
+        let scroller = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
+        let transcript = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        transcript.set_vexpand(true);
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        transcript.append(&spacer);
         let hint = gtk::Label::builder()
             .label("Run a command — output appears here, files update below.")
-            .valign(gtk::Align::End)
             .halign(gtk::Align::Start)
-            .vexpand(true)
-            .wrap(true)
             .build();
-        hint.add_css_class("dim-label");
         hint.add_css_class("console-hint");
-        transcript.set_child(Some(&hint));
-        widget.append(&transcript);
+        transcript.append(&hint);
+        scroller.set_child(Some(&transcript));
+        widget.append(&scroller);
 
-        // Path/git/time bar — placeholder for now; the real powerline bar comes
-        // in a later stage.
+        // Stick to the bottom whenever the content grows. Hooking the "upper"
+        // notify (and deferring to idle) lands the scroll *after* layout — doing
+        // it at append time races the allocation and leaves it stuck at the top.
+        scroller
+            .vadjustment()
+            .connect_notify_local(Some("upper"), |adj, _| {
+                let adj = adj.clone();
+                glib::idle_add_local_once(move || adj.set_value(adj.upper()));
+            });
+
+        // Path/git/time bar — placeholder for now.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("console-bar");
         let bar_label = gtk::Label::builder().label("~").xalign(0.0).build();
         bar.append(&bar_label);
         widget.append(&bar);
 
-        // Growable multi-line input pinned at the bottom (the seam).
+        // Growable multi-line input pinned at the bottom.
         let input = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
@@ -66,8 +73,128 @@ impl Console {
             .build();
         input.add_css_class("console-input");
         input.add_css_class("monospace");
+
+        // Enter submits; Shift+Enter falls through to insert a newline. Capture
+        // phase so we intercept Return before the TextView inserts it.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let buffer = input.buffer();
+            keys.connect_key_pressed(move |_, keyval, _, state| {
+                let submit = matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+                    && !state.contains(gdk::ModifierType::SHIFT_MASK);
+                if submit {
+                    let (start, end) = buffer.bounds();
+                    let text = buffer.text(&start, &end, false).trim().to_string();
+                    buffer.set_text("");
+                    if !text.is_empty() {
+                        on_submit(text);
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        input.add_controller(keys);
         widget.append(&input);
 
-        Console { widget, input }
+        Console {
+            widget,
+            input,
+            transcript,
+            hint,
+        }
+    }
+
+    /// Append the submitted command line (the `❯ …` echo).
+    pub fn append_command(&self, command: &str) {
+        let label = entry_label(&format!("❯ {command}"));
+        label.add_css_class("console-cmd");
+        self.push(&label);
+    }
+
+    /// Append a command's output (skipped if empty).
+    pub fn append_output(&self, text: &str) {
+        let text = text.trim_end();
+        if text.is_empty() {
+            return;
+        }
+        let label = entry_label(text);
+        label.add_css_class("console-out");
+        self.push(&label);
+    }
+
+    fn push(&self, child: &impl IsA<gtk::Widget>) {
+        if self.hint.parent().is_some() {
+            self.transcript.remove(&self.hint);
+        }
+        // The "upper" notify handler scrolls to the bottom once layout settles.
+        self.transcript.append(child);
+    }
+}
+
+fn entry_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["console-entry", "monospace"])
+        .build()
+}
+
+/// Strip ANSI/VT escape sequences so captured output reads as plain text.
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek() {
+                // CSI: ESC [ … <final byte 0x40–0x7E>
+                Some('[') => {
+                    chars.next();
+                    for n in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] … BEL or ESC \
+                Some(']') => {
+                    chars.next();
+                    while let Some(&n) = chars.peek() {
+                        chars.next();
+                        if n == '\u{7}' {
+                            break;
+                        }
+                    }
+                }
+                // Other two-byte escapes: drop the next char.
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_ansi;
+
+    #[test]
+    fn strips_csi_color_codes() {
+        assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m text"), "red text");
+    }
+
+    #[test]
+    fn leaves_plain_text_untouched() {
+        assert_eq!(strip_ansi("plain\nlines\there"), "plain\nlines\there");
     }
 }

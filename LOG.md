@@ -5,6 +5,40 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Command surface stage 2: execution (stateless + app-owned cwd)
+
+The console now *runs* things. Decided model (confirmed): **stateless per-command, app-owned cwd** —
+no persistent shell session. The columns are the source of truth for "where am I", and `cd` is the
+integration point.
+
+- **Enter submits**, Shift+Enter inserts a newline (capture-phase key controller on the input, so we
+  intercept Return before the TextView would insert it).
+- **`cd` is intercepted, not executed** (`parse_cd`): resolve the target against the current dir
+  (handles `~`, absolute, relative, `..` via canonicalize) and `go_to` it — the browser navigates,
+  no subprocess. This is the whole wager: the path bar/columns and the shell cwd can't drift apart
+  because there's only one cwd, owned by the app.
+- **Everything else runs once** via `gio::Subprocess` + `SubprocessLauncher` (cwd = current dir),
+  `communicate_utf8_async`. Chose GLib's subprocess over a thread deliberately: its callback runs on
+  the main loop, so it can touch widgets / send `AppMsg` from it — and `AppMsg` isn't `Send` anyway
+  (it carries `gio::File`), so a thread + `sender` wouldn't have compiled.
+- Output is **ANSI-stripped** (`strip_ansi`, CSI/OSC) and appended as a transcript entry. Without a
+  PTY most tools emit plain text anyway; the strip is a safety net. (PTY + real colour = later; so
+  is live streaming — right now it's a one-shot capture on process exit.)
+- Transcript **sticks to the bottom**: scroll on the vadjustment `upper` notify deferred to idle —
+  same fix as the preview auto-scroll. Scrolling at append time raced the allocation and stuck at
+  the top (saw it in the first screenshot; second confirmed bottom-anchored).
+- FS changes from commands (mkdir/rm/…) reflect in the columns for free via `GtkDirectoryList`'s
+  monitor — no extra wiring.
+
+Verified by injecting `echo` / `ls -la` / `cd src` at startup and screenshotting: output rendered,
+and `cd src` selected `src` and opened its column. Tests: `parse_cd` (only `cd` matches; relative
+resolves against cwd) + `strip_ansi`.
+
+Next (stage 3): the powerline bar (path/git/time) + slim/transient prompt; then results-into-browser
+(grep/find highlight columns). Backlog: live output streaming, ANSI colour, per-dir history.
+
+---
+
 ## 2026-06-20 — Fixes: console height, focused input, preview meta-on-top + width
 
 Batch from testing the console layout:

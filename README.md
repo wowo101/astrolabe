@@ -164,10 +164,13 @@ logic only (path chains, config parsing, formatting), no display server needed.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
-      top, browser below; scrolling transcript (with a hint in the slack), a placeholder bar, and a
-      multi-line input pinned at the seam. No execution yet.
-- [ ] Execution via a PTY with styled (ANSI-parsed) history entries. **Open:** stateless
-      per-command + app-owned cwd (`cd` = navigate) vs. a persistent shell session.
+      top, browser below; scrolling transcript (entries bottom-anchored, chat-style), a placeholder
+      bar, and a multi-line input pinned at the seam (Enter submits, Shift+Enter = newline).
+- [x] Execution (**stateless per-command + app-owned cwd** — the decided model): each command runs
+      once via `gio::Subprocess` (async on the main loop) in the navigator's current dir; output is
+      ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**
+      (the columns *are* the cwd); other FS changes reflect in the columns via the live monitor.
+      Still a one-shot capture (no live streaming) and no ANSI *colour* yet — both are refinements.
 - [ ] Powerline bar carrying path (breadcrumb) + git + time; slim live prompt + transient prompt
       in history.
 - [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.

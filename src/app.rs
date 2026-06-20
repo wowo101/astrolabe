@@ -35,8 +35,9 @@ impl NavState {
         &self.path[0]
     }
 
-    /// Deepest directory currently shown — the sync anchor for the terminal.
-    #[cfg(feature = "terminal")]
+    /// Deepest directory currently shown — the sync anchor for the terminal and
+    /// the working directory for console commands.
+    #[cfg(any(feature = "terminal", feature = "console"))]
     fn deepest(&self) -> Option<PathBuf> {
         self.path.last().cloned()
     }
@@ -86,6 +87,12 @@ pub enum AppMsg {
     /// Force the terminal to the current folder (discard input + cd).
     #[cfg(feature = "terminal")]
     CatchUp,
+    /// A command was submitted in the console input.
+    #[cfg(feature = "console")]
+    RunCommand(String),
+    /// A console command finished; its (ANSI-stripped) output.
+    #[cfg(feature = "console")]
+    CommandOutput { output: String },
 }
 
 /// The chain of directories from `root` down to `target` (or just `[target]`
@@ -272,6 +279,14 @@ impl SimpleComponent for App {
         let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         breadcrumb.add_css_class("breadcrumb");
 
+        #[cfg(feature = "console")]
+        let console = {
+            let input = sender.input_sender().clone();
+            crate::console::Console::new(move |cmd| {
+                let _ = input.send(AppMsg::RunCommand(cmd));
+            })
+        };
+
         let mut model = App {
             columns,
             preview,
@@ -281,7 +296,7 @@ impl SimpleComponent for App {
             },
             breadcrumb,
             #[cfg(feature = "console")]
-            console: crate::console::Console::new(),
+            console,
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -502,8 +517,91 @@ impl SimpleComponent for App {
                     self.go_to(&path, &sender);
                 }
             }
+
+            #[cfg(feature = "console")]
+            AppMsg::RunCommand(cmd) => {
+                self.console.append_command(&cmd);
+                let cwd = self
+                    .nav
+                    .deepest()
+                    .unwrap_or_else(|| self.nav.root().to_path_buf());
+
+                // `cd` is app-owned: intercept it and navigate the browser
+                // instead of spawning a shell (the columns *are* the cwd).
+                if let Some(target) = parse_cd(&cmd, &cwd) {
+                    self.go_to(&target, &sender);
+                    return;
+                }
+
+                // Everything else runs once in the current dir; GLib's subprocess
+                // keeps it async on the main loop (no thread, no Send dance with
+                // the non-Send gio::File in AppMsg).
+                let launcher = gio::SubprocessLauncher::new(
+                    gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+                );
+                launcher.set_cwd(&cwd);
+                match launcher.spawn(&[
+                    std::ffi::OsStr::new("sh"),
+                    std::ffi::OsStr::new("-c"),
+                    std::ffi::OsStr::new(&cmd),
+                ]) {
+                    Ok(proc) => {
+                        let input = sender.input_sender().clone();
+                        proc.communicate_utf8_async(
+                            None,
+                            gio::Cancellable::NONE,
+                            move |res| {
+                                let output = match res {
+                                    Ok((out, err)) => {
+                                        let mut s =
+                                            out.map(|g| g.to_string()).unwrap_or_default();
+                                        if let Some(err) = err {
+                                            s.push_str(&err);
+                                        }
+                                        crate::console::strip_ansi(&s)
+                                    }
+                                    Err(e) => format!("error: {e}"),
+                                };
+                                let _ = input.send(AppMsg::CommandOutput { output });
+                            },
+                        );
+                    }
+                    Err(e) => self.console.append_output(&format!("error: {e}")),
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::CommandOutput { output } => {
+                self.console.append_output(&output);
+            }
         }
     }
+}
+
+/// Recognise a `cd` command and resolve its target against `cwd`, so the
+/// console can navigate the browser instead of running a subprocess. Returns
+/// `None` for anything that isn't a `cd`.
+#[cfg(feature = "console")]
+fn parse_cd(cmd: &str, cwd: &Path) -> Option<PathBuf> {
+    let cmd = cmd.trim();
+    let arg = if cmd == "cd" {
+        return Some(glib::home_dir());
+    } else {
+        cmd.strip_prefix("cd ")?.trim()
+    };
+    let arg = arg.trim_matches(|c| c == '\'' || c == '"');
+    let target = if arg == "~" {
+        glib::home_dir()
+    } else if let Some(rest) = arg.strip_prefix("~/") {
+        glib::home_dir().join(rest)
+    } else if arg.starts_with('/') {
+        PathBuf::from(arg)
+    } else {
+        cwd.join(arg)
+    };
+    // canonicalize resolves `..`/symlinks; fall back to the raw join if the
+    // path doesn't exist (the browser will just show an empty column).
+    Some(target.canonicalize().unwrap_or(target))
 }
 
 #[cfg(test)]
@@ -536,6 +634,28 @@ mod tests {
         assert_eq!(
             dir_chain(Path::new("/a"), Path::new("/x/y")),
             vec![PathBuf::from("/x/y")]
+        );
+    }
+}
+
+#[cfg(all(test, feature = "console"))]
+mod console_tests {
+    use super::parse_cd;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_cd_is_recognised() {
+        assert!(parse_cd("ls -la", Path::new("/tmp")).is_none());
+        assert!(parse_cd("grep cd foo", Path::new("/tmp")).is_none());
+        assert!(parse_cd("cd", Path::new("/tmp")).is_some());
+        assert!(parse_cd("cd ..", Path::new("/tmp")).is_some());
+    }
+
+    #[test]
+    fn cd_resolves_relative_against_cwd() {
+        assert_eq!(
+            parse_cd("cd does-not-exist", Path::new("/tmp")),
+            Some(PathBuf::from("/tmp/does-not-exist"))
         );
     }
 }
