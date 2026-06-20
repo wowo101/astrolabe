@@ -4,10 +4,11 @@ A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column v
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phase 0 **complete** — builds and runs on Wayland, and native scroll feel is
-> confirmed good (the GPUI-disqualifier; the GTK4 bet is validated). Open items: terminal
-> pane and Phase 1. This file is the *current state*; see [`LOG.md`](./LOG.md) for the
-> reasoning and history.
+> **Status:** Phase 0 **complete** — builds and runs on Wayland; native scroll feel confirmed
+> good (the GPUI-disqualifier; GTK4 bet validated); and the optional terminal pane embeds a
+> VTE shell with **bidirectional cwd sync** (browse ⇄ shell). Interactive feel of the sync is
+> the open question; Phase 1 (preview + keyboard nav) is next. This file is the *current
+> state*; see [`LOG.md`](./LOG.md) for the reasoning and history.
 
 ## What it is
 
@@ -95,8 +96,8 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 **Phase 0 — Spike / de-risk**
 - [x] `gtk4-rs` + `relm4` window; columns are `GtkListView`s backed by `GtkDirectoryList`.
 - [x] Assessed `euclio/fm` (sub-agents) for the column/nav patterns.
-- [~] Embed a VTE4 terminal running a shell — scaffolded behind the `terminal` feature;
-      not yet compile-verified (needs the `vte4` system lib).
+- [x] Embed a VTE4 terminal with **bidirectional cwd sync** (browse ⇄ shell), behind the
+      `terminal` feature. Builds, renders, sync wired (verified via niri screenshot).
 - [x] **Native kinetic scroll feel on Wayland confirmed good** (the thing that set GPUI
       aside) → the GTK4 bet is validated. Polish deferred to Phase 3: kinetic speedup, and a
       macOS-style overscroll bounce.
@@ -107,8 +108,11 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [ ] Keyboard nav + path state + horizontal auto-scroll with fixed column widths.
 - [ ] File preview column (text / image / metadata).
 
-**Phase 2 — Integrated terminal**
-- [ ] VTE4 pane behind `TerminalBackend`; `cwd` follows active column; "open terminal here".
+**Phase 2 — Integrated terminal** (core prototyped in the Phase 0 spike)
+- [x] VTE4 pane with `cwd` synced both ways (browse ⇄ shell).
+- [ ] Promote `TerminalPane` to a proper `TerminalBackend` trait (the VTE→Ghostty seam).
+- [ ] Resizable split (gtk::Paned) instead of a fixed-height bottom pane; "open terminal here"
+      action; smarter cd that doesn't disturb a half-typed command line.
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.

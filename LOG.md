@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Terminal embedded + bidirectional cwd sync (the wager)
+
+Completed the spike by adding an embedded terminal and wiring it to the navigator both ways —
+the core wager is that browse + terminal together are genuinely useful.
+
+- **vte4 0.8** is the gtk4-0.9-compatible release (0.10 needs gtk4 0.11). Two API corrections
+  from the first guess: `spawn_async` takes `argv: &[&str]` (not `&[&Path]`) and a
+  `child_setup: Fn()` closure (not `Option`). `feed_child(&[u8])`, `current_directory_uri()
+  -> Option<GString>` confirmed from source.
+- **Sync, both directions:**
+  - browse → terminal: `TerminalPane::set_directory` feeds `cd <quoted path>` to the running shell.
+  - terminal → browse: a `"current-directory-uri"` notify (OSC 7) rebuilds the column stack to
+    that path via `App::navigate_to`.
+  - Echo loop broken with guards: `last_dir` (the terminal ignores a cd it just sent) and
+    `active_dir` (the app ignores the OSC 7 echo of its own selection).
+- **Verified** by launching on the niri session and screenshotting the window
+  (`niri msg action screenshot-window` + `wl-paste`): columns render with icons/dirs-first/
+  chevrons, and the VTE shell runs embedded below. Interactive feel of the sync is the user's
+  call — can't be judged from a screenshot.
+- Notes: the launched `$SHELL` was zsh (p10k wizard showed). OSC 7 reverse-sync relies on shell
+  integration — fish emits it natively; zsh/bash get it from `/etc/profile.d/vte.sh` (shipped by
+  the `vte4` package). `TerminalPane` is a plain struct for now (not a relm4 component) — it's the
+  seam for the future `TerminalBackend` (VTE → Ghostty). Pane is fixed-height; resizable split and
+  "open terminal here" are deferred.
+
+---
+
 ## 2026-06-20 — Phase 0 gate PASSED: native scroll feel confirmed
 
 Tested the spike interactively on the Wayland session. **Scroll feel is good** — the
