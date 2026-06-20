@@ -74,6 +74,21 @@
     opacity: 0.4;
 }
 
+/* Powerline: Nerd Font for the glyphs; the angled cap matches the group ground. */
+.powerline {
+    font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", monospace;
+}
+.powerline .pl-cap {
+    color: alpha(currentColor, 0.10);
+    margin: 0;
+    padding: 0;
+    font-size: 1.05em;
+}
+.powerline .pl-group {
+    background-color: alpha(currentColor, 0.10);
+    padding: 0 8px 0 2px;
+}
+
 /* File preview pane: a column-like separator on its left. */
 .preview {
     border-left: 1px solid alpha(currentColor, 0.12);

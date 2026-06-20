@@ -47,8 +47,8 @@ pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: Controller<Preview>,
     nav: NavState,
-    /// Clickable path bar at the columns/terminal seam; rebuilt from `nav.path`.
-    breadcrumb: gtk::Box,
+    /// Powerline status bar (path + git + runtimes + clock) at the seam.
+    powerline: crate::powerline::Powerline,
     /// Chat-style command surface (WIP) shown above the browser.
     #[cfg(feature = "console")]
     console: crate::console::Console,
@@ -190,31 +190,10 @@ impl App {
         }
     }
 
-    /// Rebuild the breadcrumb from `nav.path`; each segment navigates on click.
-    fn rebuild_breadcrumb(&self, sender: &ComponentSender<Self>) {
-        while let Some(child) = self.breadcrumb.first_child() {
-            self.breadcrumb.remove(&child);
-        }
-        for (i, dir) in self.nav.path.iter().enumerate() {
-            if i > 0 {
-                let sep = gtk::Label::new(Some("›"));
-                sep.add_css_class("breadcrumb-sep");
-                self.breadcrumb.append(&sep);
-            }
-            let name = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-            let button = gtk::Button::builder().label(name).build();
-            button.add_css_class("flat");
-            button.add_css_class("breadcrumb-segment");
-            let path = dir.clone();
-            let input = sender.input_sender().clone();
-            button.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::NavigateTo(path.clone()));
-            });
-            self.breadcrumb.append(&button);
-        }
+    /// Refresh the powerline (path + git + runtimes + clock) from `nav.path`.
+    /// Path-segment clicks are wired to `NavigateTo` at construction.
+    fn rebuild_breadcrumb(&self, _sender: &ComponentSender<Self>) {
+        self.powerline.update(&self.nav.path);
     }
 }
 
@@ -327,13 +306,17 @@ impl SimpleComponent for App {
 
         let preview = Preview::builder().launch(()).detach();
 
-        let breadcrumb = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        breadcrumb.add_css_class("breadcrumb");
+        let powerline = {
+            let input = sender.input_sender().clone();
+            crate::powerline::Powerline::new(move |path| {
+                let _ = input.send(AppMsg::NavigateTo(path));
+            })
+        };
 
         #[cfg(feature = "console")]
         let console = {
             let input = sender.input_sender().clone();
-            crate::console::Console::new(&breadcrumb, move |cmd| {
+            crate::console::Console::new(&powerline.widget, move |cmd| {
                 let _ = input.send(AppMsg::RunCommand(cmd));
             })
         };
@@ -353,7 +336,7 @@ impl SimpleComponent for App {
                 path: vec![root_path.clone()],
                 focused: 0,
             },
-            breadcrumb,
+            powerline,
             #[cfg(feature = "console")]
             console,
             show_hidden: Rc::new(Cell::new(true)),
@@ -394,9 +377,9 @@ impl SimpleComponent for App {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
-        // Without a terminal/console, the breadcrumb sits below the columns.
+        // Without a terminal/console, the powerline sits below the columns.
         #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
-        widgets.outer.append(&model.breadcrumb);
+        widgets.outer.append(&model.powerline.widget);
 
         // The console command surface sits above the browser (fixed height), and
         // is a toggleable layer — a header button shows/hides it.
@@ -468,9 +451,9 @@ impl SimpleComponent for App {
             paned.set_shrink_end_child(false);
             paned.set_start_child(Some(&widgets.columns_scroller));
 
-            // Terminal pane = breadcrumb (the seam) on top of the terminal.
+            // Terminal pane = powerline (the seam) on top of the terminal.
             let term_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            term_pane.append(&model.breadcrumb);
+            term_pane.append(&model.powerline.widget);
             term_pane.append(&model.terminal.widget());
             paned.set_end_child(Some(&term_pane));
 

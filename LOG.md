@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Powerline status bar (path + runtimes + git + clock)
+
+The seam bar became a real powerline (`powerline.rs`), replacing the plain breadcrumb:
+- **Left**: clickable path breadcrumb (path-segment clicks wired to `NavigateTo` at construction).
+- **Right group** (angled `\u{e0b2}` cap whose colour matches the group ground): **runtime**
+  versions detected per dir by marker file (Cargo.toml→rust, package.json→node, go.mod→go,
+  pyproject/requirements→python) + **git** (branch from `.git/HEAD`, dirty from `git status`) +
+  **clock**. Nerd Font glyphs (JetBrainsMono Nerd Font, set in CSS); composed via Pango markup
+  (per-segment foreground colours).
+- **Async + cached**: git-dirty and `<tool> --version` run via `gio::Subprocess` (no UI block);
+  versions cached per tool. The clock recomposes the group markup once a second.
+- **PATH caveat**: runtime probes need the tool on `PATH`. Launched raw, `rustc` (mise-provided)
+  isn't found and the rust segment is silently absent; via `mise run` (mise-activated env) it
+  resolves. Documented in the README.
+
+Replaced `App.breadcrumb` (a `gtk::Box`) with `App.powerline`; `rebuild_breadcrumb` now delegates
+to `powerline.update(&nav.path)`. Test: `parse_version`. The full powerline closes the bar work.
+
+---
+
 ## 2026-06-20 — Treemap header in the seam; de-bold breadcrumb (prepping the bar)
 
 Small refinements:

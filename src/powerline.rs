@@ -1,0 +1,296 @@
+//! Powerline status bar (the seam bar between the command surface / columns).
+//!
+//! Left: the clickable **path** breadcrumb. Right: a powerline group carrying
+//! **runtime** versions (detected from the current dir), **git** (branch +
+//! dirty), and the **clock**. Nerd Font glyphs (JetBrainsMono Nerd Font, set in
+//! CSS); the angled cap (`\u{e0b2}`) matches the group background for the
+//! powerline look. Potentially-slow probes (git status, `<tool> --version`) run
+//! async via `gio::Subprocess`; versions are cached per tool.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use relm4::gtk::{self, gio, glib, prelude::*};
+
+const CAP: &str = "\u{e0b2}"; //
+const THIN: &str = "\u{e0b3}"; //
+const BRANCH: &str = "\u{e0a0}"; //
+const CLOCK: &str = "\u{f017}"; //
+
+struct Runtime {
+    marker: &'static str,
+    tool: &'static str,
+    cmd: &'static str,
+    args: &'static [&'static str],
+    icon: &'static str,
+    color: &'static str,
+}
+
+const RUNTIMES: &[Runtime] = &[
+    Runtime { marker: "Cargo.toml", tool: "rust", cmd: "rustc", args: &["--version"], icon: "\u{e7a8}", color: "#dea584" },
+    Runtime { marker: "package.json", tool: "node", cmd: "node", args: &["--version"], icon: "\u{e718}", color: "#8cc84b" },
+    Runtime { marker: "go.mod", tool: "go", cmd: "go", args: &["version"], icon: "\u{e627}", color: "#79d4fd" },
+    Runtime { marker: "pyproject.toml", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: "#ffd43b" },
+    Runtime { marker: "requirements.txt", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: "#ffd43b" },
+];
+
+pub struct Powerline {
+    pub widget: gtk::Box,
+    path_box: gtk::Box,
+    info: gtk::Label,
+    on_navigate: Rc<dyn Fn(PathBuf)>,
+    git: Rc<RefCell<String>>,
+    runtimes: Rc<RefCell<String>>,
+    versions: Rc<RefCell<HashMap<String, String>>>,
+}
+
+impl Powerline {
+    pub fn new(on_navigate: impl Fn(PathBuf) + 'static) -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        widget.add_css_class("breadcrumb");
+        widget.add_css_class("powerline");
+
+        let path_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        widget.append(&path_box);
+
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        widget.append(&spacer);
+
+        let cap = gtk::Label::new(Some(CAP));
+        cap.add_css_class("pl-cap");
+        widget.append(&cap);
+
+        let info = gtk::Label::new(None);
+        info.add_css_class("pl-group");
+        widget.append(&info);
+
+        let git: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+        let runtimes: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+
+        // Clock: recompose once a second (cheap; picks up the latest git/runtime).
+        {
+            let info = info.clone();
+            let git = git.clone();
+            let runtimes = runtimes.clone();
+            glib::timeout_add_seconds_local(1, move || {
+                recompose(&info, &runtimes.borrow(), &git.borrow());
+                glib::ControlFlow::Continue
+            });
+        }
+        recompose(&info, &runtimes.borrow(), &git.borrow());
+
+        Powerline {
+            widget,
+            path_box,
+            info,
+            on_navigate: Rc::new(on_navigate),
+            git,
+            runtimes,
+            versions: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
+
+    /// Rebuild for the current navigation path (deepest = the active directory).
+    pub fn update(&self, path: &[PathBuf]) {
+        // Path breadcrumb (clickable segments).
+        while let Some(child) = self.path_box.first_child() {
+            self.path_box.remove(&child);
+        }
+        for (i, dir) in path.iter().enumerate() {
+            if i > 0 {
+                let sep = gtk::Label::new(Some("›"));
+                sep.add_css_class("breadcrumb-sep");
+                self.path_box.append(&sep);
+            }
+            let name = dir
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+            let button = gtk::Button::builder().label(name).build();
+            button.add_css_class("flat");
+            button.add_css_class("breadcrumb-segment");
+            let on_navigate = self.on_navigate.clone();
+            let path = dir.clone();
+            button.connect_clicked(move |_| on_navigate(path.clone()));
+            self.path_box.append(&button);
+        }
+
+        let Some(deepest) = path.last() else {
+            return;
+        };
+
+        // Git: branch synchronously (cheap), dirty asynchronously.
+        match git_branch(deepest) {
+            Some((repo, branch)) => {
+                *self.git.borrow_mut() = git_frag(&branch, false);
+                let git = self.git.clone();
+                let runtimes = self.runtimes.clone();
+                let info = self.info.clone();
+                run(&["git", "status", "--porcelain"], Some(&repo), move |out| {
+                    *git.borrow_mut() = git_frag(&branch, !out.trim().is_empty());
+                    recompose(&info, &runtimes.borrow(), &git.borrow());
+                });
+            }
+            None => self.git.borrow_mut().clear(),
+        }
+
+        // Runtimes: detect by marker; show cached versions now, fetch the rest.
+        let detected = detect_runtimes(deepest);
+        *self.runtimes.borrow_mut() = runtime_frag(&detected, &self.versions.borrow());
+        for rt in &detected {
+            if self.versions.borrow().contains_key(rt.tool) {
+                continue;
+            }
+            let tool = rt.tool;
+            let detected = detected.clone();
+            let versions = self.versions.clone();
+            let runtimes = self.runtimes.clone();
+            let git = self.git.clone();
+            let info = self.info.clone();
+            let mut argv = vec![rt.cmd];
+            argv.extend_from_slice(rt.args);
+            run(&argv, None, move |out| {
+                versions
+                    .borrow_mut()
+                    .insert(tool.to_string(), parse_version(&out));
+                *runtimes.borrow_mut() = runtime_frag(&detected, &versions.borrow());
+                recompose(&info, &runtimes.borrow(), &git.borrow());
+            });
+        }
+
+        recompose(&self.info, &self.runtimes.borrow(), &self.git.borrow());
+    }
+}
+
+/// Compose the right group markup: runtimes · git · clock, joined by thin seps.
+fn recompose(info: &gtk::Label, runtimes: &str, git: &str) {
+    let now = glib::DateTime::now_local()
+        .and_then(|dt| dt.format("%H:%M"))
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let clock = format!("<span foreground='#9aa0a6'>{CLOCK} {now}</span>");
+
+    let sep = format!("<span foreground='#5a5a5a'> {THIN} </span>");
+    let mut parts: Vec<&str> = Vec::new();
+    if !runtimes.is_empty() {
+        parts.push(runtimes);
+    }
+    if !git.is_empty() {
+        parts.push(git);
+    }
+    let mut markup = parts.join(&sep);
+    if !markup.is_empty() {
+        markup.push_str(&sep);
+    }
+    markup.push_str(&clock);
+    info.set_markup(&markup);
+}
+
+fn git_frag(branch: &str, dirty: bool) -> String {
+    let color = if dirty { "#ebcb8b" } else { "#a3be8c" };
+    let mark = if dirty { "*" } else { "" };
+    format!(
+        "<span foreground='{color}'>{BRANCH} {}{mark}</span>",
+        glib::markup_escape_text(branch)
+    )
+}
+
+fn runtime_frag(detected: &[&'static Runtime], versions: &HashMap<String, String>) -> String {
+    detected
+        .iter()
+        .filter_map(|rt| {
+            versions.get(rt.tool).map(|v| {
+                format!(
+                    "<span foreground='{}'>{} {}</span>",
+                    rt.color,
+                    rt.icon,
+                    glib::markup_escape_text(v)
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Walk up from `dir` to a `.git` directory; return (repo root, branch name).
+fn git_branch(dir: &Path) -> Option<(PathBuf, String)> {
+    let mut cur = Some(dir);
+    while let Some(d) = cur {
+        let head = d.join(".git").join("HEAD");
+        if let Ok(contents) = std::fs::read_to_string(&head) {
+            let head = contents.trim();
+            let branch = head
+                .strip_prefix("ref: refs/heads/")
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| head.chars().take(7).collect());
+            return Some((d.to_path_buf(), branch));
+        }
+        cur = d.parent();
+    }
+    None
+}
+
+fn detect_runtimes(dir: &Path) -> Vec<&'static Runtime> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for rt in RUNTIMES {
+        if seen.contains(rt.tool) {
+            continue;
+        }
+        if dir.join(rt.marker).exists() {
+            out.push(rt);
+            seen.insert(rt.tool);
+        }
+    }
+    out
+}
+
+/// Extract a `1.2.3`-style version from a `--version` line.
+fn parse_version(s: &str) -> String {
+    for token in s.split_whitespace() {
+        let t = token.trim_start_matches(|c: char| !c.is_ascii_digit());
+        if t.contains('.') && t.starts_with(|c: char| c.is_ascii_digit()) {
+            return t
+                .trim_end_matches(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .to_string();
+        }
+    }
+    String::new()
+}
+
+/// Run a command async; deliver stdout to `cb` on the main loop.
+fn run(argv: &[&str], cwd: Option<&Path>, cb: impl FnOnce(String) + 'static) {
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+    if let Some(cwd) = cwd {
+        launcher.set_cwd(cwd);
+    }
+    let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
+    if let Ok(proc) = launcher.spawn(&argv) {
+        proc.communicate_utf8_async(None, gio::Cancellable::NONE, move |res| {
+            let out = res
+                .ok()
+                .and_then(|(stdout, _)| stdout)
+                .map(|g| g.to_string())
+                .unwrap_or_default();
+            cb(out);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_version;
+
+    #[test]
+    fn parses_versions() {
+        assert_eq!(parse_version("rustc 1.96.0 (abc 2026)"), "1.96.0");
+        assert_eq!(parse_version("v20.11.0"), "20.11.0");
+        assert_eq!(parse_version("go version go1.22.1 linux/amd64"), "1.22.1");
+        assert_eq!(parse_version("Python 3.12.1"), "3.12.1");
+    }
+}

@@ -9,6 +9,7 @@ mod app;
 mod column;
 #[cfg(feature = "console")]
 mod console;
+mod powerline;
 mod preview;
 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
 mod treemap;
