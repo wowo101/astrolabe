@@ -100,14 +100,27 @@ location + selection state** (P2). Size becomes area, so you *see* where the wei
 - A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
   becomes spatial: "these three, against everything else."
 - The treemap can also *drive* selection (rubber-band a region → select those files) and
-  *scope* it ("treemap of just the selected set"), making it a lens for compare/scope, not a
-  static chart.
+  *scope* it ("treemap of just the selected set"), making it a lens for compare/scope.
 
-*Status:* **prototyped** (`treemap` feature) — current dir's children sized by recursive `du`,
-squarified, click-a-dir to drill. Validated the modality; the selection tie (highlight a
-multi-selection as regions; map drives/scopes selection) is the next iteration. Observed: with
-extreme size disparity the map degenerates to one rect — which is *honest* ("target is 3.2 GB,
-the rest is noise") but limits navigation; drilling resolves it, log-area scaling is an option.
+**Co-visible, not modal.** The treemap is a *third pane* (below the browser), combinable freely
+with the columns and the command surface — because the real value is seeing the **logical
+hierarchy and the spatial map at once**: "ah, *this* is so big", "oh, on this level everything's
+small" land faster when the structure is in full view beside the areas.
+
+**Navigation: zoom-and-sync, not highlight-only.** Two modes were weighed:
+- *(A) fixed map, highlight the active item* — rejected as the primary mode: with large items
+  the highlighted small one is crowded out to invisibility, so you lose sight of what's active.
+- *(B) zoom into a directory = reset the resolution, synced with the browser selection* —
+  chosen. The map follows where you are. The refinement: keep the **previous level as visible
+  context**, with the current selection and its children highlighted within it (a nested zoom +
+  preview), so you never lose the frame.
+
+*Status:* **prototyped** — third pane below the browser, sized by recursive `du`, squarified,
+synced to the current directory (rebuilds as you navigate); click a directory to drill in. The
+contextual framing (previous level as context + selection/children highlight) and the set-tie
+(P6) are the next iteration. Observed dynamic-range failure: one dominant item degenerates the
+map to a single rect — honest, but limits navigation; drilling resolves it, log-area scaling is
+an option.
 
 ---
 

@@ -56,14 +56,14 @@ pub struct App {
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
     terminal: Box<dyn crate::terminal::TerminalBackend>,
-    /// Treemap "insight" view; toggled in place of the columns area.
+    /// Treemap "insight" view: a third, co-visible pane below the browser.
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     treemap: crate::treemap::Treemap,
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     treemap_visible: Cell<bool>,
-    /// Handle to the columns scroller so the treemap can take its place.
+    /// Resizable split holding the columns (top) and the treemap (bottom).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-    columns_scroller: Option<gtk::ScrolledWindow>,
+    split: Option<gtk::Paned>,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -353,16 +353,11 @@ impl SimpleComponent for App {
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             treemap_visible: Cell::new(false),
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-            columns_scroller: None,
+            split: None,
         };
 
         let columns_box = model.columns.widget();
         let widgets = view_output!();
-
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-        {
-            model.columns_scroller = Some(widgets.columns_scroller.clone());
-        }
 
         // The leftmost column is the starting directory.
         let show_hidden = model.show_hidden.clone();
@@ -411,13 +406,25 @@ impl SimpleComponent for App {
             widgets.header_bar.pack_start(&toggle);
         }
 
-        // Treemap insight view: a sibling of the columns scroller, hidden until
-        // toggled (then it takes the columns' place). Not wired into the
-        // terminal layout, where the columns live inside a Paned.
+        // Treemap insight view: a third, co-visible pane below the browser in a
+        // resizable split (so columns + map are seen *together*). Hidden until
+        // toggled. Not wired into the terminal layout (columns live in a Paned).
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
         {
+            widgets.outer.remove(&widgets.columns_scroller);
+            let split = gtk::Paned::new(gtk::Orientation::Vertical);
+            split.add_css_class("split");
+            split.set_vexpand(true);
+            split.set_wide_handle(false);
+            split.set_resize_start_child(true);
+            split.set_resize_end_child(true);
+            split.set_shrink_start_child(false);
+            split.set_shrink_end_child(false);
+            split.set_start_child(Some(&widgets.columns_scroller));
             model.treemap.widget.set_visible(false);
-            widgets.outer.append(&model.treemap.widget);
+            split.set_end_child(Some(&model.treemap.widget));
+            widgets.outer.append(&split);
+            model.split = Some(split);
 
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("view-grid-symbolic");
@@ -548,6 +555,14 @@ impl SimpleComponent for App {
                 }
 
                 self.rebuild_breadcrumb(&sender);
+
+                // Keep the treemap in sync with the browser selection.
+                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                if self.treemap_visible.get() {
+                    if let Some(dir) = self.nav.deepest() {
+                        self.treemap.show_dir(&dir);
+                    }
+                }
             }
 
             AppMsg::ColumnMultiSelected {
@@ -695,10 +710,15 @@ impl SimpleComponent for App {
             AppMsg::ToggleTreemap(show) => {
                 self.treemap_visible.set(show);
                 self.treemap.widget.set_visible(show);
-                if let Some(scroller) = &self.columns_scroller {
-                    scroller.set_visible(!show);
-                }
                 if show {
+                    // Give the map ~45% of the available height (adapts to
+                    // whether the console is also open).
+                    if let Some(split) = &self.split {
+                        let h = split.height();
+                        if h > 0 {
+                            split.set_position((h as f64 * 0.55) as i32);
+                        }
+                    }
                     if let Some(dir) = self.nav.deepest() {
                         self.treemap.show_dir(&dir);
                     }

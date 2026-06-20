@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap as a third co-visible pane (zoom-and-sync)
+
+Looking at the prototype reshaped the design (the loop again). Two corrections:
+
+- **Co-visible, not a replacement.** The map shouldn't take the columns' place — it should be a
+  *third pane below the browser*, combinable with the columns and the command surface, because the
+  value is seeing the **hierarchy and the map at once** ("ah, *this* is so big" / "on this level
+  everything's small" land when the structure is in full view beside the areas). Reworked the
+  toggle from replace→co-visible: columns + treemap now live in a resizable vertical `Paned`; the
+  toggle shows/hides the bottom pane and sizes it to ~45% of the available height (adapts to whether
+  the console is open). The map is **synced to the browser** — rebuilt on `go_to` *and*
+  `ColumnSelected`, so navigating the columns moves the map.
+- **Navigation mode: zoom-and-sync over highlight-only.** Weighed (A) a fixed map that just
+  highlights the active item — rejected, because a large sibling crowds the highlighted small one to
+  invisibility, so you lose what's active — against (B) zoom-into-a-dir resets the resolution, synced
+  with the browser. Chose B. The refinement (next iteration): keep the *previous level as visible
+  context* with the current selection + its children highlighted within it — a nested zoom + preview
+  so the frame is never lost. Captured in DESIGN P7.
+
+Verified the three panes co-visible (console + columns + map, breadcrumb "space-explorer › target",
+map showing target's `debug` at 3.2 GB). Next per plan: the powerline bar; then iterate the map's
+contextual framing + selection tie.
+
+---
+
 ## 2026-06-20 — Treemap prototype (the "insight" modality)
 
 Prototyped the treemap (P7) behind a `treemap` feature (`mise run run-map`) — the new, unvalidated
