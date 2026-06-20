@@ -41,7 +41,7 @@ enum SelectionCause {
 
 #[derive(Debug)]
 pub struct Column {
-    selection: gtk::SingleSelection,
+    selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
     index: DynamicIndex,
     list_view: Option<gtk::ListView>,
@@ -68,13 +68,22 @@ pub enum ColumnInput {
     SelectChild(PathBuf),
 }
 
-/// Emitted when an entry in this column becomes selected.
+/// Emitted when this column's selection changes.
 #[derive(Debug)]
 pub enum ColumnOutput {
+    /// Exactly one entry is selected — descend into it / preview it.
     Selected {
         index: usize,
         file: gio::File,
         is_dir: bool,
+    },
+    /// More than one entry is selected (Ctrl/Shift) — a set to act on, not to
+    /// descend into (DESIGN.md P6). Carries the count and total size so the
+    /// preview pane can show a summary.
+    MultiSelected {
+        index: usize,
+        count: usize,
+        total_size: u64,
     },
 }
 
@@ -125,11 +134,9 @@ impl FactoryComponent for Column {
         });
         let filter_model = gtk::FilterListModel::new(Some(directory_list), Some(filter.clone()));
         let sort_model = gtk::SortListModel::new(Some(filter_model), Some(file_sorter()));
-        let selection = gtk::SingleSelection::builder()
-            .model(&sort_model)
-            .autoselect(false)
-            .can_unselect(true)
-            .build();
+        // Multi-selection so Ctrl/Shift-click can build a set; a plain click
+        // still selects one (unselecting the rest) — see the selection handler.
+        let selection = gtk::MultiSelection::new(Some(sort_model));
 
         Column {
             selection,
@@ -208,7 +215,33 @@ impl FactoryComponent for Column {
             let cause = self.cause.clone();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
-                    let Some(info) = selection.selected_item().and_downcast::<gio::FileInfo>()
+                    let set = selection.selection();
+                    let count = set.size();
+                    if count == 0 {
+                        return;
+                    }
+                    if count > 1 {
+                        // A set to act on (P6) — don't descend, just summarise.
+                        let mut total_size = 0u64;
+                        for i in 0..count as u32 {
+                            if let Some(info) =
+                                selection.item(set.nth(i)).and_downcast::<gio::FileInfo>()
+                            {
+                                if info.file_type() != gio::FileType::Directory {
+                                    total_size += info.size().max(0) as u64;
+                                }
+                            }
+                        }
+                        cause.set(SelectionCause::User);
+                        let _ = sender.output(ColumnOutput::MultiSelected {
+                            index: index.current_index(),
+                            count: count as usize,
+                            total_size,
+                        });
+                        return;
+                    }
+
+                    let Some(info) = selection.item(set.nth(0)).and_downcast::<gio::FileInfo>()
                     else {
                         return;
                     };
@@ -260,24 +293,29 @@ impl FactoryComponent for Column {
                 if n == 0 {
                     return;
                 }
-                let current = self.selection.selected();
+                // Move relative to the first selected row; collapse back to a
+                // single selection (keyboard nav is single-select).
+                let set = self.selection.selection();
+                let current = if set.size() == 0 {
+                    gtk::INVALID_LIST_POSITION
+                } else {
+                    set.nth(0)
+                };
                 let new = if current == gtk::INVALID_LIST_POSITION {
                     0
                 } else {
                     (current as i64 + delta as i64).clamp(0, n as i64 - 1) as u32
                 };
                 self.cause.set(SelectionCause::User);
-                self.selection.set_selected(new);
+                self.selection.select_item(new, true);
                 if let Some(list_view) = &self.list_view {
                     list_view.scroll_to(new, gtk::ListScrollFlags::empty(), None);
                 }
             }
             ColumnInput::SelectFirst => {
-                if self.selection.n_items() > 0
-                    && self.selection.selected() == gtk::INVALID_LIST_POSITION
-                {
+                if self.selection.n_items() > 0 && self.selection.selection().size() == 0 {
                     self.cause.set(SelectionCause::User);
-                    self.selection.set_selected(0);
+                    self.selection.select_item(0, true);
                 }
             }
             ColumnInput::GrabFocus => {
@@ -300,7 +338,11 @@ impl FactoryComponent for Column {
 /// Re-select the desired path if the model no longer has it selected. The
 /// selection-changed handler decides whether that re-selection emits (user
 /// `desired`) or is swallowed (programmatic `desired`), based on `cause`.
-fn apply_desired(selection: &gtk::SingleSelection, desired: &Rc<RefCell<Option<PathBuf>>>) {
+fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<PathBuf>>>) {
+    // Don't clobber an active multi-selection on a live refresh.
+    if selection.selection().size() > 1 {
+        return;
+    }
     let Some(want) = desired.borrow().clone() else {
         return;
     };
@@ -314,22 +356,26 @@ fn apply_desired(selection: &gtk::SingleSelection, desired: &Rc<RefCell<Option<P
             .and_then(|info| crate::util::file_of(&info))
             .and_then(|file| file.path());
         if path.as_deref() == Some(want.as_path()) {
-            selection.set_selected(i);
+            selection.select_item(i, true);
             return;
         }
     }
 }
 
-fn selected_path(selection: &gtk::SingleSelection) -> Option<PathBuf> {
+fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
+    let set = selection.selection();
+    if set.size() == 0 {
+        return None;
+    }
     selection
-        .selected_item()
+        .item(set.nth(0))
         .and_downcast::<gio::FileInfo>()
         .and_then(|info| crate::util::file_of(&info))
         .and_then(|file| file.path())
 }
 
 /// Summarise a column's directory: folder/file counts and total file size.
-fn update_header(selection: &gtk::SingleSelection, header: &gtk::Label) {
+fn update_header(selection: &gtk::MultiSelection, header: &gtk::Label) {
     let mut dirs = 0u32;
     let mut files = 0u32;
     let mut size = 0u64;

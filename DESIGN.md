@@ -63,8 +63,11 @@ chat: each entry is an intentional act and its result.
 What's selected is *what an action operates on*. Single-selection = preview + a thing to
 descend into. **Multi-selection = a set to act on, and is terminal** — selecting several
 files is for operating on them, not for descending (you can't descend into many things at
-once). *Open:* the exact gestures (Shift/Ctrl-click, Shift-`j`/`k`) and how the
-selection-set is surfaced (breadcrumb/console "N selected").
+once). *Implemented:* `GtkMultiSelection`; plain click = single (descend), Ctrl/Shift-click
+= build a set; >1 collapses the columns to the right and shows a count/size summary in the
+preview pane. *Open:* keyboard range-extend (Shift-`j`/`k`); surfacing the set elsewhere
+(console/breadcrumb "N selected"); and **how a multi-selection is represented in the treemap**
+(P7) — the selected set as highlighted regions, a lens for "compare/scope these".
 
 ---
 

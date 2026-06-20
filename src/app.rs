@@ -75,6 +75,12 @@ pub enum AppMsg {
         file: gio::File,
         is_dir: bool,
     },
+    /// Several entries selected in the column at `index` — a set to act on.
+    ColumnMultiSelected {
+        index: usize,
+        count: usize,
+        total_size: u64,
+    },
     /// Keyboard navigation within/between columns.
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
@@ -261,6 +267,15 @@ impl SimpleComponent for App {
                     index,
                     file,
                     is_dir,
+                },
+                ColumnOutput::MultiSelected {
+                    index,
+                    count,
+                    total_size,
+                } => AppMsg::ColumnMultiSelected {
+                    index,
+                    count,
+                    total_size,
                 },
             });
 
@@ -457,6 +472,25 @@ impl SimpleComponent for App {
                     self.terminal.set_directory(&dir);
                 }
 
+                self.rebuild_breadcrumb(&sender);
+            }
+
+            AppMsg::ColumnMultiSelected {
+                index,
+                count,
+                total_size,
+            } => {
+                self.nav.focused = index;
+                // A multi-selection is terminal (P6): collapse everything to the
+                // right and show a summary instead of a single-file preview.
+                {
+                    let mut guard = self.columns.guard();
+                    while guard.len() > index + 1 {
+                        guard.pop_back();
+                    }
+                }
+                self.nav.path.truncate(index + 1);
+                self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.rebuild_breadcrumb(&sender);
             }
 

@@ -122,9 +122,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
       header-bar switch to show/hide them (the future home for sorting options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
-- [ ] **Multiselect** (next): a column's selection can be a *set*. Non-navigating (you can't
-      descend into many things), so it's the target for acting-on-selection — and the prerequisite
-      for recorded batch mutations. See `DESIGN.md` P6.
+- [x] **Multiselect**: a column's selection can be a *set* (`GtkMultiSelection`; Ctrl/Shift-click).
+      Non-navigating (you can't descend into many things) — a multi-selection collapses the columns
+      to its right and shows a "N items · total size" summary in the preview pane. The target for
+      acting-on-selection and the prerequisite for recorded batch mutations. See `DESIGN.md` P6.
+      (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
+      by the app controller, so it needs explicit wiring.)
 - [x] File preview as the rightmost column *in* the scrolling stack (same column width): image
       (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
       metadata header (name/type/size/created/modified) on top. Width is robustly capped to a

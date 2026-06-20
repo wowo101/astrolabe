@@ -31,6 +31,8 @@ pub struct Preview {
 pub enum PreviewMsg {
     /// Show a preview of this file.
     Show(gio::File),
+    /// Show a summary for a multi-selection (a set to act on, not preview).
+    Summary { count: usize, total_size: u64 },
     /// Hide the pane (a directory is selected).
     Hide,
 }
@@ -141,6 +143,10 @@ impl SimpleComponent for Preview {
                 self.visible = true;
                 self.render(&file);
             }
+            PreviewMsg::Summary { count, total_size } => {
+                self.visible = true;
+                self.show_summary(count, total_size);
+            }
         }
     }
 }
@@ -195,6 +201,20 @@ impl Preview {
     #[cfg(not(feature = "syntax"))]
     fn set_text(&self, text: &str, _file: &gio::File, _content_type: &str) {
         self.text_buffer.set_text(text);
+    }
+
+    fn show_summary(&self, count: usize, total_size: u64) {
+        while let Some(child) = self.meta.first_child() {
+            self.meta.remove(&child);
+        }
+        add_meta_row(&self.meta, "Selected", &format!("{count} items"));
+        add_meta_row(
+            &self.meta,
+            "Total size",
+            &crate::util::format_size(total_size),
+        );
+        self.icon.set_icon_name(Some("edit-select-all-symbolic"));
+        self.stack.set_visible_child_name("none");
     }
 
     fn show_meta(&self, file: &gio::File, info: Option<&gio::FileInfo>) {
