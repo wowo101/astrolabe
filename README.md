@@ -107,7 +107,7 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 **Phase 1 — Core column navigator (MVP)**
 - [x] Horizontal column stack: select → truncate-right → append next column.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
-      scoped to the columns so it never intercepts terminal typing.
+      scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
 - [x] Per-column header (folders / files / total size); hidden dotfiles dimmed, with a
       header-bar switch to show/hide them (the future home for sorting options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
@@ -127,9 +127,9 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Resizable vertical split (`gtk::Paned`) with a 1px divider matching the column
       separators; list padding (horizontal inset + top).
 - [x] Smarter cd: skip the auto-cd while the command line has unsubmitted input.
-- [ ] Terminal "catch up" action: discard the current input and jump to the navigator's dir
-      (the manual override for when smart-cd is holding back).
-- [ ] Promote `TerminalPane` to a `TerminalBackend` trait (the VTE→Ghostty seam).
+- [x] Terminal "catch up" action (header-bar button): discard current input and jump to the
+      navigator's dir — the manual override for when smart-cd is holding back.
+- [x] `TerminalBackend` trait (the VTE→Ghostty seam); `App` holds `Box<dyn TerminalBackend>`.
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.

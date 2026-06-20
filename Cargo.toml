@@ -17,6 +17,9 @@ syntax = ["dep:sourceview5"]
 
 [dependencies]
 relm4 = { version = "0.9", features = ["libadwaita"] }
+# Direct dep only to enable the GTK 4.12 API feature (ListView::scroll_to); we
+# still use gtk via `relm4::gtk`. Cargo unifies the feature across the graph.
+gtk4 = { version = "0.9", features = ["v4_12"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 vte4 = { version = "0.8", optional = true }

@@ -20,8 +20,28 @@ use vte4::Terminal;
 
 use crate::ghostty::GhosttyLook;
 
-pub struct TerminalPane {
-    pub widget: Terminal,
+/// Abstraction over the embedded terminal so the navigator doesn't depend on a
+/// specific implementation — VTE today, a Ghostty backend later.
+pub trait TerminalBackend {
+    /// The widget to embed.
+    fn widget(&self) -> gtk::Widget;
+    /// Follow the navigator into `path` — but skip it if the user is mid-typing.
+    fn set_directory(&self, path: &Path);
+    /// Force a jump to `path`: discard any unsubmitted input, then cd.
+    fn catch_up(&self, path: &Path);
+}
+
+/// Construct the active terminal backend (currently always VTE).
+pub fn backend(
+    initial_dir: &Path,
+    look: &GhosttyLook,
+    on_dir_change: impl Fn(PathBuf) + 'static,
+) -> Box<dyn TerminalBackend> {
+    Box::new(VteTerminal::new(initial_dir, look, on_dir_change))
+}
+
+struct VteTerminal {
+    widget: Terminal,
     /// Last directory we asked the shell to cd into, so we don't echo our own
     /// cd back through the OSC 7 notification.
     last_dir: RefCell<Option<PathBuf>>,
@@ -30,7 +50,7 @@ pub struct TerminalPane {
     dirty: Rc<Cell<bool>>,
 }
 
-impl TerminalPane {
+impl VteTerminal {
     /// Create a terminal running the user's shell in `initial_dir`, styled to
     /// match `look`. `on_dir_change` fires when the shell reports a new cwd via
     /// OSC 7. Starting in `initial_dir` keeps navigator and shell aligned.
@@ -75,22 +95,38 @@ impl TerminalPane {
             }
         });
 
-        TerminalPane {
+        VteTerminal {
             widget,
             last_dir: RefCell::new(None),
             dirty,
         }
     }
+}
+
+impl TerminalBackend for VteTerminal {
+    fn widget(&self) -> gtk::Widget {
+        self.widget.clone().upcast()
+    }
 
     /// Ask the running shell to `cd` into `path` — unless the user is mid-typing
     /// (don't clobber the line) or we already sent this cd.
-    pub fn set_directory(&self, path: &Path) {
+    fn set_directory(&self, path: &Path) {
         if self.dirty.get() {
             return;
         }
         if self.last_dir.borrow().as_deref() == Some(path) {
             return;
         }
+        *self.last_dir.borrow_mut() = Some(path.to_path_buf());
+        let cmd = format!("cd {}\n", quote(path));
+        self.widget.feed_child(cmd.as_bytes());
+    }
+
+    /// Discard any half-typed line (Ctrl-E to end, Ctrl-U to kill to start),
+    /// then cd — the manual override for when `set_directory` is holding back.
+    fn catch_up(&self, path: &Path) {
+        self.widget.feed_child(b"\x05\x15");
+        self.dirty.set(false);
         *self.last_dir.borrow_mut() = Some(path.to_path_buf());
         let cmd = format!("cd {}\n", quote(path));
         self.widget.feed_child(cmd.as_bytes());

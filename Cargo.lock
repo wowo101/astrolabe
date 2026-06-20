@@ -830,6 +830,7 @@ dependencies = [
 name = "space-explorer"
 version = "0.0.0"
 dependencies = [
+ "gtk4",
  "relm4",
  "sourceview5",
  "tracing",

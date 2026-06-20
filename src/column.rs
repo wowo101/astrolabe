@@ -271,6 +271,9 @@ impl FactoryComponent for Column {
                     (current as i64 + delta as i64).clamp(0, n as i64 - 1) as u32
                 };
                 self.selection.set_selected(new);
+                if let Some(list_view) = &self.list_view {
+                    list_view.scroll_to(new, gtk::ListScrollFlags::empty(), None);
+                }
             }
             ColumnInput::SelectFirst => {
                 if self.selection.n_items() > 0

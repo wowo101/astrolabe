@@ -40,7 +40,7 @@ pub struct App {
     #[cfg(feature = "terminal")]
     column_dirs: Vec<PathBuf>,
     #[cfg(feature = "terminal")]
-    terminal: crate::terminal::TerminalPane,
+    terminal: Box<dyn crate::terminal::TerminalBackend>,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -67,6 +67,9 @@ pub enum AppMsg {
     /// The shell reported a new working directory (terminal → navigator).
     #[cfg(feature = "terminal")]
     TerminalCd(PathBuf),
+    /// Force the terminal to the current folder (discard input + cd).
+    #[cfg(feature = "terminal")]
+    CatchUp,
 }
 
 #[cfg(feature = "terminal")]
@@ -138,6 +141,7 @@ impl SimpleComponent for App {
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
 
+                #[name = "header_bar"]
                 adw::HeaderBar {
                     pack_end = &gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
@@ -210,7 +214,7 @@ impl SimpleComponent for App {
         #[cfg(feature = "terminal")]
         let terminal = {
             let input = sender.input_sender().clone();
-            crate::terminal::TerminalPane::new(&root_path, &look, move |path| {
+            crate::terminal::backend(&root_path, &look, move |path| {
                 let _ = input.send(AppMsg::TerminalCd(path));
             })
         };
@@ -269,7 +273,17 @@ impl SimpleComponent for App {
             paned.set_resize_end_child(false);
             paned.set_shrink_end_child(false);
             paned.set_start_child(Some(&widgets.columns_scroller));
-            paned.set_end_child(Some(&model.terminal.widget));
+            paned.set_end_child(Some(&model.terminal.widget()));
+
+            // A button to force-sync the terminal to the current folder, even
+            // when smart-cd is holding back because the user is mid-typing.
+            let catch_up = gtk::Button::from_icon_name("go-jump-symbolic");
+            catch_up.set_tooltip_text(Some("Sync terminal to this folder"));
+            let input = sender.input_sender().clone();
+            catch_up.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::CatchUp);
+            });
+            widgets.header_bar.pack_start(&catch_up);
             paned.set_position(440);
             widgets.outer.append(&paned);
         }
@@ -387,6 +401,11 @@ impl SimpleComponent for App {
                         }
                     }
                 }
+            }
+
+            #[cfg(feature = "terminal")]
+            AppMsg::CatchUp => {
+                self.terminal.catch_up(&self.active_dir);
             }
 
             #[cfg(feature = "terminal")]

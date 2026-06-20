@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Consolidation: TerminalBackend trait, catch-up, scroll-to-visible
+
+- **`TerminalBackend` trait** (terminal.rs): `widget()` / `set_directory()` / `catch_up()`. The
+  VTE impl is now `VteTerminal`; `crate::terminal::backend(...)` returns `Box<dyn TerminalBackend>`,
+  and `App` holds the boxed trait object — the seam for a future Ghostty backend.
+- **Catch-up action**: a header-bar button (`go-jump-symbolic`) → `AppMsg::CatchUp` →
+  `terminal.catch_up(active_dir)`, which feeds Ctrl-E + Ctrl-U to discard any half-typed line,
+  then cds. The manual override for when smart-cd holds back.
+- **Keyboard scroll-to-visible**: enabled the GTK 4.12 API feature (added a direct `gtk4` dep
+  with `v4_12` so Cargo unifies it across the graph) and call `ListView::scroll_to` after a
+  keyboard `MoveSelection`.
+
+Also ran an architecture review (see the review notes folded into the plan): the next refactors
+to do before treemap are a single unconditional `NavState` (path as source of truth), simplifying
+the `desired/desired_emit/suppress` selection model, promoting the panes to relm4 Components, a
+shared `util.rs` (de-dup `format_size`/attrs/quoting), and test seams for the pure logic.
+
+---
+
 ## 2026-06-20 — Tweaks: preview width, lighter dimming, real toggle
 
 - Preview pane back to a regular column width (240) — reads as just another column.
