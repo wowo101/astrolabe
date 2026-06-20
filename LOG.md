@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Command surface stage 1: layout skeleton
+
+Built the chat-surface layout behind a `console` feature (`mise run run-console`), kept the VTE
+`terminal` feature working alongside. `console.rs` = a fixed-height (240px) region: a scrolling
+transcript (vexpand, with a dim hint anchored at its bottom), a placeholder `~` bar, and a
+multi-line `TextView` input pinned at the seam. In `app.rs` it's inserted after the header (above
+the columns); the browser fills the rest. No execution yet — this is to feel the layout.
+
+Gotcha: the transcript's `vexpand` bubbles up via GTK compute-expand and made the whole region
+grow; fixed by `set_vexpand(false)` on the region (height-request pins it, browser takes the
+slack). Verified via niri screenshot. Foundation decision for stage 2 (execution) still to confirm:
+(a) stateless per-command + app-owned cwd, designed per-dir-ready (per-dir history early, per-dir
+env later).
+
+---
+
 ## 2026-06-20 — Design pivot: chat-style command surface (replacing the VTE terminal)
 
 A long design discussion (the path bar → the prompt-drift problem → "must the terminal behave

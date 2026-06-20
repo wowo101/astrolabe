@@ -48,6 +48,9 @@ pub struct App {
     nav: NavState,
     /// Clickable path bar at the columns/terminal seam; rebuilt from `nav.path`.
     breadcrumb: gtk::Box,
+    /// Chat-style command surface (WIP) shown above the browser.
+    #[cfg(feature = "console")]
+    console: crate::console::Console,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -277,6 +280,8 @@ impl SimpleComponent for App {
                 focused: 0,
             },
             breadcrumb,
+            #[cfg(feature = "console")]
+            console: crate::console::Console::new(),
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -309,10 +314,15 @@ impl SimpleComponent for App {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
-        // Without a terminal, the breadcrumb sits below the columns (Finder-style).
-        // With one, it goes at the seam atop the terminal pane (below).
-        #[cfg(not(feature = "terminal"))]
+        // Without a terminal/console, the breadcrumb sits below the columns.
+        #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
         widgets.outer.append(&model.breadcrumb);
+
+        // The console command surface sits above the browser (fixed height).
+        #[cfg(feature = "console")]
+        widgets
+            .outer
+            .insert_child_after(&model.console.widget, Some(&widgets.header_bar));
 
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]

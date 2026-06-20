@@ -14,6 +14,9 @@ terminal = ["dep:vte4"]
 # Syntax highlighting in the file preview via GtkSourceView. Requires the
 # `gtksourceview5` system library (Arch: `pacman -S gtksourceview5`).
 syntax = ["dep:sourceview5"]
+# Chat-style command surface (WIP replacement for the VTE terminal). Use instead
+# of `terminal`, not alongside it.
+console = []
 
 [dependencies]
 relm4 = { version = "0.9", features = ["libadwaita"] }

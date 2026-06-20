@@ -11,6 +11,10 @@ run = "cargo run"
 description = "Run with terminal + syntax highlighting (needs: pacman -S vte4 gtksourceview5)"
 run = "cargo run --features terminal,syntax"
 
+[tasks.run-console]
+description = "Run with the chat-style command surface (WIP) + syntax highlighting"
+run = "cargo run --features console,syntax"
+
 [tasks.build]
 description = "Debug build"
 run = "cargo build"

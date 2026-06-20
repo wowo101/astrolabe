@@ -7,6 +7,8 @@
 
 mod app;
 mod column;
+#[cfg(feature = "console")]
+mod console;
 mod preview;
 mod util;
 #[cfg(feature = "terminal")]

@@ -26,6 +26,23 @@
     padding: 12px;
 }
 
+/* Chat-style command surface (console feature). */
+.console {
+    border-bottom: 1px solid alpha(currentColor, 0.18);
+}
+.console-hint {
+    padding: 8px;
+    opacity: 0.4;
+}
+.console-bar {
+    padding: 2px 8px;
+    border-top: 1px solid alpha(currentColor, 0.12);
+    background-color: alpha(currentColor, 0.06);
+}
+.console-input {
+    padding: 6px 8px;
+}
+
 /* Breadcrumb path bar at the columns/terminal seam. */
 .breadcrumb {
     padding: 2px 6px;

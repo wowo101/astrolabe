@@ -162,8 +162,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Treemap of disk usage from the root, tied to the selection.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
-- [ ] Layout: command region (fixed height) on top, browser below; chat-style — scrolling history
-      transcript, the path/git/time bar, and a growable multi-line input pinned at the seam.
+- [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
+      top, browser below; scrolling transcript (with a hint in the slack), a placeholder bar, and a
+      multi-line input pinned at the seam. No execution yet.
 - [ ] Execution via a PTY with styled (ANSI-parsed) history entries. **Open:** stateless
       per-command + app-owned cwd (`cd` = navigate) vs. a persistent shell session.
 - [ ] Powerline bar carrying path (breadcrumb) + git + time; slim live prompt + transient prompt
