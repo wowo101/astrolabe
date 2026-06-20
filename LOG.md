@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Force dark theme (fix light-mode black-on-black)
+
+In light mode the explorer showed black text on our forced-dark pane background (we pin the pane
+bg to the Ghostty dark `#222226`, but label text followed the system theme). Since the terminal
+is always Ghostty-dark, honoring system light/dark for the panes can't look cohesive anyway — so
+we **force the app dark** (`adw::StyleManager::set_color_scheme(ForceDark)`) and set the explorer
+text color to the Ghostty foreground in the same rule. Simplest cohesive fix; revisit only if we
+ever want a light-themed variant.
+
+---
+
 ## 2026-06-20 — Column robustness: selection persistence, overview header, hidden dimming
 
 - **Fixed two selection bugs**, both rooted in the `GtkDirectoryList` refresh/async-load dropping

@@ -161,6 +161,11 @@ impl SimpleComponent for App {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        // The terminal is always Ghostty-dark, so force the whole app dark for a
+        // cohesive surface (and to avoid dark-theme text on our dark panes under
+        // a light system theme).
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+
         let columns = FactoryVecDeque::builder()
             .launch(gtk::Box::default())
             .forward(sender.input_sender(), |output| match output {
@@ -224,8 +229,8 @@ impl SimpleComponent for App {
         {
             // The explorer + preview panes share the terminal's background.
             relm4::set_global_css(&format!(
-                ".columns-pane, .column, .column listview, .preview {{ background-color: {}; }}",
-                look.background
+                ".columns-pane, .column, .column listview, .preview {{ background-color: {}; color: {}; }}",
+                look.background, look.foreground
             ));
 
             widgets.outer.remove(&widgets.columns_scroller);
