@@ -119,7 +119,8 @@ The reshaping on zoom should be *animated* so the change is legible.
 current dir is a glowing frame (the selection marker), children squarified by cached recursive
 `du`; click a child to drill, click the frame to go up. **Cross-modal hover** is wired: hovering a
 row in the browser highlights the matching cell in the map and vice-versa (the shared selection
-state made tangible). Next: the zoom **animation**; then file interaction + the multiselect
+state made tangible). Next: the zoom **animation** (first attempt reverted — see `HANDOFF.md`);
+then file interaction + the multiselect
 set-tie (P6). Dynamic-range failure persists (a dominant child fills the level) — zoom/drill cope;
 log-area scaling is the other lever.
 

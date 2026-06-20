@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Revert zoom animation to baseline; motion handoff
+
+The zoom animation (`81330f7`) didn't work as intended on test. Reverted it (`d4d70e5`) to the
+working instant-zoom **status quo ante** so the next session restarts from a clean baseline;
+**cross-modal hover is kept** (working well). Wrote `HANDOFF.md` with requirements + status quo +
+suspects for the two remaining motion pieces — the zoom animation (with notes on why the attempt
+likely failed: `add_tick_callback` lifetime, trigger detection, transform math) and the
+not-yet-started browser scroll **boundary bounce** (GTK4 has no built-in overscroll; needs a custom
+transform + `adw::SpringAnimation`). The attempt stays in history at `81330f7` for salvage.
+
+---
+
 ## 2026-06-20 — Cross-modal hover (browser ↔ map)
 
 The shared selection state made tangible: hovering a directory row in the browser highlights the

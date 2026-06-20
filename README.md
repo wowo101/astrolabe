@@ -160,9 +160,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
 - [ ] Scroll feel: tune kinetic speedup, and add a macOS-style overscroll **bounce** at
-      boundaries. GTK4 has no built-in rubber-band (only a subtle edge undershoot shadow), so
-      this is custom: a scroll controller detecting overscroll past the adjustment bounds +
-      a spring-back transform (e.g. `adw::SpringAnimation`).
+      boundaries (see `HANDOFF.md`). GTK4 has no built-in rubber-band (only a subtle edge undershoot
+      shadow), so this is custom: a scroll controller detecting overscroll past the adjustment bounds
+      + a spring-back transform (e.g. `adw::SpringAnimation`).
 
 **Phase 4 — "insightful" features**
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
@@ -173,7 +173,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       frame + its children, squarified and sized by cached recursive `du`; **synced to the browser**;
       click a child directory to **zoom in**, click the frame to **go up**. **Cross-modal hover**:
       hovering a row in the browser highlights the matching map cell and vice-versa (`DESIGN.md` P7).
-      Next: the zoom animation, file interaction, the multiselect↔map tie, and off-thread sizing.
+      Next: the zoom animation (first attempt reverted — see `HANDOFF.md`), file interaction, the
+      multiselect↔map tie, and off-thread sizing.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
