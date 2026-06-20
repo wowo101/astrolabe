@@ -37,6 +37,16 @@ impl Rect {
     }
 }
 
+/// Zoom transition: `focal` (normalized 0..1 within the children area) is the
+/// framed child's rect that the new content grows *from* (zoom in) or shrinks
+/// *to* (zoom out); `t` runs 0→1.
+#[derive(Clone, Copy)]
+struct Anim {
+    focal: Rect,
+    t: f64,
+    zoom_in: bool,
+}
+
 pub struct Treemap {
     /// Header (framed dir name, in the seam chrome) on top of the drawing area.
     pub widget: gtk::Box,
@@ -48,6 +58,8 @@ pub struct Treemap {
     nodes: Rc<RefCell<Vec<Node>>>,
     /// Path highlighted by hover (from the map or the browser).
     hover: Rc<RefCell<Option<PathBuf>>>,
+    /// Active zoom transition, if any.
+    anim: Rc<RefCell<Option<Anim>>>,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
 }
 
@@ -67,12 +79,21 @@ impl Treemap {
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
         let hover: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        let anim: Rc<RefCell<Option<Anim>>> = Rc::new(RefCell::new(None));
 
         {
             let nodes = nodes.clone();
             let hover = hover.clone();
+            let anim = anim.clone();
             area.set_draw_func(move |_, cr, w, h| {
-                draw(cr, w as f64, h as f64, &nodes.borrow(), hover.borrow().as_deref());
+                draw(
+                    cr,
+                    w as f64,
+                    h as f64,
+                    &nodes.borrow(),
+                    hover.borrow().as_deref(),
+                    *anim.borrow(),
+                );
             });
         }
 
@@ -166,8 +187,32 @@ impl Treemap {
             current,
             nodes,
             hover,
+            anim,
             sizes: Rc::new(RefCell::new(HashMap::new())),
         }
+    }
+
+    fn start_anim(&self, a: Anim) {
+        *self.anim.borrow_mut() = Some(a);
+        let anim = self.anim.clone();
+        self.area.add_tick_callback(move |area, _clock| {
+            let cont = match anim.borrow_mut().as_mut() {
+                Some(a) => {
+                    a.t += 0.10;
+                    a.t < 1.0
+                }
+                None => false,
+            };
+            if !cont {
+                *anim.borrow_mut() = None;
+            }
+            area.queue_draw();
+            if cont {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
     }
 
     /// Highlight the cell for `path` (driven by a hover in the browser).
@@ -178,13 +223,36 @@ impl Treemap {
         }
     }
 
-    /// Frame `dir` and show its children.
+    /// Frame `dir` and show its children, animating the zoom when `dir` is the
+    /// parent or a child of the previously framed directory.
     pub fn show(&self, dir: &Path) {
+        let old_dir = self.current.borrow().clone();
         let children = {
             let mut sizes = self.sizes.borrow_mut();
             compute_children(dir, &mut sizes)
         };
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
+
+        // Work out the zoom focal rect (against the current widget size).
+        let mut anim = None;
+        let (w, h) = (self.area.width() as f64, self.area.height() as f64);
+        if w > 1.0 && h > 1.0 {
+            let inner = children_rect(w, h);
+            if let Some(old) = &old_dir {
+                if dir.parent() == Some(old.as_path()) {
+                    // Zoom in: where the new dir sat in the old layout.
+                    if let Some(r) = rect_of(&self.nodes.borrow(), dir, inner) {
+                        anim = Some(Anim { focal: normalize(r, inner), t: 0.0, zoom_in: true });
+                    }
+                } else if old.parent() == Some(dir) {
+                    // Zoom out: where the old dir sits in the new layout.
+                    if let Some(r) = rect_of(&children, old, inner) {
+                        anim = Some(Anim { focal: normalize(r, inner), t: 0.0, zoom_in: false });
+                    }
+                }
+            }
+        }
+
         *self.nodes.borrow_mut() = children;
         *self.current.borrow_mut() = Some(dir.to_path_buf());
         // Name in full shade, size in the same toned-down shade as the cells.
@@ -193,7 +261,11 @@ impl Treemap {
             glib::markup_escape_text(&name_of(dir)),
             crate::util::format_size(total)
         ));
-        self.area.queue_draw();
+
+        match anim {
+            Some(a) => self.start_anim(a),
+            None => self.area.queue_draw(),
+        }
     }
 }
 
@@ -268,6 +340,58 @@ fn children_rect(w: f64, h: f64) -> Rect {
     }
 }
 
+/// The rect of the cell for `path` in `nodes` laid out within `inner`.
+fn rect_of(nodes: &[Node], path: &Path, inner: Rect) -> Option<Rect> {
+    node_layout(nodes, inner)
+        .into_iter()
+        .find(|(i, _)| nodes[*i].path == path)
+        .map(|(_, r)| r)
+}
+
+fn normalize(r: Rect, inner: Rect) -> Rect {
+    Rect {
+        x: (r.x - inner.x) / inner.w,
+        y: (r.y - inner.y) / inner.h,
+        w: r.w / inner.w,
+        h: r.h / inner.h,
+    }
+}
+
+fn denormalize(n: Rect, inner: Rect) -> Rect {
+    Rect {
+        x: inner.x + n.x * inner.w,
+        y: inner.y + n.y * inner.h,
+        w: n.w * inner.w,
+        h: n.h * inner.h,
+    }
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f64) -> Rect {
+    Rect {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        w: a.w + (b.w - a.w) * t,
+        h: a.h + (b.h - a.h) * t,
+    }
+}
+
+/// The rect that, mapped from `inner`, makes `focal` fill `inner` (zoom-out start).
+fn expanded(focal: Rect, inner: Rect) -> Rect {
+    let sx = inner.w / focal.w;
+    let sy = inner.h / focal.h;
+    Rect {
+        x: inner.x - (focal.x - inner.x) * sx,
+        y: inner.y - (focal.y - inner.y) * sy,
+        w: inner.w * sx,
+        h: inner.h * sy,
+    }
+}
+
+fn ease(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
     let inner = children_rect(outer.w, outer.h);
     node_layout(nodes, inner)
@@ -276,12 +400,32 @@ fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node], hover: Option<&Path>) {
+fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node], hover: Option<&Path>, anim: Option<Anim>) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(11.0);
 
     // Children fill the area; the framed dir's name + size live in the seam chrome.
     let inner = children_rect(w, h);
+
+    cr.save().ok();
+    // During a zoom, map the children area to an interpolated rect (grows from /
+    // shrinks to the focal cell) so the reshaping is legible.
+    if let Some(a) = anim {
+        let focal = denormalize(a.focal, inner);
+        let from = if a.zoom_in {
+            focal
+        } else {
+            expanded(focal, inner)
+        };
+        let target = lerp_rect(from, inner, ease(a.t));
+        cr.rectangle(inner.x, inner.y, inner.w, inner.h);
+        cr.clip();
+        let sx = target.w / inner.w;
+        let sy = target.h / inner.h;
+        cr.translate(target.x - inner.x * sx, target.y - inner.y * sy);
+        cr.scale(sx, sy);
+    }
+
     for (i, r) in node_layout(nodes, inner) {
         let node = &nodes[i];
         let hovered = hover == Some(node.path.as_path());
@@ -319,6 +463,8 @@ fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node], hover: Option<&Path
         }
     }
 
+    // End the zoom transform; the glow frames the static viewport.
+    cr.restore().ok();
     // Selection glow: the frame is the current (selected) directory.
     glow(cr, w, h);
 }

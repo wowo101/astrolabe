@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap zoom animation
+
+Drill-in/out now animates so the area reshaping reads. `show(dir)` detects whether `dir` is a child
+(zoom in) or the parent (zoom out) of the previously-framed dir, and finds the **focal** cell (the
+child's rect in the old layout / the old dir's rect in the new layout, normalized). A
+`add_tick_callback` runs `t` 0→1 (~200ms, eased smoothstep); `draw` applies a cairo transform
+mapping the children area to `lerp(focal→full)` (zoom in) or `lerp(expanded→full)` (zoom out), so
+the new content grows from / shrinks to where the focus sits. The glow frame stays static (drawn
+after the transform restore). Builds + crash-free; the *feel* needs hands-on testing.
+
+Boundary bounce (browser scroll) is the one piece left from the batch — deferred as its own effort
+(GTK4 has no built-in overscroll; it needs a custom transform/snapshot + spring, per README Phase 3).
+
+---
+
 ## 2026-06-20 — Cross-modal hover (browser ↔ map)
 
 The shared selection state made tangible: hovering a directory row in the browser highlights the
