@@ -10,10 +10,11 @@
 use relm4::gtk::{self, prelude::*};
 
 /// Fixed height of the command region (we may A/B this vs. growing later).
-const HEIGHT: i32 = 240;
+const HEIGHT: i32 = 320;
 
 pub struct Console {
     pub widget: gtk::Box,
+    pub input: gtk::TextView,
 }
 
 impl Default for Console {
@@ -61,11 +62,12 @@ impl Console {
         let input = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
+            .cursor_visible(true)
             .build();
         input.add_css_class("console-input");
         input.add_css_class("monospace");
         widget.append(&input);
 
-        Console { widget }
+        Console { widget, input }
     }
 }

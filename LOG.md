@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Fixes: console height, focused input, preview meta-on-top + width
+
+Batch from testing the console layout:
+- Console region taller (240→320) for more history space; input grabs focus on startup in console
+  mode (blinking caret, ready to type — and it sits outside the columns' key controller, so typing
+  doesn't trigger hjkl nav).
+- Preview: **metadata block moved to the top** (header, not footer), content below.
+- Preview **width robustly capped to a column**: root is now a `ScrolledWindow` with hscroll
+  `Never`, and all children have small min-width (Picture can-shrink; text wraps `WordChar`; meta
+  value labels wrap `WordChar` so long tokens break instead of pushing the pane wide). This was the
+  "non-general" width bug — a wide image or long value used to stretch the pane past a column.
+  Verified via screenshot.
+
+---
+
 ## 2026-06-20 — Command surface stage 1: layout skeleton
 
 Built the chat-surface layout behind a `console` feature (`mise run run-console`), kept the VTE

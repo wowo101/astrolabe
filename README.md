@@ -123,7 +123,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       click during load doesn't drop the highlight/preview).
 - [x] File preview as the rightmost column *in* the scrolling stack (same column width): image
       (`GdkTexture`), text (UTF-8, capped), else a generic icon — with an always-visible
-      metadata footer (name/type/size/created/modified) and content inset matching the columns.
+      metadata header (name/type/size/created/modified) on top. Width is robustly capped to a
+      column (scroller with hscroll Never + wrapping content).
       Text is syntax-highlighted via GtkSourceView with a dark scheme + line numbers
       (`syntax` feature; MD/JSON/etc.).
 

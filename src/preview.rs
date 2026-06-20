@@ -43,9 +43,13 @@ impl SimpleComponent for Preview {
 
     view! {
         #[root]
-        gtk::Box {
-            set_orientation: gtk::Orientation::Vertical,
+        gtk::ScrolledWindow {
             set_width_request: WIDTH,
+            set_hexpand: false,
+            // hscroll Never + small-min-width children keeps the pane exactly a
+            // column wide regardless of content; vscroll handles tall content.
+            set_hscrollbar_policy: gtk::PolicyType::Never,
+            set_vscrollbar_policy: gtk::PolicyType::Automatic,
             add_css_class: "preview",
             #[watch]
             set_visible: model.visible,
@@ -58,13 +62,11 @@ impl SimpleComponent for Preview {
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let stack = gtk::Stack::new();
-        stack.set_vexpand(true);
         stack.set_hexpand(true);
 
         let picture = gtk::Picture::new();
         stack.add_named(&picture, Some("image"));
 
-        let text_scroll = gtk::ScrolledWindow::new();
         #[cfg(feature = "syntax")]
         let source_buffer = {
             let buffer = sourceview5::Buffer::new(None);
@@ -76,8 +78,9 @@ impl SimpleComponent for Preview {
             view.set_cursor_visible(false);
             view.set_monospace(true);
             view.set_show_line_numbers(true);
+            view.set_wrap_mode(gtk::WrapMode::WordChar);
             set_text_margins(&view);
-            text_scroll.set_child(Some(&view));
+            stack.add_named(&view, Some("text"));
             buffer
         };
         #[cfg(not(feature = "syntax"))]
@@ -86,13 +89,13 @@ impl SimpleComponent for Preview {
                 .editable(false)
                 .cursor_visible(false)
                 .monospace(true)
+                .wrap_mode(gtk::WrapMode::WordChar)
                 .build();
             set_text_margins(&view);
             let buffer = view.buffer();
-            text_scroll.set_child(Some(&view));
+            stack.add_named(&view, Some("text"));
             buffer
         };
-        stack.add_named(&text_scroll, Some("text"));
 
         let icon = gtk::Image::new();
         icon.set_pixel_size(64);
@@ -107,9 +110,12 @@ impl SimpleComponent for Preview {
             .build();
         meta.add_css_class("preview-meta");
 
-        root.append(&stack);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&meta);
+        // Metadata on top, content below; the whole thing scrolls vertically.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&meta);
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(&stack);
+        root.set_child(Some(&content));
 
         let model = Preview {
             visible: false,
@@ -276,6 +282,9 @@ fn add_meta_row(parent: &gtk::Box, key: &str, value: &str) {
         .label(value)
         .xalign(0.0)
         .wrap(true)
+        // WordChar breaks over-long tokens too, so a long value can't push the
+        // pane wider than a column.
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         .build();
     row.append(&key_label);

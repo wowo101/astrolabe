@@ -388,7 +388,11 @@ impl SimpleComponent for App {
         }
         widgets.columns_scroller.add_controller(keys);
 
-        // Focus the first column so the keyboard works without a click first.
+        // In console mode the input takes focus (blinking caret, ready to type);
+        // otherwise focus the first column so keyboard nav works without a click.
+        #[cfg(feature = "console")]
+        model.console.input.grab_focus();
+        #[cfg(not(feature = "console"))]
         model.columns.send(0, ColumnInput::GrabFocus);
         model.rebuild_breadcrumb(&sender);
 
