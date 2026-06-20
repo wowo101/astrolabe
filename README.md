@@ -1,6 +1,6 @@
 # space-explorer
 
-A sleek, native-feeling **Miller-column file navigator** (macOS Finder "column view") for
+A sleek & native-feeling **Miller-column file navigator** (macOS Finder "column view") for
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
