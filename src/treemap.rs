@@ -1,13 +1,13 @@
 //! Treemap view (the `treemap` feature) — the "insight" faculty (DESIGN.md P7).
 //!
-//! A spatial projection of the *same* segment of space the browser shows. Rather
-//! than a flat map of one directory, it renders the **last few levels nested**:
-//! the grandparent (if any) contains the parent contains the selected directory
-//! contains its children, with siblings at each level as context — so "ah, *this*
-//! is so big" / "on this level everything's small" read against the structure.
-//! Area ∝ disk usage at every level. Clicking a rectangle drills into it; up is
-//! via the breadcrumb. Directory sizes are cached so re-walking context (the
-//! parent/grandparent levels) stays cheap as you navigate.
+//! A zoomable, single-level map: it shows **one directory as a glowing frame and
+//! its children** (area ∝ disk usage). Clicking a child directory zooms in (it
+//! becomes the new frame); clicking the frame itself goes up a level. The
+//! browser carries the deeper hierarchy, so the map stays one level deep instead
+//! of nesting many — the standard zoomable-treemap interaction. The map is
+//! synced to the browser selection.
+//!
+//! Directory sizes are cached so re-walking as you navigate stays cheap.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,18 +16,14 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, cairo, prelude::*};
 
-/// Title strip + padding reserved inside a subdivided (spine) rectangle.
-const HEADER: f64 = 15.0;
-const PAD: f64 = 2.0;
+/// Title strip reserved at the top for the framed directory's name.
+const HEADER: f64 = 17.0;
 
 struct Node {
     name: String,
     path: PathBuf,
     is_dir: bool,
     size: f64,
-    /// Populated for nodes on the active path (subdivided) — empty for the
-    /// context siblings and the innermost leaves.
-    children: Vec<Node>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,38 +42,40 @@ impl Rect {
 
 pub struct Treemap {
     pub widget: gtk::DrawingArea,
+    /// The framed (current) directory.
+    current: Rc<RefCell<Option<PathBuf>>>,
+    /// Its children (flat — one level).
     nodes: Rc<RefCell<Vec<Node>>>,
-    /// Memoised directory sizes (path → bytes); keeps context levels cheap.
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
 }
 
 impl Treemap {
-    /// `on_activate` fires with a clicked entry's path and whether it's a
-    /// directory.
+    /// `on_activate(path, is_dir)`: a child rectangle (drill in) or the frame
+    /// itself (`path` == the current dir → the app treats it as "go up").
     pub fn new(on_activate: impl Fn(PathBuf, bool) + 'static) -> Self {
         let widget = gtk::DrawingArea::new();
         widget.set_hexpand(true);
         widget.set_vexpand(true);
         widget.add_css_class("treemap");
 
+        let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
 
         {
+            let current = current.clone();
             let nodes = nodes.clone();
             widget.set_draw_func(move |_, cr, w, h| {
-                let rect = Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: w as f64,
-                    h: h as f64,
-                };
-                cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-                cr.set_font_size(11.0);
-                draw_nodes(cr, &nodes.borrow(), rect, 0);
+                let title = current
+                    .borrow()
+                    .as_deref()
+                    .map(name_of)
+                    .unwrap_or_default();
+                draw(cr, w as f64, h as f64, &title, &nodes.borrow());
             });
         }
 
         {
+            let current = current.clone();
             let nodes = nodes.clone();
             let area = widget.clone();
             let click = gtk::GestureClick::new();
@@ -88,8 +86,16 @@ impl Treemap {
                     w: area.width() as f64,
                     h: area.height() as f64,
                 };
-                if let Some((path, is_dir)) = hit(&nodes.borrow(), rect, x, y) {
-                    on_activate(path, is_dir);
+                let nodes = nodes.borrow();
+                match child_at(&nodes, rect, x, y) {
+                    // A child rectangle → drill into it.
+                    Some(i) => on_activate(nodes[i].path.clone(), nodes[i].is_dir),
+                    // The frame (title / gaps) → go up a level.
+                    None => {
+                        if let Some(dir) = current.borrow().clone() {
+                            on_activate(dir, true);
+                        }
+                    }
                 }
             });
             widget.add_controller(click);
@@ -97,29 +103,28 @@ impl Treemap {
 
         Treemap {
             widget,
+            current,
             nodes,
             sizes: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
-    /// Render the nested view for `chain` (directories from the view root down to
-    /// the selected one — typically grandparent → parent → selected).
-    pub fn show(&self, chain: &[PathBuf]) {
-        let nodes = match chain.first() {
-            Some(root) => {
-                let mut sizes = self.sizes.borrow_mut();
-                build(root, chain, 0, &mut sizes)
-            }
-            None => Vec::new(),
-        };
-        *self.nodes.borrow_mut() = nodes;
+    /// Frame `dir` and show its children.
+    pub fn show(&self, dir: &Path) {
+        let mut sizes = self.sizes.borrow_mut();
+        *self.nodes.borrow_mut() = compute_children(dir, &mut sizes);
+        *self.current.borrow_mut() = Some(dir.to_path_buf());
         self.widget.queue_draw();
     }
 }
 
-/// Build the children of `chain[idx]`, recursing into the next item on the chain
-/// (the active path) so it gets subdivided; everything else is a context leaf.
-fn build(dir: &Path, chain: &[PathBuf], idx: usize, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> {
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn compute_children(dir: &Path, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -138,17 +143,11 @@ fn build(dir: &Path, chain: &[PathBuf], idx: usize, sizes: &mut HashMap<PathBuf,
         if size == 0 {
             continue;
         }
-        let children = if idx + 1 < chain.len() && path == chain[idx + 1] {
-            build(&path, chain, idx + 1, sizes)
-        } else {
-            Vec::new()
-        };
         nodes.push(Node {
             name: entry.file_name().to_string_lossy().into_owned(),
             path,
             is_dir,
             size: size as f64,
-            children,
         });
     }
     nodes
@@ -179,8 +178,78 @@ fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
     total
 }
 
-/// Squarified layout (Bruls/Huizing/van Wijk) of `nodes` (by size) into `rect`,
-/// returning each node's index paired with its rectangle.
+/// The children area (below the title strip), where child rectangles live.
+fn children_rect(w: f64, h: f64) -> Rect {
+    Rect {
+        x: 1.0,
+        y: HEADER,
+        w: w - 2.0,
+        h: h - HEADER - 1.0,
+    }
+}
+
+fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
+    let inner = children_rect(outer.w, outer.h);
+    node_layout(nodes, inner)
+        .into_iter()
+        .find(|(_, r)| r.contains(x, y))
+        .map(|(i, _)| i)
+}
+
+fn draw(cr: &cairo::Context, w: f64, h: f64, title: &str, nodes: &[Node]) {
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(11.0);
+
+    // Title of the framed directory.
+    if !title.is_empty() {
+        cr.set_source_rgba(0.97, 0.97, 0.97, 0.85);
+        cr.move_to(6.0, 12.0);
+        let _ = cr.show_text(title);
+    }
+
+    // Children.
+    let inner = children_rect(w, h);
+    for (i, r) in node_layout(nodes, inner) {
+        let node = &nodes[i];
+        let (red, green, blue) = color_for(node);
+        cr.rectangle(r.x, r.y, r.w, r.h);
+        cr.set_source_rgb(red, green, blue);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+
+        if r.w > 30.0 && r.h > 14.0 {
+            cr.save().ok();
+            cr.rectangle(r.x, r.y, r.w, r.h);
+            cr.clip();
+            cr.set_source_rgb(0.97, 0.97, 0.97);
+            cr.move_to(r.x + 5.0, r.y + 12.0);
+            let _ = cr.show_text(&node.name);
+            if r.h > 32.0 {
+                cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
+                cr.move_to(r.x + 5.0, r.y + 26.0);
+                let _ = cr.show_text(&crate::util::format_size(node.size as u64));
+            }
+            cr.restore().ok();
+        }
+    }
+
+    // Selection glow: the frame is the current (selected) directory.
+    glow(cr, w, h);
+}
+
+/// A soft accent glow around the frame — marks it as the current selection.
+fn glow(cr: &cairo::Context, w: f64, h: f64) {
+    for (inset, width, alpha) in [(3.0, 6.0, 0.10), (1.5, 3.0, 0.20), (0.75, 1.5, 0.55)] {
+        cr.rectangle(inset, inset, w - 2.0 * inset, h - 2.0 * inset);
+        cr.set_source_rgba(0.36, 0.60, 1.0, alpha);
+        cr.set_line_width(width);
+        let _ = cr.stroke();
+    }
+}
+
+/// Squarified layout (Bruls/Huizing/van Wijk) of `nodes` (by size) into `rect`.
 fn node_layout(nodes: &[Node], rect: Rect) -> Vec<(usize, Rect)> {
     let total: f64 = nodes.iter().map(|n| n.size).sum();
     if total <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
@@ -264,81 +333,14 @@ fn worst(row: &[f64], s: f64) -> f64 {
     (s2 * max / sum2).max(sum2 / (s2 * min))
 }
 
-/// The inner area of a subdivided rectangle (below its title strip).
-fn inner_of(r: Rect) -> Rect {
-    Rect {
-        x: r.x + PAD,
-        y: r.y + HEADER,
-        w: r.w - 2.0 * PAD,
-        h: r.h - HEADER - PAD,
-    }
-}
-
-fn draw_nodes(cr: &cairo::Context, nodes: &[Node], rect: Rect, depth: u32) {
-    for (i, r) in node_layout(nodes, rect) {
-        let node = &nodes[i];
-        let (red, green, blue) = color_for(node, depth);
-        cr.rectangle(r.x, r.y, r.w, r.h);
-        cr.set_source_rgb(red, green, blue);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-
-        let subdivided = !node.children.is_empty();
-        let inner = inner_of(r);
-        let recurse = subdivided && inner.w > 24.0 && inner.h > 24.0;
-
-        // Label (clipped to the cell so long names don't bleed out).
-        if r.w > 30.0 && r.h > 14.0 {
-            cr.save().ok();
-            cr.rectangle(r.x, r.y, r.w, r.h);
-            cr.clip();
-            cr.set_source_rgb(0.97, 0.97, 0.97);
-            cr.move_to(r.x + 5.0, r.y + 11.0);
-            let _ = cr.show_text(&node.name);
-            if !subdivided && r.h > 32.0 {
-                cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
-                cr.move_to(r.x + 5.0, r.y + 25.0);
-                let _ = cr.show_text(&crate::util::format_size(node.size as u64));
-            }
-            cr.restore().ok();
-        }
-
-        if recurse {
-            draw_nodes(cr, &node.children, inner, depth + 1);
-        }
-    }
-}
-
-/// Deepest node under (x, y): drill into subdivided rectangles' inner areas.
-fn hit(nodes: &[Node], rect: Rect, x: f64, y: f64) -> Option<(PathBuf, bool)> {
-    for (i, r) in node_layout(nodes, rect) {
-        if r.contains(x, y) {
-            let node = &nodes[i];
-            if !node.children.is_empty() {
-                let inner = inner_of(r);
-                if inner.contains(x, y) {
-                    if let Some(found) = hit(&node.children, inner, x, y) {
-                        return Some(found);
-                    }
-                }
-            }
-            return Some((node.path.clone(), node.is_dir));
-        }
-    }
-    None
-}
-
-/// A stable hue per name; directories read brighter, deeper levels lighter.
-fn color_for(node: &Node, depth: u32) -> (f64, f64, f64) {
+/// A stable hue per name; directories read brighter than files.
+fn color_for(node: &Node) -> (f64, f64, f64) {
     let mut hash = 0u32;
     for b in node.name.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(b as u32);
     }
     let hue = (hash % 360) as f64;
-    let (sat, base) = if node.is_dir { (0.42, 0.34) } else { (0.22, 0.30) };
-    let light = (base + depth as f64 * 0.07).min(0.62);
+    let (sat, light) = if node.is_dir { (0.42, 0.46) } else { (0.22, 0.36) };
     hsl_to_rgb(hue, sat, light)
 }
 

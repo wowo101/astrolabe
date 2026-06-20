@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap: zoomable single level + glow + go-up
+
+The nested multi-level map kept "too many levels open." Pivoted to the **standard zoomable
+treemap** (the user: "it probably is the standard way for a reason :-D"):
+- The map frames **one** directory + its children (squarified, cached `du`). Click a child dir →
+  zoom in (it becomes the frame); click the frame → go up a level (clamped at the navigator root).
+  The browser carries the deeper hierarchy, so the two mirror one level at a time.
+- **Selection glow**: a soft blue accent border marks the frame as the current/selected dir.
+- `TreemapActivate` now distinguishes frame-click (== deepest → go to parent) from child-click
+  (drill). `refresh_treemap` shows just `deepest` (not the path chain).
+
+Verified at `target/debug`: frame titled "debug", glow border, children `deps` 2.0 GB /
+`incremental` 839 MB / `build` 270 MB — one clean level. Landed as the verifiable core; the
+unverifiable, motion-heavy pieces — **cross-modal hover** (browser↔map highlight) and the zoom
+**animation** — come next as a focused pass.
+
+---
+
 ## 2026-06-20 — Cohesion polish (and two GtkListView gotchas)
 
 Engaging with the map "while it's hot" — the verifiable polish, ahead of the deeper map

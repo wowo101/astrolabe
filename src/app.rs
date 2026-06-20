@@ -179,16 +179,15 @@ impl App {
         self.refresh_treemap();
     }
 
-    /// Show the last few levels (grandparent → parent → selected) in the treemap,
-    /// mirroring the browser's visible segment of the space.
+    /// Frame the current directory in the treemap (one level, zoomable).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     fn refresh_treemap(&self) {
         if !self.treemap_visible.get() {
             return;
         }
-        let n = self.nav.path.len();
-        let start = n.saturating_sub(3);
-        self.treemap.show(&self.nav.path[start..]);
+        if let Some(dir) = self.nav.deepest() {
+            self.treemap.show(&dir);
+        }
     }
 
     /// Rebuild the breadcrumb from `nav.path`; each segment navigates on click.
@@ -738,11 +737,19 @@ impl SimpleComponent for App {
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             AppMsg::TreemapActivate(path, is_dir) => {
-                // Drill into a directory (the map navigates); go_to refreshes the
-                // treemap. File interaction (select/dive) is a follow-up.
-                if is_dir {
+                if self.nav.deepest().as_deref() == Some(path.as_path()) {
+                    // Clicked the frame (the current dir) → go up a level, unless
+                    // we're already at the navigator root.
+                    if path.as_path() != self.nav.root() {
+                        if let Some(parent) = path.parent() {
+                            self.go_to(parent, &sender);
+                        }
+                    }
+                } else if is_dir {
+                    // A child directory → drill in (the map zooms).
                     self.go_to(&path, &sender);
                 }
+                // File interaction (select/dive) is a follow-up.
             }
         }
     }

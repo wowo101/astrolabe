@@ -107,21 +107,20 @@ with the columns and the command surface — because the real value is seeing th
 hierarchy and the spatial map at once**: "ah, *this* is so big", "oh, on this level everything's
 small" land faster when the structure is in full view beside the areas.
 
-**Navigation: zoom-and-sync, not highlight-only.** Two modes were weighed:
-- *(A) fixed map, highlight the active item* — rejected as the primary mode: with large items
-  the highlighted small one is crowded out to invisibility, so you lose sight of what's active.
-- *(B) zoom into a directory = reset the resolution, synced with the browser selection* —
-  chosen, and refined to a **nested window of the last few levels**: the map shows the *same
-  segment the browser shows* — grandparent → parent → selected → children, nested — so the
-  current detail is always framed by where it sits. Browser and map mirror each other.
+**Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item
+fails — a big sibling crowds the highlighted small one to invisibility. A *nested* window of
+several levels was tried and dropped (too many levels open at once, and it reads as clutter).
+Settled on the **standard zoomable treemap**: show one directory as a glowing frame + its
+children; click a child dir to zoom in (it becomes the frame), click the frame to go up. The
+browser carries the deeper hierarchy, so map and browser mirror each other one level at a time.
+The reshaping on zoom should be *animated* so the change is legible.
 
-*Status:* **prototyped** — third pane below the browser, on by default. Renders the nav-path
-tail (up to grandparent → parent → selected) as a **nested** squarified treemap sized by cached
-recursive `du`; ancestors read as title-band frames around the selected level's children;
-synced to the browser (rebuilds on navigation); click any rectangle to drill into it. Next:
-selection/child highlight + the multiselect set-tie (P6), file interaction, off-thread sizing.
-Observed dynamic-range failure persists: a dominant item (e.g. `target`) reduces its level to a
-single band, so siblings vanish — nesting + drilling cope; log-area scaling is the other lever.
+*Status:* **prototyped** — third pane, on by default, synced to the browser. Single level: the
+current dir is a glowing frame (the selection marker), children squarified by cached recursive
+`du`; click a child to drill, click the frame to go up. Next: cross-modal hover (browser↔map
+highlight), then the zoom **animation**; then file interaction + the multiselect set-tie (P6).
+Dynamic-range failure persists (a dominant child fills the level) — zoom/drill cope; log-area
+scaling is the other lever.
 
 ---
 
