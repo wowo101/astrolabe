@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Refactor P1: NavState as the single source of truth
+
+Per the architecture review. Replaced the four hand-synced, partly terminal-gated state fields
+(`focused_col`, `root_path`, `active_dir`, `column_dirs`) with one **unconditional** `NavState
+{ path: Vec<PathBuf>, focused }`. `path` has one entry per column (`path[0]` = root); the column
+widgets are kept in sync with it. `active_dir` is now just `nav.deepest()` (= `path.last()`),
+`root` is `path[0]`. The non-terminal build now maintains the same path model (it previously had
+none), which is what the planned treemap/breadcrumb will render from. `nav.path.len()` is the
+column count used by keyboard nav, so the field is read in both builds. Behavior unchanged;
+builds clean both configs, `cargo test` green, no runtime warnings.
+
+Next refactors: P2 (simplify the selection `desired/desired_emit/suppress` model), P3 (promote
+panes to relm4 Components), P7 (more tests).
+
+---
+
 ## 2026-06-20 — Consolidation: TerminalBackend trait, catch-up, scroll-to-visible
 
 - **`TerminalBackend` trait** (terminal.rs): `widget()` / `set_directory()` / `catch_up()`. The

@@ -1,12 +1,12 @@
 //! Root component: the horizontal stack of Miller columns, optionally synced
 //! with an embedded terminal.
 //!
-//! Navigation state is implicit in the column stack: selecting an entry in
-//! column N truncates every column to the right of N, then (if a directory)
-//! appends a fresh column. The visible columns are therefore always a function
-//! of the current path.
+//! `NavState` (one directory per column + the focused index) is the single
+//! source of truth for "where am I"; the column widgets are kept in sync with
+//! it. Selecting an entry truncates the path to that column and, for a
+//! directory, appends a new one.
 //!
-//! With the `terminal` feature the active directory is kept in sync with the
+//! With the `terminal` feature the deepest directory is kept in sync with the
 //! shell in both directions, and terminal-driven moves mutate only the columns
 //! that differ (no full rebuild — see `navigate_to`).
 
@@ -24,21 +24,34 @@ use relm4::prelude::*;
 use crate::column::{Column, ColumnInit, ColumnInput, ColumnOutput};
 use crate::preview::PreviewPane;
 
+/// The navigator's location and the single source of truth for "where am I":
+/// one directory per visible column (`path[0]` is the root), plus which column
+/// the keyboard acts on. The column widgets are kept in sync with this.
+struct NavState {
+    path: Vec<PathBuf>,
+    focused: usize,
+}
+
+// Currently only the terminal sync reads these accessors; a future treemap /
+// breadcrumb will use them in the default build too.
+#[cfg(feature = "terminal")]
+impl NavState {
+    fn root(&self) -> &Path {
+        &self.path[0]
+    }
+
+    /// Deepest directory currently shown — the sync anchor for the terminal.
+    fn deepest(&self) -> Option<PathBuf> {
+        self.path.last().cloned()
+    }
+}
+
 pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: PreviewPane,
-    /// Index of the column the keyboard currently acts on.
-    focused_col: usize,
+    nav: NavState,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
-    #[cfg(feature = "terminal")]
-    root_path: PathBuf,
-    /// Deepest directory currently shown — the sync anchor for the terminal.
-    #[cfg(feature = "terminal")]
-    active_dir: PathBuf,
-    /// Mirrors the directory shown in each live column, for incremental sync.
-    #[cfg(feature = "terminal")]
-    column_dirs: Vec<PathBuf>,
     #[cfg(feature = "terminal")]
     terminal: Box<dyn crate::terminal::TerminalBackend>,
 }
@@ -77,9 +90,9 @@ impl App {
     /// The chain of directories from the navigator root down to `target`
     /// (or just `[target]` if it's outside the root).
     fn chain_for(&self, target: &Path) -> Vec<PathBuf> {
-        match target.strip_prefix(&self.root_path) {
+        match target.strip_prefix(self.nav.root()) {
             Ok(rel) => {
-                let mut acc = self.root_path.clone();
+                let mut acc = self.nav.root().to_path_buf();
                 let mut chain = vec![acc.clone()];
                 for component in rel.components() {
                     acc = acc.join(component);
@@ -96,7 +109,8 @@ impl App {
     fn navigate_to(&mut self, target: &Path) {
         let chain = self.chain_for(target);
         let common = self
-            .column_dirs
+            .nav
+            .path
             .iter()
             .zip(chain.iter())
             .take_while(|(a, b)| a == b)
@@ -107,20 +121,22 @@ impl App {
             while guard.len() > common {
                 guard.pop_back();
             }
-            self.column_dirs.truncate(common);
+            self.nav.path.truncate(common);
             for dir in &chain[common..] {
                 guard.push_back(ColumnInit {
                     dir: gio::File::for_path(dir),
                     show_hidden: self.show_hidden.clone(),
                 });
-                self.column_dirs.push(dir.clone());
+                self.nav.path.push(dir.clone());
             }
         }
 
+        self.nav.focused = self.nav.path.len().saturating_sub(1);
+
         // Highlight the trail: select each child in its parent column.
-        for i in 0..self.column_dirs.len().saturating_sub(1) {
+        for i in 0..self.nav.path.len().saturating_sub(1) {
             self.columns
-                .send(i, ColumnInput::SelectChild(self.column_dirs[i + 1].clone()));
+                .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
     }
 }
@@ -222,14 +238,11 @@ impl SimpleComponent for App {
         let mut model = App {
             columns,
             preview: PreviewPane::new(),
-            focused_col: 0,
+            nav: NavState {
+                path: vec![root_path.clone()],
+                focused: 0,
+            },
             show_hidden: Rc::new(Cell::new(true)),
-            #[cfg(feature = "terminal")]
-            root_path: root_path.clone(),
-            #[cfg(feature = "terminal")]
-            active_dir: root_path.clone(),
-            #[cfg(feature = "terminal")]
-            column_dirs: vec![root_path.clone()],
             #[cfg(feature = "terminal")]
             terminal,
         };
@@ -327,7 +340,7 @@ impl SimpleComponent for App {
                 file,
                 is_dir,
             } => {
-                self.focused_col = index;
+                self.nav.focused = index;
                 {
                     let mut guard = self.columns.guard();
                     while guard.len() > index + 1 {
@@ -341,6 +354,15 @@ impl SimpleComponent for App {
                     }
                 }
 
+                // Keep the path in sync: drop columns to the right; a directory
+                // opens a new column, a file keeps its parent column as deepest.
+                self.nav.path.truncate(index + 1);
+                if is_dir {
+                    if let Some(path) = file.path() {
+                        self.nav.path.push(path);
+                    }
+                }
+
                 // A directory opens a new column; a file shows a preview instead.
                 if is_dir {
                     self.preview.hide();
@@ -348,24 +370,10 @@ impl SimpleComponent for App {
                     self.preview.show(&file);
                 }
 
-                // Keep our mirror + the terminal in sync with the selection.
+                // The deepest shown directory is the terminal's sync anchor.
                 #[cfg(feature = "terminal")]
-                {
-                    self.column_dirs.truncate(index + 1);
-                    if is_dir {
-                        if let Some(path) = file.path() {
-                            self.column_dirs.push(path);
-                        }
-                    }
-                    let new_dir = if is_dir {
-                        file.path()
-                    } else {
-                        file.parent().and_then(|parent| parent.path())
-                    };
-                    if let Some(dir) = new_dir {
-                        self.active_dir = dir.clone();
-                        self.terminal.set_directory(&dir);
-                    }
+                if let Some(dir) = self.nav.deepest() {
+                    self.terminal.set_directory(&dir);
                 }
             }
 
@@ -377,27 +385,27 @@ impl SimpleComponent for App {
             }
 
             AppMsg::Nav(direction) => {
-                let n_cols = self.columns.len();
+                let n_cols = self.nav.path.len();
                 match direction {
                     Nav::Down => {
                         self.columns
-                            .send(self.focused_col, ColumnInput::MoveSelection(1));
+                            .send(self.nav.focused, ColumnInput::MoveSelection(1));
                     }
                     Nav::Up => {
                         self.columns
-                            .send(self.focused_col, ColumnInput::MoveSelection(-1));
+                            .send(self.nav.focused, ColumnInput::MoveSelection(-1));
                     }
                     Nav::Right => {
-                        if self.focused_col + 1 < n_cols {
-                            self.focused_col += 1;
-                            self.columns.send(self.focused_col, ColumnInput::SelectFirst);
-                            self.columns.send(self.focused_col, ColumnInput::GrabFocus);
+                        if self.nav.focused + 1 < n_cols {
+                            self.nav.focused += 1;
+                            self.columns.send(self.nav.focused, ColumnInput::SelectFirst);
+                            self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
                         }
                     }
                     Nav::Left => {
-                        if self.focused_col > 0 {
-                            self.focused_col -= 1;
-                            self.columns.send(self.focused_col, ColumnInput::GrabFocus);
+                        if self.nav.focused > 0 {
+                            self.nav.focused -= 1;
+                            self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
                         }
                     }
                 }
@@ -405,15 +413,16 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "terminal")]
             AppMsg::CatchUp => {
-                self.terminal.catch_up(&self.active_dir);
+                if let Some(dir) = self.nav.deepest() {
+                    self.terminal.catch_up(&dir);
+                }
             }
 
             #[cfg(feature = "terminal")]
             AppMsg::TerminalCd(path) => {
                 // Ignore the echo of a cd we initiated; otherwise follow the shell
                 // (incrementally — navigate_to is a no-op when nothing changed).
-                if path != self.active_dir {
-                    self.active_dir = path.clone();
+                if Some(&path) != self.nav.deepest().as_ref() {
                     self.navigate_to(&path);
                 }
             }
