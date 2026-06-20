@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Syntax highlighting in the preview (GtkSourceView)
+
+Chose **GtkSourceView** (`sourceview5` 0.9, matching gtk4 0.9) — the GTK-native source viewer
+with built-in language definitions (Markdown, JSON, + hundreds) and dark style schemes. It's a
+drop-in `GtkTextView` subclass, so far less work than wiring syntect's highlight spans into
+TextView tags. Behind a `syntax` feature (needs the `gtksourceview5` system lib).
+
+When enabled, the preview's text page is a `sourceview5::View`/`Buffer` with line numbers and a
+dark scheme (`Adwaita-dark`, falling back to classic-dark/oblivion/solarized-dark). On show, the
+language is detected via `LanguageManager::guess_language(filename, content_type)`. Without the
+feature it falls back to the plain `TextView`. Compiled + ran clean with `terminal,syntax`
+(gtksourceview 5.20). `mise run run-term` now enables `terminal,syntax`.
+
+This is highlighting only; *structural* previews (rendered Markdown, collapsible JSON tree) are
+parked in the Phase 3 backlog.
+
+---
+
 ## 2026-06-20 — Preview moved into the column stack
 
 Per feedback, the preview shouldn't be a pinned right pane — it should be the rightmost column

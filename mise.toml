@@ -8,8 +8,8 @@ description = "Run the navigator (no terminal pane)"
 run = "cargo run"
 
 [tasks.run-term]
-description = "Run with the VTE terminal pane (needs the vte4 system lib: pacman -S vte4)"
-run = "cargo run --features terminal"
+description = "Run with terminal + syntax highlighting (needs: pacman -S vte4 gtksourceview5)"
+run = "cargo run --features terminal,syntax"
 
 [tasks.build]
 description = "Debug build"

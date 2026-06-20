@@ -5,7 +5,7 @@ Linux/Wayland, with an **integrated terminal pane** — built to give a coherent
 of the machine, not to be a full file-operations manager.
 
 > **Status:** Phases 0–1 done. A GTK4/Rust Miller-column navigator: keyboard (arrows + `hjkl`)
-> and mouse navigation, a file preview pane (image / text / metadata), and an optional embedded
+> and mouse navigation, a file preview pane (image / syntax-highlighted text / metadata), and an optional embedded
 > terminal that matches the user's Ghostty, starts at a clean fish prompt, and stays cwd-synced
 > both ways (incremental, path highlighted, won't clobber typing) in a resizable split. Next:
 > Phase 2 leftovers (terminal "catch up", `TerminalBackend` trait) and Phase 3 polish. This file
@@ -109,7 +109,8 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing.
 - [x] File preview as the rightmost column *in* the scrolling stack (≈2× width): image
-      (`GdkTexture`), text (UTF-8, capped), else metadata.
+      (`GdkTexture`), text (UTF-8, capped), else metadata. Text is syntax-highlighted via
+      GtkSourceView with a dark scheme + line numbers (`syntax` feature; MD/JSON/etc.).
 
 **Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
 - [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only
@@ -126,6 +127,7 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 
 **Phase 3 — Polish & feel**
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.
+- [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
 - [ ] Scroll feel: tune kinetic speedup, and add a macOS-style overscroll **bounce** at

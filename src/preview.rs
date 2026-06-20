@@ -4,6 +4,8 @@
 use std::io::Read;
 
 use relm4::gtk::{self, gio, prelude::*};
+#[cfg(feature = "syntax")]
+use sourceview5::prelude::*;
 
 /// Roughly double a regular column (240) so previews have room to breathe.
 const WIDTH: i32 = 480;
@@ -13,7 +15,10 @@ pub struct PreviewPane {
     pub widget: gtk::Box,
     stack: gtk::Stack,
     picture: gtk::Picture,
-    text: gtk::TextView,
+    #[cfg(feature = "syntax")]
+    source_buffer: sourceview5::Buffer,
+    #[cfg(not(feature = "syntax"))]
+    text_buffer: gtk::TextBuffer,
     meta: gtk::Box,
 }
 
@@ -31,13 +36,36 @@ impl PreviewPane {
         let picture = gtk::Picture::new();
         stack.add_named(&picture, Some("image"));
 
-        let text = gtk::TextView::builder()
-            .editable(false)
-            .cursor_visible(false)
-            .monospace(true)
-            .build();
-        text.add_css_class("preview-text");
-        let text_scroll = gtk::ScrolledWindow::builder().child(&text).build();
+        let text_scroll = gtk::ScrolledWindow::new();
+
+        #[cfg(feature = "syntax")]
+        let source_buffer = {
+            let buffer = sourceview5::Buffer::new(None);
+            if let Some(scheme) = pick_scheme() {
+                buffer.set_style_scheme(Some(&scheme));
+            }
+            let view = sourceview5::View::with_buffer(&buffer);
+            view.set_editable(false);
+            view.set_cursor_visible(false);
+            view.set_monospace(true);
+            view.set_show_line_numbers(true);
+            view.add_css_class("preview-text");
+            text_scroll.set_child(Some(&view));
+            buffer
+        };
+        #[cfg(not(feature = "syntax"))]
+        let text_buffer = {
+            let view = gtk::TextView::builder()
+                .editable(false)
+                .cursor_visible(false)
+                .monospace(true)
+                .build();
+            view.add_css_class("preview-text");
+            let buffer = view.buffer();
+            text_scroll.set_child(Some(&view));
+            buffer
+        };
+
         stack.add_named(&text_scroll, Some("text"));
 
         let meta = gtk::Box::builder()
@@ -56,7 +84,10 @@ impl PreviewPane {
             widget,
             stack,
             picture,
-            text,
+            #[cfg(feature = "syntax")]
+            source_buffer,
+            #[cfg(not(feature = "syntax"))]
+            text_buffer,
             meta,
         }
     }
@@ -90,13 +121,28 @@ impl PreviewPane {
 
         if is_textual(&content_type) {
             if let Some(text) = read_text(file) {
-                self.text.buffer().set_text(&text);
+                self.set_text(&text, file, &content_type);
                 self.stack.set_visible_child_name("text");
                 return;
             }
         }
 
         self.show_meta(file, info.ok().as_ref());
+    }
+
+    #[cfg(feature = "syntax")]
+    fn set_text(&self, text: &str, file: &gio::File, content_type: &str) {
+        self.source_buffer.set_text(text);
+        let filename = file.basename();
+        let filename = filename.as_deref().and_then(|p| p.to_str());
+        let language =
+            sourceview5::LanguageManager::default().guess_language(filename, Some(content_type));
+        self.source_buffer.set_language(language.as_ref());
+    }
+
+    #[cfg(not(feature = "syntax"))]
+    fn set_text(&self, text: &str, _file: &gio::File, _content_type: &str) {
+        self.text_buffer.set_text(text);
     }
 
     fn show_meta(&self, file: &gio::File, info: Option<&gio::FileInfo>) {
@@ -124,6 +170,15 @@ impl PreviewPane {
 
         self.stack.set_visible_child_name("meta");
     }
+}
+
+/// Pick a dark style scheme that matches the rest of the UI, with fallbacks.
+#[cfg(feature = "syntax")]
+fn pick_scheme() -> Option<sourceview5::StyleScheme> {
+    let manager = sourceview5::StyleSchemeManager::default();
+    ["Adwaita-dark", "classic-dark", "oblivion", "solarized-dark"]
+        .into_iter()
+        .find_map(|id| manager.scheme(id))
 }
 
 fn is_textual(content_type: &str) -> bool {
