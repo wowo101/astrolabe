@@ -111,16 +111,17 @@ small" land faster when the structure is in full view beside the areas.
 - *(A) fixed map, highlight the active item* — rejected as the primary mode: with large items
   the highlighted small one is crowded out to invisibility, so you lose sight of what's active.
 - *(B) zoom into a directory = reset the resolution, synced with the browser selection* —
-  chosen. The map follows where you are. The refinement: keep the **previous level as visible
-  context**, with the current selection and its children highlighted within it (a nested zoom +
-  preview), so you never lose the frame.
+  chosen, and refined to a **nested window of the last few levels**: the map shows the *same
+  segment the browser shows* — grandparent → parent → selected → children, nested — so the
+  current detail is always framed by where it sits. Browser and map mirror each other.
 
-*Status:* **prototyped** — third pane below the browser, sized by recursive `du`, squarified,
-synced to the current directory (rebuilds as you navigate); click a directory to drill in. The
-contextual framing (previous level as context + selection/children highlight) and the set-tie
-(P6) are the next iteration. Observed dynamic-range failure: one dominant item degenerates the
-map to a single rect — honest, but limits navigation; drilling resolves it, log-area scaling is
-an option.
+*Status:* **prototyped** — third pane below the browser, on by default. Renders the nav-path
+tail (up to grandparent → parent → selected) as a **nested** squarified treemap sized by cached
+recursive `du`; ancestors read as title-band frames around the selected level's children;
+synced to the browser (rebuilds on navigation); click any rectangle to drill into it. Next:
+selection/child highlight + the multiselect set-tie (P6), file interaction, off-thread sizing.
+Observed dynamic-range failure persists: a dominant item (e.g. `target`) reduces its level to a
+single band, so siblings vanish — nesting + drilling cope; log-area scaling is the other lever.
 
 ---
 

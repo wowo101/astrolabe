@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Treemap: nested contextual view (mirror the browser's segment)
+
+Refining the map to see if it really works. The ask: the map should show *the same segment the
+browser shows* — the selected dir, its children, its parent, its grandparent — nested.
+
+- Rewrote `treemap.rs` from a flat map of one directory to a **nested** map of the nav-path tail
+  (grandparent → parent → selected → children). `build` walks the active chain: the child on the
+  path is subdivided (recurse), siblings are context leaves; ancestors render as title-band frames
+  around the selected level's children. Verified at `target/debug`: outer `target` band → `debug`
+  band → `deps` 2.0 GB / `incremental` 828 MB / `build` 270 MB — the structure and the weight in
+  one view.
+- **Directory-size cache** (`HashMap<PathBuf,u64>`, recursive memoised `du`) so re-walking the
+  parent/grandparent context as you navigate stays cheap — the first walk of a big tree (e.g.
+  `target`) is paid once.
+- **On by default** (the map is part of the view, not an extra); the split sizes itself once
+  allocated (deferred to idle so it works at startup).
+- **No drop shadow** browser→map: cleared `box-shadow` on the split separator, the columns pane,
+  and its scroll under/overshoot nodes.
+- Mode decision recorded in P7: nested zoom-and-sync, *not* highlight-only (a big sibling crowds a
+  highlighted small item to invisibility). Dynamic-range failure persists (target dominates its
+  level to a single band) — nesting + drilling cope; log-area scaling is the other lever, deferred.
+
+Next (deferred): selection/child highlight + the multiselect set-tie; then the powerline bar.
+
+---
+
 ## 2026-06-20 — Treemap as a third co-visible pane (zoom-and-sync)
 
 Looking at the prototype reshaped the design (the loop again). Two corrections:

@@ -84,4 +84,20 @@ paned.split > separator {
     min-width: 1px;
     min-height: 1px;
     background-color: alpha(currentColor, 0.12);
+    box-shadow: none;
+}
+
+/* No drop shadow from the browser onto the treemap below it. */
+.treemap {
+    box-shadow: none;
+}
+.columns-pane {
+    box-shadow: none;
+}
+.columns-pane undershoot.top,
+.columns-pane undershoot.bottom,
+.columns-pane overshoot.top,
+.columns-pane overshoot.bottom {
+    background: none;
+    box-shadow: none;
 }

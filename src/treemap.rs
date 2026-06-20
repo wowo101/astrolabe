@@ -1,29 +1,33 @@
 //! Treemap view (the `treemap` feature) — the "insight" faculty (DESIGN.md P7).
 //!
-//! A spatial projection of the *same* location state as the columns: the current
-//! directory's children laid out as rectangles whose **area ∝ disk usage**, so
-//! you see where the weight is. Clicking a directory drills into it (navigation
-//! via the map); going up is via the breadcrumb. Selection-highlighting and
-//! file interaction are deliberate follow-ups — this first cut validates the
-//! modality (does seeing my space as a map feel insightful and navigable?).
-//!
-//! Sizing walks the tree synchronously on each `show_dir` (user-initiated, and
-//! bounded); moving it off-thread is a refinement.
+//! A spatial projection of the *same* segment of space the browser shows. Rather
+//! than a flat map of one directory, it renders the **last few levels nested**:
+//! the grandparent (if any) contains the parent contains the selected directory
+//! contains its children, with siblings at each level as context — so "ah, *this*
+//! is so big" / "on this level everything's small" read against the structure.
+//! Area ∝ disk usage at every level. Clicking a rectangle drills into it; up is
+//! via the breadcrumb. Directory sizes are cached so re-walking context (the
+//! parent/grandparent levels) stays cheap as you navigate.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use relm4::gtk::{self, cairo, prelude::*};
 
-/// Cap on entries walked per directory size, so a pathological tree can't hang.
-const WALK_BUDGET: u64 = 200_000;
+/// Title strip + padding reserved inside a subdivided (spine) rectangle.
+const HEADER: f64 = 15.0;
+const PAD: f64 = 2.0;
 
-struct Item {
+struct Node {
     name: String,
     path: PathBuf,
     is_dir: bool,
     size: f64,
+    /// Populated for nodes on the active path (subdivided) — empty for the
+    /// context siblings and the innermost leaves.
+    children: Vec<Node>,
 }
 
 #[derive(Clone, Copy)]
@@ -42,91 +46,122 @@ impl Rect {
 
 pub struct Treemap {
     pub widget: gtk::DrawingArea,
-    items: Rc<RefCell<Vec<Item>>>,
+    nodes: Rc<RefCell<Vec<Node>>>,
+    /// Memoised directory sizes (path → bytes); keeps context levels cheap.
+    sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
 }
 
 impl Treemap {
     /// `on_activate` fires with a clicked entry's path and whether it's a
-    /// directory (so the app can drill in / select).
+    /// directory.
     pub fn new(on_activate: impl Fn(PathBuf, bool) + 'static) -> Self {
         let widget = gtk::DrawingArea::new();
         widget.set_hexpand(true);
         widget.set_vexpand(true);
         widget.add_css_class("treemap");
 
-        let items: Rc<RefCell<Vec<Item>>> = Rc::new(RefCell::new(Vec::new()));
+        let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
 
         {
-            let items = items.clone();
-            widget.set_draw_func(move |_, cr, w, h| draw(cr, w as f64, h as f64, &items.borrow()));
+            let nodes = nodes.clone();
+            widget.set_draw_func(move |_, cr, w, h| {
+                let rect = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f64,
+                    h: h as f64,
+                };
+                cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+                cr.set_font_size(11.0);
+                draw_nodes(cr, &nodes.borrow(), rect, 0);
+            });
         }
 
         {
-            let items = items.clone();
+            let nodes = nodes.clone();
             let area = widget.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
-                let items = items.borrow();
-                let layout = layout(&items, area.width() as f64, area.height() as f64);
-                if let Some((i, _)) = layout.into_iter().find(|(_, r)| r.contains(x, y)) {
-                    on_activate(items[i].path.clone(), items[i].is_dir);
+                let rect = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: area.width() as f64,
+                    h: area.height() as f64,
+                };
+                if let Some((path, is_dir)) = hit(&nodes.borrow(), rect, x, y) {
+                    on_activate(path, is_dir);
                 }
             });
             widget.add_controller(click);
         }
 
-        Treemap { widget, items }
+        Treemap {
+            widget,
+            nodes,
+            sizes: Rc::new(RefCell::new(HashMap::new())),
+        }
     }
 
-    /// Recompute for `dir` and repaint.
-    pub fn show_dir(&self, dir: &Path) {
-        *self.items.borrow_mut() = compute_items(dir);
+    /// Render the nested view for `chain` (directories from the view root down to
+    /// the selected one — typically grandparent → parent → selected).
+    pub fn show(&self, chain: &[PathBuf]) {
+        let nodes = match chain.first() {
+            Some(root) => {
+                let mut sizes = self.sizes.borrow_mut();
+                build(root, chain, 0, &mut sizes)
+            }
+            None => Vec::new(),
+        };
+        *self.nodes.borrow_mut() = nodes;
         self.widget.queue_draw();
     }
 }
 
-fn compute_items(dir: &Path) -> Vec<Item> {
+/// Build the children of `chain[idx]`, recursing into the next item on the chain
+/// (the active path) so it gets subdivided; everything else is a context leaf.
+fn build(dir: &Path, chain: &[PathBuf], idx: usize, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut items = Vec::new();
+    let mut nodes = Vec::new();
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         let is_dir = file_type.is_dir();
+        let path = entry.path();
         let size = if is_dir {
-            dir_size(&entry.path())
+            dir_size(&path, sizes)
         } else {
             entry.metadata().map(|m| m.len()).unwrap_or(0)
         };
         if size == 0 {
-            continue; // zero area — nothing to show
+            continue;
         }
-        items.push(Item {
+        let children = if idx + 1 < chain.len() && path == chain[idx + 1] {
+            build(&path, chain, idx + 1, sizes)
+        } else {
+            Vec::new()
+        };
+        nodes.push(Node {
             name: entry.file_name().to_string_lossy().into_owned(),
-            path: entry.path(),
+            path,
             is_dir,
             size: size as f64,
+            children,
         });
     }
-    items
+    nodes
 }
 
-/// Recursive disk usage, skipping symlinks (loop-safe) and bounded by a budget.
-fn dir_size(root: &Path) -> u64 {
+/// Recursive disk usage, memoised, skipping symlinks (loop-safe).
+fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
+    if let Some(&cached) = sizes.get(root) {
+        return cached;
+    }
     let mut total = 0u64;
-    let mut budget = WALK_BUDGET;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
+    if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
-            if budget == 0 {
-                return total;
-            }
-            budget -= 1;
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -134,45 +169,42 @@ fn dir_size(root: &Path) -> u64 {
                 continue;
             }
             if file_type.is_dir() {
-                stack.push(entry.path());
+                total += dir_size(&entry.path(), sizes);
             } else if let Ok(meta) = entry.metadata() {
                 total += meta.len();
             }
         }
     }
+    sizes.insert(root.to_path_buf(), total);
     total
 }
 
-/// Squarified layout of `items` (by size) into `w × h`, returning each item's
-/// original index paired with its rectangle.
-fn layout(items: &[Item], w: f64, h: f64) -> Vec<(usize, Rect)> {
-    let total: f64 = items.iter().map(|i| i.size).sum();
-    if total <= 0.0 || w <= 0.0 || h <= 0.0 {
+/// Squarified layout (Bruls/Huizing/van Wijk) of `nodes` (by size) into `rect`,
+/// returning each node's index paired with its rectangle.
+fn node_layout(nodes: &[Node], rect: Rect) -> Vec<(usize, Rect)> {
+    let total: f64 = nodes.iter().map(|n| n.size).sum();
+    if total <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
         return Vec::new();
     }
-    let mut order: Vec<usize> = (0..items.len()).collect();
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
     order.sort_by(|&a, &b| {
-        items[b]
+        nodes[b]
             .size
-            .partial_cmp(&items[a].size)
+            .partial_cmp(&nodes[a].size)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let scale = (w * h) / total;
-    let areas: Vec<f64> = order.iter().map(|&i| items[i].size * scale).collect();
-    let rects = squarify(&areas, Rect { x: 0.0, y: 0.0, w, h });
+    let scale = (rect.w * rect.h) / total;
+    let areas: Vec<f64> = order.iter().map(|&i| nodes[i].size * scale).collect();
+    let rects = squarify(&areas, rect);
     order.into_iter().zip(rects).collect()
 }
 
-/// Squarified treemap (Bruls/Huizing/van Wijk): keep rectangles close to square
-/// by filling rows along the shorter side while aspect ratio keeps improving.
 fn squarify(areas: &[f64], rect: Rect) -> Vec<Rect> {
     let mut out = Vec::with_capacity(areas.len());
     let mut free = rect;
     let mut i = 0;
     while i < areas.len() {
         let side = free.w.min(free.h);
-        // Extend the row [i..=j] while adding the next item doesn't worsen the
-        // worst aspect ratio.
         let mut j = i;
         while j + 1 < areas.len() {
             let cur = worst(&areas[i..=j], side);
@@ -187,7 +219,6 @@ fn squarify(areas: &[f64], rect: Rect) -> Vec<Rect> {
         let row_sum: f64 = row.iter().sum();
         let thickness = row_sum / side;
         if free.h <= free.w {
-            // Vertical strip on the left, items stacked top-to-bottom.
             let mut y = free.y;
             for &a in row {
                 let rh = a / thickness;
@@ -202,7 +233,6 @@ fn squarify(areas: &[f64], rect: Rect) -> Vec<Rect> {
             free.x += thickness;
             free.w -= thickness;
         } else {
-            // Horizontal strip on top, items laid left-to-right.
             let mut x = free.x;
             for &a in row {
                 let rw = a / thickness;
@@ -222,7 +252,6 @@ fn squarify(areas: &[f64], rect: Rect) -> Vec<Rect> {
     out
 }
 
-/// Worst (largest) aspect ratio of a row laid along side `s`.
 fn worst(row: &[f64], s: f64) -> f64 {
     let sum: f64 = row.iter().sum();
     if sum <= 0.0 || s <= 0.0 {
@@ -235,12 +264,20 @@ fn worst(row: &[f64], s: f64) -> f64 {
     (s2 * max / sum2).max(sum2 / (s2 * min))
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, items: &[Item]) {
-    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(11.0);
-    for (i, r) in layout(items, w, h) {
-        let it = &items[i];
-        let (red, green, blue) = color_for(it);
+/// The inner area of a subdivided rectangle (below its title strip).
+fn inner_of(r: Rect) -> Rect {
+    Rect {
+        x: r.x + PAD,
+        y: r.y + HEADER,
+        w: r.w - 2.0 * PAD,
+        h: r.h - HEADER - PAD,
+    }
+}
+
+fn draw_nodes(cr: &cairo::Context, nodes: &[Node], rect: Rect, depth: u32) {
+    for (i, r) in node_layout(nodes, rect) {
+        let node = &nodes[i];
+        let (red, green, blue) = color_for(node, depth);
         cr.rectangle(r.x, r.y, r.w, r.h);
         cr.set_source_rgb(red, green, blue);
         let _ = cr.fill_preserve();
@@ -248,27 +285,60 @@ fn draw(cr: &cairo::Context, w: f64, h: f64, items: &[Item]) {
         cr.set_line_width(1.0);
         let _ = cr.stroke();
 
-        if r.w > 46.0 && r.h > 18.0 {
-            cr.set_source_rgb(0.96, 0.96, 0.96);
-            cr.move_to(r.x + 6.0, r.y + 15.0);
-            let _ = cr.show_text(&it.name);
-            if r.h > 34.0 {
-                cr.set_source_rgba(0.95, 0.95, 0.95, 0.65);
-                cr.move_to(r.x + 6.0, r.y + 29.0);
-                let _ = cr.show_text(&crate::util::format_size(it.size as u64));
+        let subdivided = !node.children.is_empty();
+        let inner = inner_of(r);
+        let recurse = subdivided && inner.w > 24.0 && inner.h > 24.0;
+
+        // Label (clipped to the cell so long names don't bleed out).
+        if r.w > 30.0 && r.h > 14.0 {
+            cr.save().ok();
+            cr.rectangle(r.x, r.y, r.w, r.h);
+            cr.clip();
+            cr.set_source_rgb(0.97, 0.97, 0.97);
+            cr.move_to(r.x + 5.0, r.y + 11.0);
+            let _ = cr.show_text(&node.name);
+            if !subdivided && r.h > 32.0 {
+                cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
+                cr.move_to(r.x + 5.0, r.y + 25.0);
+                let _ = cr.show_text(&crate::util::format_size(node.size as u64));
             }
+            cr.restore().ok();
+        }
+
+        if recurse {
+            draw_nodes(cr, &node.children, inner, depth + 1);
         }
     }
 }
 
-/// A stable hue per name; directories read brighter/more saturated than files.
-fn color_for(it: &Item) -> (f64, f64, f64) {
+/// Deepest node under (x, y): drill into subdivided rectangles' inner areas.
+fn hit(nodes: &[Node], rect: Rect, x: f64, y: f64) -> Option<(PathBuf, bool)> {
+    for (i, r) in node_layout(nodes, rect) {
+        if r.contains(x, y) {
+            let node = &nodes[i];
+            if !node.children.is_empty() {
+                let inner = inner_of(r);
+                if inner.contains(x, y) {
+                    if let Some(found) = hit(&node.children, inner, x, y) {
+                        return Some(found);
+                    }
+                }
+            }
+            return Some((node.path.clone(), node.is_dir));
+        }
+    }
+    None
+}
+
+/// A stable hue per name; directories read brighter, deeper levels lighter.
+fn color_for(node: &Node, depth: u32) -> (f64, f64, f64) {
     let mut hash = 0u32;
-    for b in it.name.bytes() {
+    for b in node.name.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(b as u32);
     }
     let hue = (hash % 360) as f64;
-    let (sat, light) = if it.is_dir { (0.42, 0.52) } else { (0.22, 0.40) };
+    let (sat, base) = if node.is_dir { (0.42, 0.34) } else { (0.22, 0.30) };
+    let light = (base + depth as f64 * 0.07).min(0.62);
     hsl_to_rgb(hue, sat, light)
 }
 
@@ -305,7 +375,6 @@ mod tests {
         assert_eq!(rects.len(), 4);
         let covered: f64 = rects.iter().map(|r| r.w * r.h).sum();
         assert!((covered - 100.0).abs() < 1e-6, "covered = {covered}");
-        // Every rect stays within bounds.
         for r in rects {
             assert!(r.x >= -1e-9 && r.y >= -1e-9);
             assert!(r.x + r.w <= 10.0 + 1e-6 && r.y + r.h <= 10.0 + 1e-6);

@@ -176,11 +176,19 @@ impl App {
         self.rebuild_breadcrumb(sender);
 
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-        if self.treemap_visible.get() {
-            if let Some(dir) = self.nav.deepest() {
-                self.treemap.show_dir(&dir);
-            }
+        self.refresh_treemap();
+    }
+
+    /// Show the last few levels (grandparent → parent → selected) in the treemap,
+    /// mirroring the browser's visible segment of the space.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    fn refresh_treemap(&self) {
+        if !self.treemap_visible.get() {
+            return;
         }
+        let n = self.nav.path.len();
+        let start = n.saturating_sub(3);
+        self.treemap.show(&self.nav.path[start..]);
     }
 
     /// Rebuild the breadcrumb from `nav.path`; each segment navigates on click.
@@ -351,7 +359,7 @@ impl SimpleComponent for App {
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             treemap,
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-            treemap_visible: Cell::new(false),
+            treemap_visible: Cell::new(true),
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             split: None,
         };
@@ -421,7 +429,7 @@ impl SimpleComponent for App {
             split.set_shrink_start_child(false);
             split.set_shrink_end_child(false);
             split.set_start_child(Some(&widgets.columns_scroller));
-            model.treemap.widget.set_visible(false);
+            model.treemap.widget.set_visible(true);
             split.set_end_child(Some(&model.treemap.widget));
             widgets.outer.append(&split);
             model.split = Some(split);
@@ -434,6 +442,8 @@ impl SimpleComponent for App {
                 let _ = input.send(AppMsg::ToggleTreemap(b.is_active()));
             });
             widgets.header_bar.pack_start(&toggle);
+            // On by default — fires ToggleTreemap(true) to size + load it.
+            toggle.set_active(true);
         }
 
         // Resizable vertical split: columns on top, terminal below.
@@ -558,11 +568,7 @@ impl SimpleComponent for App {
 
                 // Keep the treemap in sync with the browser selection.
                 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-                if self.treemap_visible.get() {
-                    if let Some(dir) = self.nav.deepest() {
-                        self.treemap.show_dir(&dir);
-                    }
-                }
+                self.refresh_treemap();
             }
 
             AppMsg::ColumnMultiSelected {
@@ -711,17 +717,18 @@ impl SimpleComponent for App {
                 self.treemap_visible.set(show);
                 self.treemap.widget.set_visible(show);
                 if show {
-                    // Give the map ~45% of the available height (adapts to
-                    // whether the console is also open).
+                    // Balance the split once it's allocated (deferred so it works
+                    // at startup before the first layout pass).
                     if let Some(split) = &self.split {
-                        let h = split.height();
-                        if h > 0 {
-                            split.set_position((h as f64 * 0.55) as i32);
-                        }
+                        let split = split.clone();
+                        relm4::gtk::glib::idle_add_local_once(move || {
+                            let h = split.height();
+                            if h > 0 {
+                                split.set_position((h as f64 * 0.5) as i32);
+                            }
+                        });
                     }
-                    if let Some(dir) = self.nav.deepest() {
-                        self.treemap.show_dir(&dir);
-                    }
+                    self.refresh_treemap();
                 }
             }
 

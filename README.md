@@ -168,12 +168,13 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
       graphs), search, bookmarks.
 - [x] **Treemap** of disk usage (prototype — `treemap` feature, `mise run run-map`): a third,
-      co-visible pane below the browser (resizable split) so you see the **hierarchy and the map at
-      once**. Current dir's children sized by recursive `du`, squarified, labelled; **synced to the
-      browser selection** (rebuilds as you navigate); click a directory to **drill in**, up via the
-      breadcrumb (`DESIGN.md` P7). Next: contextual framing (previous level as context + selection /
-      children highlight), the multiselect↔map tie, file interaction, off-thread sizing, and the
-      extreme-size-disparity case (drilling helps, log-area scaling is an option).
+      co-visible pane below the browser (resizable split, on by default) so you see the **hierarchy
+      and the map at once**. Renders a **nested window of the last few levels** — grandparent →
+      parent → selected → children — mirroring the browser's segment; squarified, sized by cached
+      recursive `du`; **synced to the browser** (rebuilds as you navigate); click any rectangle to
+      **drill in**, up via the breadcrumb (`DESIGN.md` P7). Next: selection/child highlight, the
+      multiselect↔map tie, file interaction, off-thread sizing, and the extreme-size-disparity case
+      (nesting + drilling cope; log-area scaling is an option).
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
