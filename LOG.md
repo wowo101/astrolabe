@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Terminal feel pass: cohesive chrome, path highlight, smarter cd, padding
+
+Refinements after "feels much more natural", per a punch-list:
+- **Cohesive chrome:** dropped the window transparency — it read as two floating windows over
+  the desktop. Window is opaque again; the explorer pane background is set at runtime (via
+  `set_global_css`) to the terminal's bg (dankcolors `#222226` from the Ghostty config) so both
+  panes are one surface. (`background-opacity` dropped from the config reader.)
+- **Path highlight on cd:** terminal-driven navigation now highlights the followed trail —
+  each parent column programmatically selects the child entry (`ColumnInput::SelectChild`),
+  retried as the async `DirectoryList` populates, guarded by a `suppress` flag so the
+  programmatic selection doesn't echo back as a user navigation.
+- **List padding:** 8px inset on the column listviews (horizontal + above the first row).
+- **Smarter cd** (user chose "don't cd while I'm typing"): track unsubmitted input via VTE's
+  `commit` signal (newline/Ctrl-C/Ctrl-U clear it); `set_directory` skips while dirty, so it
+  never clobbers a half-typed line.
+- Dropped **"open terminal here"** from the backlog — redundant now that clicking a dir cd's there.
+
+(Note: the path-highlight needs an interactive cd to observe; logic verified to compile and the
+rest confirmed via niri screenshot — cohesive bg, padding, clean prompt.)
+
+---
+
 ## 2026-06-20 — Terminal UX: Ghostty look, clean prompt, incremental sync, resizable split
 
 The wager held ("kinda cool"), so polished the terminal toward daily-driver feel.

@@ -19,6 +19,8 @@ use relm4::factory::FactoryVecDeque;
 use relm4::gtk::{self, gio, prelude::*};
 use relm4::prelude::*;
 
+#[cfg(feature = "terminal")]
+use crate::column::ColumnInput;
 use crate::column::{Column, ColumnOutput};
 
 pub struct App {
@@ -78,14 +80,22 @@ impl App {
             .take_while(|(a, b)| a == b)
             .count();
 
-        let mut guard = self.columns.guard();
-        while guard.len() > common {
-            guard.pop_back();
+        {
+            let mut guard = self.columns.guard();
+            while guard.len() > common {
+                guard.pop_back();
+            }
+            self.column_dirs.truncate(common);
+            for dir in &chain[common..] {
+                guard.push_back(gio::File::for_path(dir));
+                self.column_dirs.push(dir.clone());
+            }
         }
-        self.column_dirs.truncate(common);
-        for dir in &chain[common..] {
-            guard.push_back(gio::File::for_path(dir));
-            self.column_dirs.push(dir.clone());
+
+        // Highlight the trail: select each child in its parent column.
+        for i in 0..self.column_dirs.len().saturating_sub(1) {
+            self.columns
+                .send(i, ColumnInput::SelectChild(self.column_dirs[i + 1].clone()));
         }
     }
 }
@@ -98,7 +108,6 @@ impl SimpleComponent for App {
 
     view! {
         adw::ApplicationWindow {
-            add_css_class: "se-root",
             set_title: Some("space-explorer"),
             set_default_width: 1100,
             set_default_height: 700,
@@ -148,9 +157,11 @@ impl SimpleComponent for App {
             });
 
         #[cfg(feature = "terminal")]
+        let look = crate::ghostty::load();
+        #[cfg(feature = "terminal")]
         let terminal = {
             let input = sender.input_sender().clone();
-            crate::terminal::TerminalPane::new(&root_path, move |path| {
+            crate::terminal::TerminalPane::new(&root_path, &look, move |path| {
                 let _ = input.send(AppMsg::TerminalCd(path));
             })
         };
@@ -185,6 +196,12 @@ impl SimpleComponent for App {
         // Resizable vertical split: columns on top, terminal below.
         #[cfg(feature = "terminal")]
         {
+            // The explorer pane shares the terminal's background.
+            relm4::set_global_css(&format!(
+                ".columns-pane, .column, .column listview {{ background-color: {}; }}",
+                look.background
+            ));
+
             widgets.outer.remove(&widgets.columns_scroller);
             let paned = gtk::Paned::new(gtk::Orientation::Vertical);
             paned.set_vexpand(true);

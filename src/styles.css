@@ -3,16 +3,10 @@
     border-right: 1px solid alpha(currentColor, 0.12);
 }
 
-/* Opaque backdrop for the navigator, so window transparency only reveals the
-   desktop behind the (semi-transparent) terminal, not behind the columns. */
-.columns-pane {
-    background-color: #222226;
-}
-
-/* Make the window itself transparent; the terminal paints its own background at
-   Ghostty's opacity, so the 5% shows through to the desktop. */
-window.se-root {
-    background-color: transparent;
+/* Horizontal inset for the lists, plus padding above the first row.
+   (The pane background is set at runtime to match the terminal.) */
+.column listview {
+    padding: 8px;
 }
 
 /* Ghostty-style inner padding for the terminal grid. */

@@ -11,7 +11,6 @@ pub struct GhosttyLook {
     pub font: String,
     pub cell_height_scale: f64,
     pub padding: i32,
-    pub background_opacity: f64,
     pub background: String,
     pub foreground: String,
     pub cursor: String,
@@ -26,7 +25,6 @@ impl Default for GhosttyLook {
             font: "monospace 11".into(),
             cell_height_scale: 1.0,
             padding: 8,
-            background_opacity: 1.0,
             background: "#1e1e1e".into(),
             foreground: "#ffffff".into(),
             cursor: "#ffffff".into(),
@@ -111,11 +109,6 @@ pub fn load() -> GhosttyLook {
     {
         if let Ok(v) = p.parse::<i32>() {
             look.padding = v;
-        }
-    }
-    if let Some(o) = colors.get("background-opacity") {
-        if let Ok(v) = o.parse::<f64>() {
-            look.background_opacity = v;
         }
     }
     if let Some(c) = colors.get("background") {
