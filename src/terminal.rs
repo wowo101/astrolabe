@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use relm4::gtk::{gdk, gio, glib, pango, prelude::*};
+use relm4::gtk::{self, gdk, gio, glib, pango, prelude::*};
 use vte4::prelude::*;
 use vte4::Terminal;
 
@@ -45,19 +45,26 @@ impl TerminalPane {
         apply_look(&widget, look);
         spawn_shell(&widget, initial_dir);
 
-        // Track whether the user has unsubmitted input. `commit` fires for user
-        // keystrokes (not our feed_child); a newline/Ctrl-C/Ctrl-U clears the line.
+        // Track whether the user has unsubmitted input, via real key presses.
+        // (VTE's `commit` signal also fires for terminal query replies — cursor
+        // position reports etc. — so it can't be used for this.) Enter / Escape /
+        // Ctrl-C/U/D clear the line; anything else marks it dirty. We never
+        // auto-cd while dirty, so we don't clobber what's being typed.
         let dirty = Rc::new(Cell::new(false));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let dirty = dirty.clone();
-            widget.connect_commit(move |_term, text, _size| {
-                let clears = text.contains('\r')
-                    || text.contains('\n')
-                    || text.contains('\u{3}') // Ctrl-C
-                    || text.contains('\u{15}'); // Ctrl-U
+            keys.connect_key_pressed(move |_, keyval, _, state| {
+                use gdk::Key;
+                let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+                let clears = matches!(keyval, Key::Return | Key::KP_Enter | Key::Escape)
+                    || (ctrl && matches!(keyval, Key::c | Key::u | Key::d | Key::g));
                 dirty.set(!clears);
+                glib::Propagation::Proceed
             });
         }
+        widget.add_controller(keys);
 
         widget.connect_notify_local(Some("current-directory-uri"), move |term, _| {
             if let Some(uri) = term.current_directory_uri() {

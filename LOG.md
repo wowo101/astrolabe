@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-20 — Fix: forward-cd regression + thin split divider
+
+Testing surfaced that browse→terminal cd had regressed (reverse + highlight still fine).
+
+- **Root cause:** the "smarter cd" detected typing via VTE's `commit` signal, but `commit`
+  also fires for the terminal's automatic replies to queries (cursor-position reports, etc.),
+  so `dirty` got stuck true and *every* auto-cd was skipped. **Fix:** detect unsubmitted input
+  with a key controller instead (`EventControllerKey`, capture phase) — `dirty` is set only by
+  real keystrokes; Enter/Escape/Ctrl-C/U/D clear it. Terminal output/replies can't affect it.
+  (Worst case if the controller ever misses: `dirty` stays false → cd always fires, i.e. the
+  safe direction.)
+- **Split divider:** narrow `Paned` handle + `paned.split > separator` CSS so it matches the
+  1px column separators.
+
+Debugging note (cost me time): the app is a **single-instance GtkApplication**, so relaunches
+forwarded to a stale instance and exited — instrumented builds logged nothing and screenshots
+showed old/focus-contended windows. `pkill -f 'target/debug/space-explorer'` also matched its
+own shell (exit 144). Use `pkill -x space-explorer` + `setsid` for a clean instance. Screenshot
+validation is unreliable here anyway (the conversation's own Ghostty grabs focus), so this fix's
+final check is interactive.
+
+---
+
 ## 2026-06-20 — Terminal feel pass: cohesive chrome, path highlight, smarter cd, padding
 
 Refinements after "feels much more natural", per a punch-list:

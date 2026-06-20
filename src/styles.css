@@ -13,3 +13,10 @@
 .terminal-pane {
     padding: 12px;
 }
+
+/* Make the columns/terminal split divider match the column separators (1px). */
+paned.split > separator {
+    min-width: 1px;
+    min-height: 1px;
+    background-color: alpha(currentColor, 0.12);
+}

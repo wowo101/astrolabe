@@ -204,8 +204,9 @@ impl SimpleComponent for App {
 
             widgets.outer.remove(&widgets.columns_scroller);
             let paned = gtk::Paned::new(gtk::Orientation::Vertical);
+            paned.add_css_class("split");
             paned.set_vexpand(true);
-            paned.set_wide_handle(true);
+            paned.set_wide_handle(false);
             paned.set_resize_start_child(true);
             paned.set_resize_end_child(false);
             paned.set_shrink_end_child(false);

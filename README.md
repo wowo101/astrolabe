@@ -115,7 +115,8 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 - [x] Ghostty-matched look (font, colors, padding) via a runtime Ghostty-config reader
       (`ghostty.rs`); clean fish prompt (CachyOS fastfetch greeting suppressed).
 - [x] Cohesive chrome: opaque window, explorer pane shares the terminal's background.
-- [x] Resizable vertical split (`gtk::Paned`); list padding (horizontal inset + top).
+- [x] Resizable vertical split (`gtk::Paned`) with a 1px divider matching the column
+      separators; list padding (horizontal inset + top).
 - [x] Smarter cd: skip the auto-cd while the command line has unsubmitted input.
 - [ ] Promote `TerminalPane` to a `TerminalBackend` trait (the VTE→Ghostty seam).
 
