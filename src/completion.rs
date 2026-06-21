@@ -1,0 +1,313 @@
+//! Live autocompletion UI for the console input (the `console` feature).
+//!
+//! As you type, suggestions appear for the token under the cursor: **one match**
+//! shows as **ghost text** (dimmed, inline) accepted with Tab; **several** show
+//! in a **dropdown** at the token, navigated with ↑/↓ and accepted with Enter/Tab
+//! or a click. The candidate logic is pure in `complete.rs`; this owns the GTK
+//! widgets, the in-buffer ghost text, and the buffer edits. (History suggestions
+//! will reuse this same surface.)
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use relm4::gtk::{self, gdk, prelude::*};
+
+use crate::complete;
+
+#[derive(Clone)]
+struct Candidate {
+    /// Shown in the dropdown (the basename / command / history line).
+    display: String,
+    /// Text inserted at the cursor to accept (the remainder past what's typed).
+    insert: String,
+    /// Add a trailing space on accept (a finished item, not a directory).
+    finish: bool,
+}
+
+pub struct Completer {
+    view: gtk::TextView,
+    popover: gtk::Popover,
+    list: gtk::ListBox,
+    ghost_tag: gtk::TextTag,
+    /// Marks bounding the current ghost text in the buffer, if shown.
+    ghost: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
+    cands: RefCell<Vec<Candidate>>,
+    /// The current directory, for relative-path completion (shared with Console).
+    current: Rc<RefCell<Option<PathBuf>>>,
+    /// PATH command names, scanned once.
+    commands: RefCell<Option<Rc<Vec<String>>>>,
+    /// Guards re-entrancy: our own buffer edits also emit `changed`.
+    applying: Cell<bool>,
+}
+
+impl Completer {
+    pub fn new(view: &gtk::TextView, current: Rc<RefCell<Option<PathBuf>>>) -> Rc<Self> {
+        let buffer = view.buffer();
+        let ghost_tag = buffer
+            .create_tag(Some("ghost"), &[("foreground", &"#888a85")])
+            .expect("ghost tag");
+
+        let list = gtk::ListBox::new();
+        list.add_css_class("completion-list");
+        let scroll = gtk::ScrolledWindow::builder()
+            .max_content_height(240)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&list)
+            .build();
+        let popover = gtk::Popover::builder()
+            .autohide(false)
+            .has_arrow(false)
+            .position(gtk::PositionType::Bottom)
+            .child(&scroll)
+            .build();
+        popover.add_css_class("completion-popover");
+        popover.set_parent(view);
+
+        let completer = Rc::new(Completer {
+            view: view.clone(),
+            popover,
+            list: list.clone(),
+            ghost_tag,
+            ghost: RefCell::new(None),
+            cands: RefCell::new(Vec::new()),
+            current,
+            commands: RefCell::new(None),
+            applying: Cell::new(false),
+        });
+
+        // Click a candidate → accept it, keep focus in the input.
+        {
+            let c = completer.clone();
+            list.connect_row_activated(move |_, row| {
+                c.apply(row.index() as usize);
+                c.view.grab_focus();
+            });
+        }
+        completer
+    }
+
+    /// Whether a suggestion surface is currently shown.
+    pub fn active(&self) -> bool {
+        self.popover.is_visible() || self.ghost.borrow().is_some()
+    }
+
+    /// Whether the multi-candidate dropdown is shown (Enter accepts it; a lone
+    /// ghost is Tab-only).
+    pub fn dropdown_visible(&self) -> bool {
+        self.popover.is_visible()
+    }
+
+    /// Recompute suggestions for the current input — call on every text change.
+    pub fn refresh(self: &Rc<Self>) {
+        if self.applying.get() {
+            return;
+        }
+        self.applying.set(true);
+        self.clear_ghost();
+        self.popover.popdown();
+        self.cands.borrow_mut().clear();
+
+        let buffer = self.view.buffer();
+        let cursor = buffer.cursor_position();
+        // Only suggest at the end of the line (where appending makes sense).
+        let at_end = cursor == buffer.end_iter().offset();
+        let (s, e) = buffer.bounds();
+        let text = buffer.text(&s, &e, false).to_string();
+        if !at_end || text.trim().is_empty() {
+            self.applying.set(false);
+            return;
+        }
+
+        let cursor_byte = char_to_byte(&text, cursor as usize);
+        let token = complete::token_at(&text, cursor_byte);
+        let cwd = self
+            .current
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let cmds = self
+            .commands
+            .borrow_mut()
+            .get_or_insert_with(|| Rc::new(complete::path_commands()))
+            .clone();
+        let cands: Vec<Candidate> = complete::candidates(&token, &cwd, &cmds)
+            .into_iter()
+            .map(|c| {
+                let insert = c[token.text.len()..].to_string();
+                let finish = !c.ends_with('/');
+                Candidate {
+                    display: c,
+                    insert,
+                    finish,
+                }
+            })
+            .collect();
+
+        match cands.len() {
+            0 => {}
+            1 => {
+                let remainder = cands[0].insert.clone();
+                *self.cands.borrow_mut() = cands;
+                self.show_ghost(&remainder);
+            }
+            _ => {
+                self.show_dropdown(&cands, &token, &text);
+                *self.cands.borrow_mut() = cands;
+            }
+        }
+        self.applying.set(false);
+    }
+
+    /// Accept the current suggestion (Tab, or Enter on the dropdown). Returns
+    /// whether anything was accepted.
+    pub fn accept(self: &Rc<Self>) -> bool {
+        if self.popover.is_visible() {
+            let idx = self
+                .list
+                .selected_row()
+                .map(|r| r.index() as usize)
+                .unwrap_or(0);
+            self.apply(idx);
+            true
+        } else if self.ghost.borrow().is_some() {
+            self.apply(0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move the dropdown selection (↑/↓), wrapping. No-op without a dropdown.
+    pub fn move_selection(&self, delta: i32) -> bool {
+        if !self.popover.is_visible() {
+            return false;
+        }
+        let n = self.cands.borrow().len() as i32;
+        if n == 0 {
+            return false;
+        }
+        let cur = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
+        let next = (cur + delta).rem_euclid(n);
+        if let Some(row) = self.list.row_at_index(next) {
+            self.list.select_row(Some(&row));
+        }
+        true
+    }
+
+    /// Dismiss any suggestion (Escape, and before submit so ghost text isn't run).
+    pub fn dismiss(&self) -> bool {
+        let had = self.active();
+        self.applying.set(true);
+        self.clear_ghost();
+        self.popover.popdown();
+        self.cands.borrow_mut().clear();
+        self.applying.set(false);
+        had
+    }
+
+    /// Insert candidate `idx` at the cursor; chain into a directory's contents.
+    fn apply(self: &Rc<Self>, idx: usize) {
+        let cand = match self.cands.borrow().get(idx) {
+            Some(c) => c.clone(),
+            None => return,
+        };
+        self.applying.set(true);
+        self.clear_ghost();
+        let buffer = self.view.buffer();
+        let mut at = buffer.iter_at_offset(buffer.cursor_position());
+        let mut ins = cand.insert;
+        if cand.finish && !ins.ends_with('/') {
+            ins.push(' ');
+        }
+        buffer.insert(&mut at, &ins);
+        self.popover.popdown();
+        self.cands.borrow_mut().clear();
+        self.applying.set(false);
+        // A directory keeps completing (its contents); a finished item stops.
+        if !cand.finish {
+            self.refresh();
+        }
+    }
+
+    fn show_ghost(&self, remainder: &str) {
+        if remainder.is_empty() {
+            return;
+        }
+        let buffer = self.view.buffer();
+        let mut at = buffer.iter_at_offset(buffer.cursor_position());
+        let start = buffer.create_mark(None, &at, true); // left gravity: stays at start
+        buffer.insert(&mut at, remainder); // `at` is now past the ghost
+        let end = buffer.create_mark(None, &at, false);
+        buffer.apply_tag(
+            &self.ghost_tag,
+            &buffer.iter_at_mark(&start),
+            &buffer.iter_at_mark(&end),
+        );
+        buffer.place_cursor(&buffer.iter_at_mark(&start)); // cursor before the ghost
+        *self.ghost.borrow_mut() = Some((start, end));
+    }
+
+    fn clear_ghost(&self) {
+        if let Some((start, end)) = self.ghost.borrow_mut().take() {
+            let buffer = self.view.buffer();
+            let mut s = buffer.iter_at_mark(&start);
+            let mut e = buffer.iter_at_mark(&end);
+            buffer.delete(&mut s, &mut e);
+            buffer.delete_mark(&start);
+            buffer.delete_mark(&end);
+        }
+    }
+
+    fn show_dropdown(&self, cands: &[Candidate], token: &complete::Token, text: &str) {
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        for cand in cands {
+            let label = gtk::Label::builder()
+                .label(display_name(&cand.display))
+                .xalign(0.0)
+                .css_classes(["monospace"])
+                .build();
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&label));
+            self.list.append(&row);
+        }
+        if let Some(first) = self.list.row_at_index(0) {
+            self.list.select_row(Some(&first));
+        }
+        self.point_at(token.start, text);
+        self.popover.popup();
+    }
+
+    /// Anchor the dropdown at the token's start, so it lines up with the text.
+    fn point_at(&self, token_start_byte: usize, text: &str) {
+        let start_char = byte_to_char(text, token_start_byte) as i32;
+        let iter = self.view.buffer().iter_at_offset(start_char);
+        let (strong, _) = self.view.cursor_locations(Some(&iter));
+        let (x, y) =
+            self.view
+                .buffer_to_window_coords(gtk::TextWindowType::Widget, strong.x(), strong.y());
+        self.popover
+            .set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, strong.height())));
+    }
+}
+
+fn char_to_byte(s: &str, ch: usize) -> usize {
+    s.char_indices().nth(ch).map(|(b, _)| b).unwrap_or(s.len())
+}
+
+fn byte_to_char(s: &str, byte: usize) -> usize {
+    s[..byte.min(s.len())].chars().count()
+}
+
+/// Show just the basename of a candidate in the dropdown (keeping a trailing `/`).
+fn display_name(cand: &str) -> &str {
+    let trimmed = cand.strip_suffix('/').unwrap_or(cand);
+    match trimmed.rfind('/') {
+        Some(i) => &cand[i + 1..],
+        None => cand,
+    }
+}

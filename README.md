@@ -285,13 +285,15 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
       **striped list**, **closeable/toggleable** (not a full Miller column).
-- [x] **Console autocompletion** (`complete.rs`): **Tab** completes the token under the cursor —
-      **command names** (PATH executables + built-ins) in command position, **paths** (relative to the
-      directory, `~`/hidden-aware) elsewhere. One match fills in; several fill the common prefix and
-      show a click-to-pick popup below the cursor. (Per-command **flags/sub-commands** are deferred to
-      an optional `carapace`-if-present layer — they need per-command knowledge.)
-- [ ] **History autosuggestion** (fish-style ghost text from the directory's past commands) and
-      **syntax highlighting** in the input (shell structure, via GtkSourceView) — next.
+- [x] **Console autocompletion** — **live as you type** (`complete.rs` logic, `completion.rs` UI):
+      suggestions for the token under the cursor — **command names** (PATH executables + built-ins) in
+      command position, **paths** (relative to the directory, `~`/hidden-aware) elsewhere. **One match**
+      shows as **ghost text** accepted with **Tab**; **several** show in a **dropdown** at the token,
+      navigated with **↑/↓** and accepted with **Enter/Tab** or a click; **Esc** dismisses. Completing
+      a directory chains into its contents. (Per-command **flags/sub-commands** are deferred to an
+      optional `carapace`-if-present layer.)
+- [ ] **History autosuggestion** — the directory's past commands through the **same** ghost/dropdown
+      surface (next), and **syntax highlighting** in the input (shell structure, via GtkSourceView).
 - [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
 
 ## Key references

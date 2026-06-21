@@ -100,24 +100,6 @@ fn resolve_dir(dir_typed: &str, cwd: &Path) -> PathBuf {
     }
 }
 
-/// The longest common prefix of `items` — what Tab fills in when several match.
-pub fn common_prefix(items: &[String]) -> String {
-    let mut iter = items.iter();
-    let Some(first) = iter.next() else {
-        return String::new();
-    };
-    let mut prefix = first.clone();
-    for item in iter {
-        while !item.starts_with(&prefix) {
-            prefix.pop();
-            if prefix.is_empty() {
-                return prefix;
-            }
-        }
-    }
-    prefix
-}
-
 /// Executable names on `PATH` plus the app's intercepted built-ins (`cd`,
 /// `export`, `unset`) — the command-position candidates. Scanned once by the
 /// caller and cached.
@@ -179,17 +161,6 @@ mod tests {
         let t = token_at("   l", 4);
         assert!(t.command_position);
         assert_eq!(t.text, "l");
-    }
-
-    #[test]
-    fn longest_common_prefix() {
-        assert_eq!(
-            common_prefix(&["main.rs".into(), "make".into()]),
-            "ma".to_string()
-        );
-        assert_eq!(common_prefix(&["only".into()]), "only".to_string());
-        assert_eq!(common_prefix(&["a".into(), "b".into()]), "".to_string());
-        assert_eq!(common_prefix(&[]), "".to_string());
     }
 
     #[test]

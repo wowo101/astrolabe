@@ -102,90 +102,52 @@ impl Console {
         input.set_hexpand(true);
         input.add_css_class("monospace");
 
-        // Shared with the completion handler: the current dir (for relative-path
-        // completion) and a lazy cache of PATH command names.
+        // Current directory (relative-path completion), shared with the completer.
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-        let commands: Rc<RefCell<Option<Rc<Vec<String>>>>> = Rc::new(RefCell::new(None));
 
-        // Tab-completion popup: a list of candidates below the cursor. Non-autohide
-        // so it doesn't steal focus — you can keep typing to narrow it.
-        let cand_store: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-        let cand_list = gtk::ListBox::new();
-        cand_list.add_css_class("completion-list");
-        let cand_scroll = gtk::ScrolledWindow::builder()
-            .max_content_height(220)
-            .propagate_natural_height(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&cand_list)
-            .build();
-        let popover = gtk::Popover::builder()
-            .autohide(false)
-            .has_arrow(false)
-            .child(&cand_scroll)
-            .build();
-        popover.add_css_class("menu");
-        popover.set_parent(&input);
-
-        // Click a candidate → substitute it into the current token and refocus.
+        // Live autocompletion: ghost text for one match, a dropdown for several.
+        let completer = crate::completion::Completer::new(&input, current.clone());
         {
-            let buffer = input.buffer();
-            let store = cand_store.clone();
-            let popover = popover.clone();
-            let input = input.clone();
-            cand_list.connect_row_activated(move |_, row| {
-                if let Some(cand) = store.borrow().get(row.index() as usize).cloned() {
-                    apply_completion(&buffer, &cand, true);
-                }
-                popover.popdown();
-                input.grab_focus();
-            });
+            let completer = completer.clone();
+            input.buffer().connect_changed(move |_| completer.refresh());
         }
 
-        // Enter submits; Shift+Enter falls through to insert a newline; Tab
-        // completes; Escape dismisses the popup. Capture phase so we intercept
-        // before the TextView acts.
+        // Key handling (capture phase, before the TextView acts):
+        //   Enter   — accept the dropdown selection, else submit the line;
+        //   Tab     — accept the suggestion (ghost or selected dropdown row);
+        //   ↑/↓     — move the dropdown selection;
+        //   Escape  — dismiss the suggestion.
+        // Shift+Enter falls through to insert a newline.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let buffer = input.buffer();
-            let view = input.clone();
-            let current = current.clone();
-            let commands = commands.clone();
-            let cand_store = cand_store.clone();
-            let cand_list = cand_list.clone();
-            let popover = popover.clone();
-            keys.connect_key_pressed(move |_, keyval, _, state| {
-                match keyval {
-                    gdk::Key::Return | gdk::Key::KP_Enter
-                        if !state.contains(gdk::ModifierType::SHIFT_MASK) =>
-                    {
-                        popover.popdown();
-                        let (start, end) = buffer.bounds();
-                        let text = buffer.text(&start, &end, false).trim().to_string();
-                        buffer.set_text("");
-                        if !text.is_empty() {
-                            on_submit(text);
-                        }
-                        glib::Propagation::Stop
+            let completer = completer.clone();
+            keys.connect_key_pressed(move |_, keyval, _, state| match keyval {
+                gdk::Key::Return | gdk::Key::KP_Enter
+                    if !state.contains(gdk::ModifierType::SHIFT_MASK) =>
+                {
+                    // Enter accepts the dropdown; a lone ghost is Tab-only, so
+                    // otherwise dismiss it (don't submit the ghost) and submit.
+                    if completer.dropdown_visible() && completer.accept() {
+                        return glib::Propagation::Stop;
                     }
-                    gdk::Key::Tab | gdk::Key::ISO_Left_Tab => {
-                        run_completion(
-                            &buffer,
-                            &view,
-                            &current,
-                            &commands,
-                            &popover,
-                            &cand_list,
-                            &cand_store,
-                        );
-                        glib::Propagation::Stop
+                    completer.dismiss();
+                    let (start, end) = buffer.bounds();
+                    let text = buffer.text(&start, &end, false).trim().to_string();
+                    buffer.set_text("");
+                    if !text.is_empty() {
+                        on_submit(text);
                     }
-                    gdk::Key::Escape if popover.is_visible() => {
-                        popover.popdown();
-                        glib::Propagation::Stop
-                    }
-                    _ => glib::Propagation::Proceed,
+                    glib::Propagation::Stop
                 }
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab if completer.accept() => {
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Down if completer.move_selection(1) => glib::Propagation::Stop,
+                gdk::Key::Up if completer.move_selection(-1) => glib::Propagation::Stop,
+                gdk::Key::Escape if completer.dismiss() => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
             });
         }
         input.add_controller(keys);
@@ -356,112 +318,6 @@ fn entry_label(text: &str) -> gtk::Label {
         .selectable(true)
         .css_classes(["console-entry", "monospace"])
         .build()
-}
-
-/// Tab-completion: replace the token under the cursor (single match), fill the
-/// common prefix and list the rest (several), or do nothing (none).
-#[allow(clippy::too_many_arguments)]
-fn run_completion(
-    buffer: &gtk::TextBuffer,
-    view: &gtk::TextView,
-    current: &Rc<RefCell<Option<PathBuf>>>,
-    commands: &Rc<RefCell<Option<Rc<Vec<String>>>>>,
-    popover: &gtk::Popover,
-    list: &gtk::ListBox,
-    store: &Rc<RefCell<Vec<String>>>,
-) {
-    let (s, e) = buffer.bounds();
-    let text = buffer.text(&s, &e, false).to_string();
-    let cursor_byte = char_to_byte(&text, buffer.cursor_position() as usize);
-    let token = crate::complete::token_at(&text, cursor_byte);
-    let cwd = current
-        .borrow()
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("."));
-    let cmds = commands
-        .borrow_mut()
-        .get_or_insert_with(|| Rc::new(crate::complete::path_commands()))
-        .clone();
-    let cands = crate::complete::candidates(&token, &cwd, &cmds);
-
-    if cands.is_empty() {
-        popover.popdown();
-        return;
-    }
-    if cands.len() == 1 {
-        apply_completion(buffer, &cands[0], true);
-        popover.popdown();
-        return;
-    }
-    // Several: fill the common prefix, then show the list to pick from.
-    let prefix = crate::complete::common_prefix(&cands);
-    if prefix.len() > token.text.len() {
-        apply_completion(buffer, &prefix, false);
-    }
-    while let Some(child) = list.first_child() {
-        list.remove(&child);
-    }
-    for cand in &cands {
-        let label = gtk::Label::builder()
-            .label(display_name(cand))
-            .xalign(0.0)
-            .css_classes(["monospace"])
-            .build();
-        let row = gtk::ListBoxRow::new();
-        row.set_child(Some(&label));
-        list.append(&row);
-    }
-    *store.borrow_mut() = cands;
-    point_popover_at_cursor(popover, view, buffer);
-    popover.popup();
-}
-
-/// Replace the token under the cursor with `replacement`. A finished item gets a
-/// trailing space (not a directory, which keeps the `/`, nor a partial prefix).
-fn apply_completion(buffer: &gtk::TextBuffer, replacement: &str, finish: bool) {
-    let (s, e) = buffer.bounds();
-    let text = buffer.text(&s, &e, false).to_string();
-    let cursor_char = buffer.cursor_position();
-    let cursor_byte = char_to_byte(&text, cursor_char as usize);
-    let token = crate::complete::token_at(&text, cursor_byte);
-    let start_char = byte_to_char(&text, token.start) as i32;
-
-    let mut a = buffer.iter_at_offset(start_char);
-    let mut b = buffer.iter_at_offset(cursor_char);
-    buffer.delete(&mut a, &mut b);
-
-    let mut ins = replacement.to_string();
-    if finish && !ins.ends_with('/') {
-        ins.push(' ');
-    }
-    let mut at = buffer.iter_at_offset(start_char);
-    buffer.insert(&mut at, &ins);
-}
-
-/// Point the completion popover just below the text cursor.
-fn point_popover_at_cursor(popover: &gtk::Popover, view: &gtk::TextView, buffer: &gtk::TextBuffer) {
-    let iter = buffer.iter_at_offset(buffer.cursor_position());
-    let (strong, _) = view.cursor_locations(Some(&iter));
-    let (x, y) =
-        view.buffer_to_window_coords(gtk::TextWindowType::Widget, strong.x(), strong.y());
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, strong.height())));
-}
-
-fn char_to_byte(s: &str, ch: usize) -> usize {
-    s.char_indices().nth(ch).map(|(b, _)| b).unwrap_or(s.len())
-}
-
-fn byte_to_char(s: &str, byte: usize) -> usize {
-    s[..byte.min(s.len())].chars().count()
-}
-
-/// Show just the basename of a candidate in the list (keeping a trailing `/`).
-fn display_name(cand: &str) -> &str {
-    let trimmed = cand.strip_suffix('/').unwrap_or(cand);
-    match trimmed.rfind('/') {
-        Some(i) => &cand[i + 1..],
-        None => cand,
-    }
 }
 
 /// Strip ANSI/VT escape sequences so captured output reads as plain text.

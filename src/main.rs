@@ -10,6 +10,8 @@ mod column;
 #[cfg(feature = "console")]
 mod complete;
 #[cfg(feature = "console")]
+mod completion;
+#[cfg(feature = "console")]
 mod console;
 #[cfg(feature = "console")]
 mod context;

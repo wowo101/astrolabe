@@ -37,6 +37,19 @@
     opacity: 0.4;
 }
 
+/* Autocompletion dropdown: a tight rectangle aligned with the typed token. */
+.completion-popover > contents {
+    padding: 0;
+    border-radius: 4px;
+}
+.completion-list {
+    padding: 0;
+}
+.completion-list > row {
+    padding: 1px 6px;
+    min-height: 0;
+}
+
 /* Right-click context menu: left-aligned flat items. */
 .context-menu {
     padding: 4px;

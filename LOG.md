@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Autocompletion reworked to live ghost text + dropdown
+
+Feedback: the Tab-only popup wasn't the wanted interaction. Reworked to **live, as-you-type**
+suggestions in a new **`completion.rs`** `Completer` (the GTK UI/state; `complete.rs` stays the pure
+candidate logic): on every text change, one match shows as **ghost text** (a dimmed in-buffer tag,
+cursor kept before it) accepted with **Tab**; several show in a **dropdown** anchored at the token,
+moved with **↑/↓**, accepted with **Enter/Tab** or a click; **Esc** dismisses. Enter accepts the
+dropdown but a lone ghost is Tab-only (Enter submits, after stripping the ghost so it's never run).
+Completing a directory chains into its contents; a finished item adds a space and stops.
+Implementation notes: ghost text lives in the buffer (dimmed tag, bounded by marks) and is stripped
+before each recompute and before submit; an `applying` flag guards the re-entrant `changed` our own
+edits cause; suggestions only show with the cursor at end-of-line. Dropped the now-unused
+`common_prefix`. The history autosuggest will reuse this same surface next.
+
+---
+
 ## 2026-06-21 — Console autocompletion (paths + command names)
 
 Tier-1 completion, the cheap high-value slice we scoped (paths + command names now; flags later via an
