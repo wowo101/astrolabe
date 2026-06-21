@@ -301,9 +301,10 @@ impl SimpleComponent for App {
         // a light system theme).
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
-        // Slightly translucent window. (Backdrop blur would be a compositor
-        // feature — niri has none — so that part is postponed.)
-        root.set_opacity(0.93);
+        // Slightly translucent window. Backdrop *blur* needs a compositor protocol
+        // GTK/niri don't expose, so we keep it nearly opaque (95%) instead, which
+        // is the agreed fallback — just a hint of the desktop behind.
+        root.set_opacity(0.95);
 
         let columns = FactoryVecDeque::builder()
             .launch(gtk::Box::default())

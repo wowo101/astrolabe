@@ -5,6 +5,37 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Selection-echo one-shot fix; opacity; review; actions plan captured
+
+**Bug: "row highlights but no preview" (intermittent).** The column's `cause` flag (which swallows
+the *echo* of a programmatic selection so it doesn't loop back as a user navigation) was sticky:
+the echo branch `return`ed without reverting to `User`, and `SelectChild` never reverted either. So
+after any programmatic re-selection (trail, map file-click, live re-apply) `cause` stayed
+`Programmatic`, and a later genuine click whose path matched `desired` was swallowed — selected
+(highlighted) but no `Selected` emitted, so no preview, until a click on a *different* item reset
+it. Fix: `Programmatic` is now a **one-shot** — set only around the synchronous `apply_desired`
+(in `SelectChild` and in the `items-changed` live-refresh), reverted to `User` immediately after.
+
+**Window opacity → 95%.** Backdrop *blur* needs a compositor protocol GTK/niri don't expose, so per
+the agreed fallback the window is now 0.95 opaque (was 0.93).
+
+**Code review (pre-actions).** Ran a multi-angle review of `main...HEAD`. Cleanest findings to fix
+before the actions work: (1) the multi-selection highlight/overlay is suppressed while the map shows
+"Computing…" (the message branch in `snapshot` wins over the selection) — same "highlight but no
+summary" symptom for *uncached* dirs; (2) no same-dir guard before `show_computing` + unconditional
+generation bump → a single drill re-walks the subtree once per redundant `show` call (wasteful, not
+a freeze); (3) `show_computing`'s worker-error arm leaves "Computing…" stuck forever; (4) the async
+tail doesn't reset a stale selection or route through `show_ready` (two render paths drift);
+(5) `node_layout` is re-squarified on every draw *and* every pointer-motion `child_at` — cache it.
+Plus cleanup (centered-text/camera-math duplication, `draw_cell` flag-soup → a `CellState` enum).
+
+**Captured (Phase 6 — acting on objects):** core copy/move/delete/rename; QoL compress + "share
+via"; CLI grep/glob feeding a **second, striped, closeable results view**; an **actions bar below
+the console** with **`< >` back/forward** at the left; **console autocompletion** (paths + params)
+and **regex syntax highlighting**. Design TBD; recorded in the README roadmap.
+
+---
+
 ## 2026-06-21 — Feedback round: ownership lock, rounded map corners, multiselect fix
 
 Three from testing:

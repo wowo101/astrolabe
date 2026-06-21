@@ -226,6 +226,18 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
+**Phase 6 — Acting on objects** (planned — captured 2026-06-21, design TBD)
+- [ ] **Core actions** on the selection (P6 target): **copy, move, delete, rename** — recorded as
+      commands in the transcript (P3: mutations are logged even when GUI-triggered).
+- [ ] **Quality-of-life**: **compress**, **"share via"**.
+- [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
+- [ ] **Second browser view** for search results / "objects captured by an action": a simple
+      **striped list**, **closeable/toggleable** (not a full Miller column).
+- [ ] **Actions bar** below the console, with **`< >` back/forward navigation** at the leftmost.
+- [ ] **Console autocompletion** for file/folder names and command parameters; **regex syntax
+      highlighting** in the input.
+- [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
+
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**
 - [`gtk4-rs`](https://github.com/gtk-rs/gtk4-rs), [`relm4`](https://relm4.org), [`libadwaita`](https://gnome.pages.gitlab.gnome.org/libadwaita/)

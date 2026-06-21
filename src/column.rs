@@ -425,10 +425,16 @@ impl FactoryComponent for Column {
         {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
+            let cause = self.cause.clone();
             self.selection
                 .connect_items_changed(move |selection, _, _, _| {
                     update_header(selection, &header);
+                    // A live re-apply (async load / file monitor) is programmatic,
+                    // not a user navigation — swallow its echo, then revert so the
+                    // next real click emits.
+                    cause.set(SelectionCause::Programmatic);
                     apply_desired(selection, &desired);
+                    cause.set(SelectionCause::User);
                 });
         }
 
@@ -479,8 +485,15 @@ impl FactoryComponent for Column {
             }
             ColumnInput::SelectChild(path) => {
                 *self.desired.borrow_mut() = Some(path);
+                // `Programmatic` is a one-shot covering only the synchronous
+                // re-selection below (select_item fires selection-changed inline,
+                // which the handler swallows). Revert to `User` afterwards so a
+                // later genuine click on the same item still emits a navigation —
+                // otherwise the flag stuck on `Programmatic` and ate user clicks
+                // ("row highlights but no preview").
                 self.cause.set(SelectionCause::Programmatic);
                 apply_desired(&self.selection, &self.desired);
+                self.cause.set(SelectionCause::User);
                 // Scroll the selected row into view (e.g. when the selection was
                 // driven from the map and the row is below the fold).
                 let set = self.selection.selection();
