@@ -170,6 +170,8 @@ impl FactoryComponent for Column {
 
         let setup_rows = self.hover_rows.clone();
         let setup_sender = sender.clone();
+        let setup_selection = self.selection.clone();
+        let setup_index = self.index.clone();
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -212,6 +214,71 @@ impl FactoryComponent for Column {
                 });
             }
             row.add_controller(motion);
+
+            // Click an already-selected directory row → "go up" to it: make it
+            // the deepest framed dir (drops the columns to its right), which the
+            // map mirrors as a single-level zoom-out. The MultiSelection won't
+            // re-emit on a re-click, so we detect it here. Capture phase + an
+            // explicit Denied (when it's *not* a collapse) means normal selection
+            // still flows to the ListView untouched.
+            {
+                let rows = setup_rows.clone();
+                let sender = setup_sender.clone();
+                let selection = setup_selection.clone();
+                let index = setup_index.clone();
+                let row_ref = row.clone();
+                let click = gtk::GestureClick::new();
+                click.set_button(gtk::gdk::BUTTON_PRIMARY);
+                click.set_propagation_phase(gtk::PropagationPhase::Capture);
+                click.connect_pressed(move |gesture, _, _, _| {
+                    let pass = || gesture.set_state(gtk::EventSequenceState::Denied);
+                    // Modifiers build/extend a set (P6) — never collapse.
+                    let mods = gesture.current_event_state();
+                    if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                        || mods.contains(gtk::gdk::ModifierType::SHIFT_MASK)
+                    {
+                        pass();
+                        return;
+                    }
+                    // Only when this row is *already* the sole selection (a fresh
+                    // click changes the selection → handled by selection-changed).
+                    let clicked = rows
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row_ref)
+                        .map(|(p, _)| p.clone());
+                    let already = selection.selection().size() == 1
+                        && selected_path(&selection).as_deref()
+                            == clicked.as_deref();
+                    if !already {
+                        pass();
+                        return;
+                    }
+                    let set = selection.selection();
+                    let Some(info) =
+                        selection.item(set.nth(0)).and_downcast::<gio::FileInfo>()
+                    else {
+                        pass();
+                        return;
+                    };
+                    // Collapsing only makes sense onto a directory.
+                    if info.file_type() != gio::FileType::Directory {
+                        pass();
+                        return;
+                    }
+                    let Some(file) = crate::util::file_of(&info) else {
+                        pass();
+                        return;
+                    };
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    let _ = sender.output(ColumnOutput::Selected {
+                        index: index.current_index(),
+                        file,
+                        is_dir: true,
+                    });
+                });
+                row.add_controller(click);
+            }
         });
 
         let bind_rows = self.hover_rows.clone();

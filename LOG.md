@@ -5,6 +5,51 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Treemap animated zoom (GPU), bottom-pane file preview, ascend
+
+The big motion piece, rebuilt from the reverted attempt — plus two changes it pulled in.
+
+**Animation — two-layer camera, not per-cell morph.** The HANDOFF framed the ideal as per-cell
+rect interpolation matched by path. But single-level parent↔child moves have *no* shared cells
+(parent's children vs the child's children), so there's nothing to match. The persistent subject is
+the **child's children**; the right model is a **two-layer camera**: subject + parent-context share
+one camera mapping the child's cell ↔ the viewport. Subject emerges-from/collapses-into the cell;
+context scales+fades around it, registered at the cell. Each cell's per-frame rect is one affine of
+a *fixed* layout, so `subject(s) = (1−s)·A + s·I` and the context is the inverse framing — both
+reduce to one transform + opacity per frame, parameterised by `s`. (First cut only faded the
+context in place — wrong; it must scale with the camera or you just see a cropped parent.)
+
+**Rendering — GPU textures, after a perf review.** First built on `gtk::DrawingArea` + cairo,
+re-squarifying and re-rasterising every frame: visibly stuttery. A perf-analysis pass (sub-agent +
+GSK docs) said: move to a `gtk::Widget` subclass with `snapshot`, render each *static* layer once
+into a cached node, per frame push only transform + opacity. Did that. Still hitched at zoom start;
+**measured** it: layouts ~65µs, cairo cell-draw ~125µs, but `render_texture` **8–10ms** (first call
+~80–100ms, GPU/shader warmup). The cost was uploading a full-window *cairo bitmap*; rebuilding the
+layers from **GSK color nodes** (GPU-native quads) dropped `render_texture` to ~1.5ms. Warming the
+pipeline once at `realize` moved the ~80ms first-use cost off the first zoom. Net per-zoom build
+~5ms, well under a frame. Labels are dropped during the morph (distort under scale; illegible
+mid-flight anyway) — they return on the settled frame, which still draws via cairo.
+
+**Bottom pane = map for a directory, preview for a file.** Clicking a file used to show a preview
+*column*; now the bottom pane (a `gtk::Stack`) swaps the map for the file preview+metadata. They're
+the same question ("what's in the selection") for the two kinds of selectable thing, and it frees
+the columns of file-preview chrome (DESIGN P7). The preview was built as a fixed-width column, so
+in the pane it needed `hexpand/vexpand` + cleared width to fill (the reported "black strip" bug).
+
+**Ascend.** There was no working "go up": Left/`h` only moves focus, and re-clicking a selected
+ancestor doesn't re-emit (`GtkSingleSelection` fires only on change). Added two affordances: the
+treemap **header** is clickable (the frame border is too thin), and a capture-phase click on an
+already-sole-selected directory row **collapses to it** (emits the existing `Selected`), driving the
+map's zoom-out. Modifier-clicks pass through so set-building (P6) is untouched.
+
+**Re-entrant `show()` guard.** A drill fires `refresh_treemap` twice (go_to + the selection echo);
+the second same-dir call used to clear the in-flight zoom. It now refreshes cells without touching a
+running animation.
+
+**Dropped for now:** the browser **overscroll bounce** — a deliberate scope call (was Phase 3).
+
+---
+
 ## 2026-06-21 — Run each launch as its own instance (NON_UNIQUE)
 
 `RelmApp::new` builds a **single-instance** `GApplication`: a second `mise run` registers the

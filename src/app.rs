@@ -61,9 +61,14 @@ pub struct App {
     treemap: crate::treemap::Treemap,
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     treemap_visible: Cell<bool>,
-    /// Resizable split holding the columns (top) and the treemap (bottom).
+    /// Resizable split holding the columns (top) and the bottom pane.
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     split: Option<gtk::Paned>,
+    /// Bottom pane: a stack switching between the map (a directory's contents)
+    /// and the file preview (a file's contents). Same pane, two views of "what's
+    /// in the selection" — so the columns stay free of file-preview chrome.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    bottom_stack: Option<gtk::Stack>,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -177,8 +182,9 @@ impl App {
 
         self.rebuild_breadcrumb(sender);
 
+        // Navigation always lands on a directory → show the map.
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-        self.refresh_treemap();
+        self.show_map_pane();
     }
 
     /// Frame the current directory in the treemap (one level, zoomable).
@@ -189,6 +195,24 @@ impl App {
         }
         if let Some(dir) = self.nav.deepest() {
             self.treemap.show(&dir);
+        }
+    }
+
+    /// Show the map (a directory's contents) in the bottom pane and sync it.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    fn show_map_pane(&self) {
+        if let Some(stack) = &self.bottom_stack {
+            stack.set_visible_child_name("map");
+        }
+        self.refresh_treemap();
+    }
+
+    /// Show the file preview (a file's contents) in the bottom pane. The preview
+    /// content is set by the caller via `PreviewMsg::Show`/`Summary`.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    fn show_preview_pane(&self) {
+        if let Some(stack) = &self.bottom_stack {
+            stack.set_visible_child_name("preview");
         }
     }
 
@@ -357,6 +381,8 @@ impl SimpleComponent for App {
             treemap_visible: Cell::new(true),
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             split: None,
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            bottom_stack: None,
         };
 
         let columns_box = model.columns.widget();
@@ -371,7 +397,10 @@ impl SimpleComponent for App {
 
         // The preview is the rightmost element of the scrolling stack, so it
         // appears just after the selected file's column and scrolls with it
-        // (hidden until a file is selected).
+        // (hidden until a file is selected). In the treemap build it instead
+        // lives in the bottom pane (set up below), so the columns stay free of
+        // file-preview chrome.
+        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
         widgets.stack_box.append(model.preview.widget());
 
         // When content grows (a new column or the preview), reveal the right
@@ -425,8 +454,24 @@ impl SimpleComponent for App {
             split.set_shrink_start_child(false);
             split.set_shrink_end_child(false);
             split.set_start_child(Some(&widgets.columns_scroller));
+
+            // Bottom pane: a stack of the map (directory contents) and the file
+            // preview. The selection decides which is shown — both answer "what's
+            // in the selection", so they share the pane.
+            let bottom = gtk::Stack::new();
             model.treemap.widget.set_visible(true);
-            split.set_end_child(Some(&model.treemap.widget));
+            bottom.add_named(&model.treemap.widget, Some("map"));
+            // The preview is built as a fixed-width column (its other home); in
+            // the bottom pane it must fill the available space instead.
+            let preview_widget = model.preview.widget();
+            preview_widget.set_width_request(-1);
+            preview_widget.set_hexpand(true);
+            preview_widget.set_vexpand(true);
+            bottom.add_named(preview_widget, Some("preview"));
+            bottom.set_visible_child_name("map");
+            split.set_end_child(Some(&bottom));
+            model.bottom_stack = Some(bottom);
+
             widgets.outer.append(&split);
             model.split = Some(split);
 
@@ -547,8 +592,12 @@ impl SimpleComponent for App {
                     }
                 }
 
-                // A directory opens a new column; a file shows a preview instead.
+                // A file shows its preview; a directory opens a new column. In
+                // non-treemap builds the preview is a column that hides on a
+                // directory; in the treemap build it's the bottom pane (so we
+                // never hide it — the bottom stack just switches to the map).
                 if is_dir {
+                    #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
                     self.preview.emit(PreviewMsg::Hide);
                 } else {
                     self.preview.emit(PreviewMsg::Show(file.clone()));
@@ -562,9 +611,14 @@ impl SimpleComponent for App {
 
                 self.rebuild_breadcrumb(&sender);
 
-                // Keep the treemap in sync with the browser selection.
+                // Bottom pane follows the selection: map for a directory, file
+                // preview for a file.
                 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-                self.refresh_treemap();
+                if is_dir {
+                    self.show_map_pane();
+                } else {
+                    self.show_preview_pane();
+                }
             }
 
             AppMsg::ColumnMultiSelected {
@@ -584,6 +638,9 @@ impl SimpleComponent for App {
                 self.nav.path.truncate(index + 1);
                 self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.rebuild_breadcrumb(&sender);
+                // A set to act on is preview-pane content, not a map.
+                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                self.show_preview_pane();
             }
 
             AppMsg::Hover(path) => {
@@ -719,7 +776,10 @@ impl SimpleComponent for App {
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             AppMsg::ToggleTreemap(show) => {
                 self.treemap_visible.set(show);
-                self.treemap.widget.set_visible(show);
+                // The whole bottom pane (map + preview) shows/hides together.
+                if let Some(stack) = &self.bottom_stack {
+                    stack.set_visible(show);
+                }
                 if show {
                     // Balance the split once it's allocated (deferred so it works
                     // at startup before the first layout pass).

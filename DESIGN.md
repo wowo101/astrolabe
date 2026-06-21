@@ -107,20 +107,33 @@ with the columns and the command surface — because the real value is seeing th
 hierarchy and the spatial map at once**: "ah, *this* is so big", "oh, on this level everything's
 small" land faster when the structure is in full view beside the areas.
 
+**The bottom pane shows what's *in* the selection: the map for a directory, the file preview for a
+file.** A directory's content is its children (the map); a file's content is the file (the
+preview + metadata). They're the same question answered for the two kinds of thing you can select,
+so they share one pane and swap with the selection. This also keeps the **columns free of
+file-preview chrome** — a file is no longer a half-column of metadata; it's the pane's subject.
+
 **Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item
 fails — a big sibling crowds the highlighted small one to invisibility. A *nested* window of
 several levels was tried and dropped (too many levels open at once, and it reads as clutter).
 Settled on the **standard zoomable treemap**: show one directory as a glowing frame + its
 children; click a child dir to zoom in (it becomes the frame), click the frame to go up. The
 browser carries the deeper hierarchy, so map and browser mirror each other one level at a time.
-The reshaping on zoom should be *animated* so the change is legible.
 
-*Status:* **prototyped** — third pane, on by default, synced to the browser. Single level: the
-current dir is a glowing frame (the selection marker), children squarified by cached recursive
-`du`; click a child to drill, click the frame to go up. **Cross-modal hover** is wired: hovering a
-row in the browser highlights the matching cell in the map and vice-versa (the shared selection
-state made tangible). Next: the zoom **animation** (first attempt reverted — see `HANDOFF.md`);
-then file interaction + the multiselect
+**The zoom is animated as a two-layer camera.** The reshaping must be *legible*, and it must be
+*truthful about area* (the whole point of a treemap). So a single-level parent↔child move animates
+the **child's children** (the persistent subject) and the **parent level** (the context) under one
+shared camera that maps the child's cell ↔ the full viewport: the subject emerges from / collapses
+into the child's cell while the context scales and fades around it, staying registered at that cell.
+Because each layer's squarified layout is *constant* during the move (only an affine + opacity
+change per frame), each is rasterised **once** to a GPU texture and re-composited per frame —
+native-feel motion (P1) without re-laying-out or re-rasterising. Labels are dropped during the
+morph (they'd distort under scale and aren't legible mid-flight); they return on the settled frame.
+
+*Status:* **implemented** — third pane, on by default, synced to the browser; glowing frame +
+squarified children (cached recursive `du`); drill on a child, go up via the frame or its header;
+animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; and the bottom pane swaps to
+the file preview when a file is selected. Next: file interaction *in* the map + the multiselect
 set-tie (P6). Dynamic-range failure persists (a dominant child fills the level) — zoom/drill cope;
 log-area scaling is the other lever.
 

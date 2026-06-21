@@ -159,22 +159,29 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
-- [ ] Scroll feel: tune kinetic speedup, and add a macOS-style overscroll **bounce** at
-      boundaries (see `HANDOFF.md`). GTK4 has no built-in rubber-band (only a subtle edge undershoot
-      shadow), so this is custom: a scroll controller detecting overscroll past the adjustment bounds
-      + a spring-back transform (e.g. `adw::SpringAnimation`).
+- [ ] Scroll feel: tune kinetic speedup. (Overscroll **bounce** is **dropped for now** — a
+      deliberate scope call; revisit if the column-stack edges start to feel dead.)
 
 **Phase 4 — "insightful" features**
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
       graphs), search, bookmarks.
-- [x] **Treemap** of disk usage (prototype — `treemap` feature, `mise run run-map`): a third,
-      co-visible pane below the browser (resizable split, on by default) so you see the **hierarchy
-      and the map at once**. A **zoomable single-level** map: the current directory is a glowing
-      frame + its children, squarified and sized by cached recursive `du`; **synced to the browser**;
-      click a child directory to **zoom in**, click the frame to **go up**. **Cross-modal hover**:
-      hovering a row in the browser highlights the matching map cell and vice-versa (`DESIGN.md` P7).
-      Next: the zoom animation (first attempt reverted — see `HANDOFF.md`), file interaction, the
-      multiselect↔map tie, and off-thread sizing.
+- [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
+      below the browser (resizable split, on by default) so you see the **hierarchy and the map at
+      once**. A **zoomable single-level** map: the current directory is a glowing frame + its
+      children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
+      child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
+      hover**: hovering a row in the browser highlights the matching map cell and vice-versa.
+- [x] **Animated zoom** on single-level parent↔child moves: a **two-layer camera** (the child's
+      children and the parent level share one camera mapping the child's cell ↔ the viewport) — the
+      new level emerges from / collapses into the child's cell while the other level scales and
+      fades. **GPU-composited**: each layer is rasterised once into a `gdk::Texture` (a custom
+      `gtk::Widget` + `snapshot`), then per frame only a transform + opacity (text-free during the
+      morph so it scales cleanly). Eased ~200ms; survives rapid navigation. (`DESIGN.md` P7.)
+- [x] **The bottom pane shows the map for a directory, the file preview (+metadata) for a file** —
+      same pane, two views of "what's in the selection"; this also frees the columns of file-preview
+      chrome (`DESIGN.md` P7).
+- [ ] Next: file interaction *in* the map (click a file cell → preview it), the multiselect↔map tie,
+      and off-thread sizing.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on

@@ -7,6 +7,19 @@
 //! of nesting many — the standard zoomable-treemap interaction. The map is
 //! synced to the browser selection.
 //!
+//! **Zoom is animated** on single-level parent↔child moves, as a *two-layer
+//! camera*: the child's children (the "subject") and the parent level (the
+//! "context") share one camera that maps the child's cell ↔ the whole viewport.
+//! On zoom-in the subject emerges from the child's cell and expands to fill while
+//! the context scales up around it and fades; zoom-out is the mirror.
+//!
+//! **Rendering is GPU-composited.** During a transition each layer's squarified
+//! layout is *constant* — only a uniform affine transform and a global opacity
+//! change per frame. So we render each layer **once** into a cached `gsk`
+//! render node (via this widget's `snapshot`) and per frame only push a transform
+//! plus opacity around the cached node. Static (non-animating) frames render the
+//! cells directly with cairo. Driven by `adw::TimedAnimation`.
+//!
 //! Directory sizes are cached so re-walking as you navigate stays cheap.
 
 use std::cell::RefCell;
@@ -14,8 +27,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use relm4::gtk::{self, cairo, glib, prelude::*};
+use relm4::adw;
+use relm4::adw::prelude::AnimationExt;
+use relm4::gtk::subclass::prelude::*;
+use relm4::gtk::{self, cairo, gdk, glib, graphene, gsk, prelude::*};
 
+/// Zoom duration — a deliberate but quick reshape. Tune here.
+const ZOOM_MS: u32 = 200;
+
+#[derive(Clone)]
 struct Node {
     name: String,
     path: PathBuf,
@@ -37,17 +57,120 @@ impl Rect {
     }
 }
 
+/// An in-flight zoom. Each layer is rasterised **once** into a GPU `gdk::Texture`
+/// (text-free — labels would distort under the scale and aren't legible mid-
+/// flight anyway); per frame only the camera transform (derived from `t` +
+/// `focal`/`inner`) and the opacity change, so frames are pure textured-quad
+/// composites. `context` is the parent level, `subject` is the child's children;
+/// `focal` is the child's cell rect (in widget coords) the camera maps to/from
+/// the full viewport. `w`/`h` are the widget size the textures were built for.
+struct Anim {
+    context_tex: Option<gdk::Texture>,
+    subject_tex: Option<gdk::Texture>,
+    glow_tex: Option<gdk::Texture>,
+    inner: Rect,
+    focal: Rect,
+    w: f64,
+    h: f64,
+    zoom_in: bool,
+    t: f64,
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct MapArea {
+        /// The settled level's children (drawn when not animating).
+        pub(super) nodes: RefCell<Vec<Node>>,
+        /// Path highlighted by hover (map or browser).
+        pub(super) hover: RefCell<Option<PathBuf>>,
+        /// Active zoom transition, if any.
+        pub(super) anim: RefCell<Option<Anim>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for MapArea {
+        const NAME: &'static str = "SeMapArea";
+        type Type = super::MapArea;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for MapArea {}
+
+    impl WidgetImpl for MapArea {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let w = obj.width() as f64;
+            let h = obj.height() as f64;
+            if w <= 1.0 || h <= 1.0 {
+                return;
+            }
+            match self.anim.borrow().as_ref() {
+                Some(a) => render_transition(snapshot, a),
+                None => render_static(snapshot, &self.nodes.borrow(), self.hover.borrow().as_deref(), w, h),
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// GSK-snapshot drawing surface for the map (a custom widget so we can cache
+    /// render nodes and GPU-composite the zoom).
+    pub struct MapArea(ObjectSubclass<imp::MapArea>) @extends gtk::Widget;
+}
+
+impl MapArea {
+    fn new() -> Self {
+        glib::Object::new()
+    }
+
+    fn set_nodes(&self, nodes: Vec<Node>) {
+        *self.imp().nodes.borrow_mut() = nodes;
+        self.queue_draw();
+    }
+
+    fn nodes_snapshot(&self) -> Vec<Node> {
+        self.imp().nodes.borrow().clone()
+    }
+
+    /// Update hover; returns whether it changed (so the caller can notify).
+    fn set_hover(&self, path: Option<PathBuf>) -> bool {
+        let changed = *self.imp().hover.borrow() != path;
+        if changed {
+            *self.imp().hover.borrow_mut() = path;
+            self.queue_draw();
+        }
+        changed
+    }
+
+    fn start_anim(&self, a: Anim) {
+        *self.imp().anim.borrow_mut() = Some(a);
+        self.queue_draw();
+    }
+
+    fn set_anim_t(&self, t: f64) {
+        if let Some(a) = self.imp().anim.borrow_mut().as_mut() {
+            a.t = t;
+        }
+        self.queue_draw();
+    }
+
+    fn clear_anim(&self) {
+        *self.imp().anim.borrow_mut() = None;
+        self.queue_draw();
+    }
+}
+
 pub struct Treemap {
     /// Header (framed dir name, in the seam chrome) on top of the drawing area.
     pub widget: gtk::Box,
-    area: gtk::DrawingArea,
+    area: MapArea,
     header: gtk::Label,
     /// The framed (current) directory.
     current: Rc<RefCell<Option<PathBuf>>>,
-    /// Its children (flat — one level).
-    nodes: Rc<RefCell<Vec<Node>>>,
-    /// Path highlighted by hover (from the map or the browser).
-    hover: Rc<RefCell<Option<PathBuf>>>,
+    /// Reusable driver for the zoom (replayed per transition).
+    animation: adw::TimedAnimation,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
 }
 
@@ -59,33 +182,57 @@ impl Treemap {
         on_activate: impl Fn(PathBuf, bool) + 'static,
         on_hover: impl Fn(Option<PathBuf>) + 'static,
     ) -> Self {
-        let area = gtk::DrawingArea::new();
+        let area = MapArea::new();
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.add_css_class("treemap");
 
-        let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
-        let nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
-        let hover: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        // Warm the render-to-texture pipeline at realize: the *first* render_texture
+        // in the process pays a one-time ~80ms GPU/shader warmup, which would
+        // otherwise land on the first zoom. Do it once here instead.
+        area.connect_realize(|area| {
+            if let Some(renderer) = area.native().and_then(|n| n.renderer()) {
+                let snapshot = gtk::Snapshot::new();
+                let dummy = graphene::Rect::new(0.0, 0.0, 1.0, 1.0);
+                snapshot.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0), &dummy);
+                if let Some(node) = snapshot.to_node() {
+                    let _ = renderer.render_texture(&node, Some(&dummy));
+                }
+            }
+        });
 
-        {
-            let nodes = nodes.clone();
-            let hover = hover.clone();
-            area.set_draw_func(move |_, cr, w, h| {
-                draw(cr, w as f64, h as f64, &nodes.borrow(), hover.borrow().as_deref());
-            });
-        }
+        let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        // Shared so both the map (cell clicks / frame-gap) and the header (a
+        // reliable "go up" target — the frame border is too thin to hit) can fire.
+        let on_activate = std::rc::Rc::new(on_activate);
+
+        // The zoom driver: an eased 0→1 value sets `t` and redraws each frame; on
+        // completion the transition is cleared and the static level shows.
+        let target = adw::CallbackAnimationTarget::new({
+            let area = area.clone();
+            move |v| area.set_anim_t(v)
+        });
+        let animation = adw::TimedAnimation::builder()
+            .widget(&area)
+            .value_from(0.0)
+            .value_to(1.0)
+            .duration(ZOOM_MS)
+            // Ease-in-out spreads the motion across the whole duration (ease-out
+            // front-loads it, which reads as a jump at short durations).
+            .easing(adw::Easing::EaseInOutCubic)
+            .target(&target)
+            .build();
+        animation.connect_done({
+            let area = area.clone();
+            move |_| area.clear_anim()
+        });
 
         // Hover: brighten the cell under the pointer and report it to the app.
         {
-            let nodes = nodes.clone();
-            let hover = hover.clone();
             let area_ref = area.clone();
             let on_hover = std::rc::Rc::new(on_hover);
             let motion = gtk::EventControllerMotion::new();
             {
-                let nodes = nodes.clone();
-                let hover = hover.clone();
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
                 motion.connect_motion(move |_, x, y| {
@@ -96,24 +243,19 @@ impl Treemap {
                         h: area_ref.height() as f64,
                     };
                     let new = {
-                        let nb = nodes.borrow();
-                        child_at(&nb, rect, x, y).map(|i| nb[i].path.clone())
+                        let nodes = area_ref.imp().nodes.borrow();
+                        child_at(&nodes, rect, x, y).map(|i| nodes[i].path.clone())
                     };
-                    if *hover.borrow() != new {
-                        *hover.borrow_mut() = new.clone();
-                        area_ref.queue_draw();
+                    if area_ref.set_hover(new.clone()) {
                         on_hover(new);
                     }
                 });
             }
             {
-                let hover = hover.clone();
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
                 motion.connect_leave(move |_| {
-                    if hover.borrow().is_some() {
-                        *hover.borrow_mut() = None;
-                        area_ref.queue_draw();
+                    if area_ref.set_hover(None) {
                         on_hover(None);
                     }
                 });
@@ -123,8 +265,8 @@ impl Treemap {
 
         {
             let current = current.clone();
-            let nodes = nodes.clone();
             let area_ref = area.clone();
+            let on_activate = on_activate.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
                 let rect = Rect {
@@ -133,7 +275,7 @@ impl Treemap {
                     w: area_ref.width() as f64,
                     h: area_ref.height() as f64,
                 };
-                let nodes = nodes.borrow();
+                let nodes = area_ref.imp().nodes.borrow();
                 match child_at(&nodes, rect, x, y) {
                     // A child rectangle → drill into it.
                     Some(i) => on_activate(nodes[i].path.clone(), nodes[i].is_dir),
@@ -155,6 +297,20 @@ impl Treemap {
             .build();
         header.add_css_class("treemap-header");
 
+        // Clicking the header ascends a level (the frame's go-up affordance, but
+        // a real target) — `on_activate(current, true)` is the app's "go up".
+        {
+            let current = current.clone();
+            let on_activate = on_activate.clone();
+            let click = gtk::GestureClick::new();
+            click.connect_pressed(move |_, _, _, _| {
+                if let Some(dir) = current.borrow().clone() {
+                    on_activate(dir, true);
+                }
+            });
+            header.add_controller(click);
+        }
+
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.append(&header);
         widget.append(&area);
@@ -164,36 +320,215 @@ impl Treemap {
             area,
             header,
             current,
-            nodes,
-            hover,
+            animation,
             sizes: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
-    /// Highlight the cell for `path` (driven by a hover in the browser).
-    pub fn set_hover(&self, path: Option<PathBuf>) {
-        if *self.hover.borrow() != path {
-            *self.hover.borrow_mut() = path;
-            self.area.queue_draw();
-        }
-    }
-
-    /// Frame `dir` and show its children.
-    pub fn show(&self, dir: &Path) {
-        let children = {
-            let mut sizes = self.sizes.borrow_mut();
-            compute_children(dir, &mut sizes)
-        };
-        let total: u64 = children.iter().map(|n| n.size as u64).sum();
-        *self.nodes.borrow_mut() = children;
-        *self.current.borrow_mut() = Some(dir.to_path_buf());
-        // Name in full shade, size in the same toned-down shade as the cells.
+    /// Name in full shade, size in the same toned-down shade as the cells.
+    /// (The header swaps instantly; the map carries the motion.)
+    fn set_header(&self, dir: &Path, total: u64) {
         self.header.set_markup(&format!(
             "{}  <span alpha=\"55%\">{}</span>",
             glib::markup_escape_text(&name_of(dir)),
             crate::util::format_size(total)
         ));
-        self.area.queue_draw();
+    }
+
+    /// Highlight the cell for `path` (driven by a hover in the browser).
+    pub fn set_hover(&self, path: Option<PathBuf>) {
+        self.area.set_hover(path);
+    }
+
+    /// Frame `dir` and show its children. A single-level parent/child move from
+    /// the previously-framed dir animates (zoom in/out); anything else swaps
+    /// instantly.
+    pub fn show(&self, dir: &Path) {
+        let old_dir = self.current.borrow().clone();
+        let old_nodes = self.area.nodes_snapshot();
+        let children = {
+            let mut sizes = self.sizes.borrow_mut();
+            compute_children(dir, &mut sizes)
+        };
+        let total: u64 = children.iter().map(|n| n.size as u64).sum();
+        self.set_header(dir, total);
+
+        // Re-entrant / live-refresh call for the dir we already frame: a single
+        // drill fires several selection updates (go_to *and* the column's
+        // selection echo both refresh the map), so a later same-dir call must
+        // refresh the cells without clobbering an in-flight zoom.
+        if old_dir.as_deref() == Some(dir) {
+            if self.area.imp().anim.borrow().is_none() {
+                self.area.set_nodes(children);
+            }
+            return;
+        }
+
+        // Classify the move against the previously-framed directory, and (if it's
+        // a single-level zoom) build the transition's cached layer textures. Needs
+        // the GSK renderer (available once realized) to rasterise to GPU textures.
+        let (w, h) = (self.area.width() as f64, self.area.height() as f64);
+        let renderer = self.area.native().and_then(|n| n.renderer());
+        let transition = match (&old_dir, renderer) {
+            (Some(old), Some(renderer)) if w > 1.0 && h > 1.0 && dir.parent() == Some(old.as_path()) => {
+                // Zoom in: old level is the context, new children the subject.
+                build_anim(true, &old_nodes, &children, dir, &renderer, w, h)
+            }
+            (Some(old), Some(renderer)) if w > 1.0 && h > 1.0 && old.parent() == Some(dir) => {
+                // Zoom out: new level is the context, old children the subject.
+                build_anim(false, &children, &old_nodes, old, &renderer, w, h)
+            }
+            _ => None,
+        };
+
+        self.area.set_nodes(children);
+        *self.current.borrow_mut() = Some(dir.to_path_buf());
+
+        match transition {
+            Some(a) => {
+                self.area.start_anim(a);
+                // reset() returns to the start without emitting `done` (so it
+                // can't clear the freshly-set transition), then play 0→1.
+                self.animation.reset();
+                self.animation.play();
+            }
+            None => self.area.clear_anim(),
+        }
+    }
+}
+
+/// Build a transition: locate the focal cell and rasterise both layers (text-
+/// free) plus the glow into GPU textures, once.
+fn build_anim(
+    zoom_in: bool,
+    context: &[Node],
+    subject: &[Node],
+    focal_path: &Path,
+    renderer: &gsk::Renderer,
+    w: f64,
+    h: f64,
+) -> Option<Anim> {
+    let inner = children_rect(w, h);
+    let context_layout = node_layout(context, inner);
+    let focal = context_layout
+        .iter()
+        .find(|(i, _)| context[*i].path == focal_path)
+        .map(|(_, r)| *r)?;
+    let subject_layout = node_layout(subject, inner);
+    Some(Anim {
+        context_tex: cells_texture(renderer, context, &context_layout, w, h),
+        subject_tex: cells_texture(renderer, subject, &subject_layout, w, h),
+        glow_tex: glow_texture(renderer, w, h),
+        inner,
+        focal,
+        w,
+        h,
+        zoom_in,
+        t: 0.0,
+    })
+}
+
+/// Rasterise a layer's squarified cells (fills + borders only — **no text**, so
+/// it scales cleanly and builds cheaply) into a GPU texture.
+fn cells_texture(
+    renderer: &gsk::Renderer,
+    nodes: &[Node],
+    layout: &[(usize, Rect)],
+    w: f64,
+    h: f64,
+) -> Option<gdk::Texture> {
+    let snapshot = gtk::Snapshot::new();
+    // GPU-native quads (no cairo bitmap → render_texture has nothing to upload):
+    // a dark base rect per cell with the fill inset 1px gives the cell border.
+    let border = gdk::RGBA::new(0.0, 0.0, 0.0, 0.5);
+    for (i, r) in layout {
+        let (red, green, blue) = color_for(&nodes[*i]);
+        snapshot.append_color(&border, &graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32));
+        if r.w > 2.0 && r.h > 2.0 {
+            let fill = gdk::RGBA::new(red as f32, green as f32, blue as f32, 1.0);
+            snapshot.append_color(
+                &fill,
+                &graphene::Rect::new(
+                    (r.x + 1.0) as f32,
+                    (r.y + 1.0) as f32,
+                    (r.w - 2.0) as f32,
+                    (r.h - 2.0) as f32,
+                ),
+            );
+        }
+    }
+    let node = snapshot.to_node()?;
+    Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
+}
+
+fn glow_texture(renderer: &gsk::Renderer, w: f64, h: f64) -> Option<gdk::Texture> {
+    let snapshot = gtk::Snapshot::new();
+    {
+        let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+        glow(&cr, w, h);
+    }
+    let node = snapshot.to_node()?;
+    Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
+}
+
+/// Static (no transition) draw: the settled level fills the children area.
+fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>, w: f64, h: f64) {
+    let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+    set_cell_font(&cr);
+    let inner = children_rect(w, h);
+    for (i, r) in node_layout(nodes, inner) {
+        draw_cell(&cr, &nodes[i], r, hover == Some(nodes[i].path.as_path()));
+    }
+    glow(&cr, w, h);
+}
+
+/// Transition draw: a single affine + opacity per layer, parameterised by
+/// `s` = subject-expansion (1 = subject fills viewport, 0 = collapsed into the
+/// focal cell). Both layers share the focal↔viewport camera, so they stay
+/// registered while the context scales+fades around the subject.
+fn render_transition(snapshot: &gtk::Snapshot, a: &Anim) {
+    let s = if a.zoom_in { a.t } else { 1.0 - a.t };
+    let (inner, focal) = (a.inner, a.focal);
+    let kx = focal.w / inner.w;
+    let ky = focal.h / inner.h;
+    let bounds = graphene::Rect::new(0.0, 0.0, a.w as f32, a.h as f32);
+
+    // Context: camera lerp(identity → focal-fills-viewport). At s=0 it's the
+    // untouched parent; at s=1 the focal cell has expanded to fill (siblings
+    // pushed beyond the edges). Fades out as the subject grows.
+    if let Some(tex) = &a.context_tex {
+        let sx = (1.0 - s) + s / kx;
+        let sy = (1.0 - s) + s / ky;
+        let tx = s * (inner.x - focal.x / kx);
+        let ty = s * (inner.y - focal.y / ky);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(tx as f32, ty as f32));
+        snapshot.scale(sx as f32, sy as f32);
+        snapshot.push_opacity(1.0 - s);
+        snapshot.append_texture(tex, &bounds);
+        snapshot.pop();
+        snapshot.restore();
+    }
+
+    // Subject: the inverse camera — at s=0 the child's full layout is compressed
+    // into the focal cell; at s=1 it fills the viewport. Fades in.
+    if let Some(tex) = &a.subject_tex {
+        let sx = (1.0 - s) * kx + s;
+        let sy = (1.0 - s) * ky + s;
+        let tx = (1.0 - s) * (focal.x - kx * inner.x);
+        let ty = (1.0 - s) * (focal.y - ky * inner.y);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(tx as f32, ty as f32));
+        snapshot.scale(sx as f32, sy as f32);
+        snapshot.push_opacity(s);
+        snapshot.append_texture(tex, &bounds);
+        snapshot.pop();
+        snapshot.restore();
+    }
+
+    // The glow frame stays put on top.
+    if let Some(tex) = &a.glow_tex {
+        snapshot.append_texture(tex, &bounds);
     }
 }
 
@@ -276,51 +611,46 @@ fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn draw(cr: &cairo::Context, w: f64, h: f64, nodes: &[Node], hover: Option<&Path>) {
+fn set_cell_font(cr: &cairo::Context) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(11.0);
+}
 
-    // Children fill the area; the framed dir's name + size live in the seam chrome.
-    let inner = children_rect(w, h);
-    for (i, r) in node_layout(nodes, inner) {
-        let node = &nodes[i];
-        let hovered = hover == Some(node.path.as_path());
-        let (mut red, mut green, mut blue) = color_for(node);
-        if hovered {
-            red = (red + 0.16).min(1.0);
-            green = (green + 0.16).min(1.0);
-            blue = (blue + 0.16).min(1.0);
-        }
-        cr.rectangle(r.x, r.y, r.w, r.h);
-        cr.set_source_rgb(red, green, blue);
-        let _ = cr.fill_preserve();
-        if hovered {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
-            cr.set_line_width(2.0);
-        } else {
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-            cr.set_line_width(1.0);
-        }
-        let _ = cr.stroke();
-
-        if r.w > 30.0 && r.h > 14.0 {
-            cr.save().ok();
-            cr.rectangle(r.x, r.y, r.w, r.h);
-            cr.clip();
-            cr.set_source_rgb(0.97, 0.97, 0.97);
-            cr.move_to(r.x + 5.0, r.y + 12.0);
-            let _ = cr.show_text(&node.name);
-            if r.h > 32.0 {
-                cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
-                cr.move_to(r.x + 5.0, r.y + 26.0);
-                let _ = cr.show_text(&crate::util::format_size(node.size as u64));
-            }
-            cr.restore().ok();
-        }
+/// Draw one cell (fill + border + name/size label) into `r`. Used for the static
+/// (settled) map; animation layers are built from GSK color nodes (text-free).
+fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool) {
+    let (mut red, mut green, mut blue) = color_for(node);
+    if hovered {
+        red = (red + 0.16).min(1.0);
+        green = (green + 0.16).min(1.0);
+        blue = (blue + 0.16).min(1.0);
     }
+    cr.rectangle(r.x, r.y, r.w, r.h);
+    cr.set_source_rgb(red, green, blue);
+    let _ = cr.fill_preserve();
+    if hovered {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
+        cr.set_line_width(2.0);
+    } else {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+        cr.set_line_width(1.0);
+    }
+    let _ = cr.stroke();
 
-    // Selection glow: the frame is the current (selected) directory.
-    glow(cr, w, h);
+    if r.w > 30.0 && r.h > 14.0 {
+        cr.save().ok();
+        cr.rectangle(r.x, r.y, r.w, r.h);
+        cr.clip();
+        cr.set_source_rgb(0.97, 0.97, 0.97);
+        cr.move_to(r.x + 5.0, r.y + 12.0);
+        let _ = cr.show_text(&node.name);
+        if r.h > 32.0 {
+            cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
+            cr.move_to(r.x + 5.0, r.y + 26.0);
+            let _ = cr.show_text(&crate::util::format_size(node.size as u64));
+        }
+        cr.restore().ok();
+    }
 }
 
 /// A soft accent glow around the frame — marks it as the current selection.

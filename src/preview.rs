@@ -66,6 +66,9 @@ impl SimpleComponent for Preview {
     ) -> ComponentParts<Self> {
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
+        // Fill the pane vertically (in the treemap build the preview is the whole
+        // bottom pane, not a short column strip).
+        stack.set_vexpand(true);
 
         let picture = gtk::Picture::new();
         stack.add_named(&picture, Some("image"));
@@ -117,6 +120,9 @@ impl SimpleComponent for Preview {
 
         // Metadata on top, content below; the whole thing scrolls vertically.
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // Stretch to the viewport so the content stack fills the pane height
+        // (the scrolled window still scrolls when content is taller).
+        content.set_vexpand(true);
         content.append(&meta);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(&stack);
