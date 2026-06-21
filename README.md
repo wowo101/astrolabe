@@ -155,7 +155,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
       Opt-in; injects Starship config.
 
 **Phase 3 — Polish & feel**
+- [x] **Ownership / sudo awareness**: items the current user can't write show a **padlock** in the
+      browser (via gio `access::can-write`) — a heads-up that operations will need elevated rights.
+- [x] The map's **bottom corners are rounded** to match the window (radius from niri's
+      `geometry-corner-radius`, else 12px).
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.
+- [ ] Preview: **pinch-to-zoom** for images (and other zoomable media).
 - [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.

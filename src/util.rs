@@ -5,7 +5,8 @@ use relm4::gtk::{gio, prelude::*};
 /// Attributes requested for directory listings. Kept in one place so the column
 /// view and anything reading those items agree on what's available.
 pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::icon,\
-standard::type,standard::is-symlink,standard::is-hidden,standard::content-type,standard::size";
+standard::type,standard::is-symlink,standard::is-hidden,standard::content-type,standard::size,\
+access::can-write,owner::user";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it
 /// as the synthetic `"standard::file"` attribute on each `GFileInfo`.

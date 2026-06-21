@@ -184,13 +184,17 @@ impl FactoryComponent for Column {
             let label = gtk::Label::builder()
                 .ellipsize(pango::EllipsizeMode::Middle)
                 .xalign(0.0)
-                .build();
-            let arrow = gtk::Image::builder()
-                .halign(gtk::Align::End)
                 .hexpand(true)
                 .build();
+            // Lock badge for items the current user can't write (needs sudo).
+            let lock = gtk::Image::builder()
+                .tooltip_text("Read-only — modifying this needs elevated permissions (sudo)")
+                .build();
+            lock.add_css_class("dim-label");
+            let arrow = gtk::Image::builder().halign(gtk::Align::End).build();
             row.append(&icon);
             row.append(&label);
+            row.append(&lock);
             row.append(&arrow);
             item.set_child(Some(&row));
 
@@ -291,12 +295,21 @@ impl FactoryComponent for Column {
             let row = item.child().and_downcast::<gtk::Box>().unwrap();
             let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
             let label = icon.next_sibling().and_downcast::<gtk::Label>().unwrap();
-            let arrow = label.next_sibling().and_downcast::<gtk::Image>().unwrap();
+            let lock = label.next_sibling().and_downcast::<gtk::Image>().unwrap();
+            let arrow = lock.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
             if let Some(gicon) = info.icon() {
                 icon.set_from_gicon(&gicon);
             }
             label.set_label(&info.display_name());
+            // A padlock when the current user can't write it (operations need sudo).
+            let writable =
+                !info.has_attribute("access::can-write") || info.boolean("access::can-write");
+            if writable {
+                lock.set_icon_name(None);
+            } else {
+                lock.set_icon_name(Some("changes-prevent-symbolic"));
+            }
             if info.file_type() == gio::FileType::Directory {
                 arrow.set_icon_name(Some("go-next-symbolic"));
             } else {

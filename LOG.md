@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Feedback round: ownership lock, rounded map corners, multiselect fix
+
+Three from testing:
+
+- **Multiselect-during-zoom fix.** Multi-selecting while a zoom animation was in flight showed the
+  transition (which ignores the selection set + overlay) until it finished, so the highlight/summary
+  appeared late — the intermittent "first click highlights but no summary". A selection is a
+  settled-state highlight, so `set_selection` now cancels any running zoom and renders immediately.
+- **Ownership / sudo awareness.** Items the current user can't write show a **padlock** in the
+  browser rows, via gio's `access::can-write` (added to `DIR_ATTRS`) — gio resolves real access
+  (owner/perms/uid) for us, so no new deps and it covers files *and* folders. The right hook for the
+  coming actions work (you'll know before acting whether you need elevated rights).
+- **Rounded map corners.** The map sits at the window's bottom edge, so its bottom corners are now
+  clipped to a rounded rect (`push_rounded_clip` in the GSK snapshot) matching the window — radius
+  read from niri's `geometry-corner-radius`, else 12px (GTK4's own default isn't readily queryable).
+
+Still open from this round: **pinch-to-zoom** in the image preview (a non-trivial `gtk::Picture`
+zoom/scroll interaction — deferred to its own pass).
+
+---
+
 ## 2026-06-21 — Off-thread `du` sizing
 
 The treemap sized directories with a synchronous recursive walk in `show()`. Because the walk

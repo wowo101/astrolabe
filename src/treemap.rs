@@ -90,6 +90,8 @@ mod imp {
         pub(super) overlay: RefCell<Option<String>>,
         /// A whole-pane message (e.g. "Computing…") shown instead of cells.
         pub(super) message: RefCell<Option<String>>,
+        /// Radius of the map's bottom corners (matches the window's rounding).
+        pub(super) corner_radius: Cell<f64>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
     }
@@ -111,6 +113,23 @@ mod imp {
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
+
+            // Round the bottom corners to match the window (the map sits at the
+            // window's bottom edge). Clip the GSK content so cells/animation honour it.
+            let radius = self.corner_radius.get();
+            let clipped = radius > 0.0;
+            if clipped {
+                let r = radius as f32;
+                let rrect = gsk::RoundedRect::new(
+                    graphene::Rect::new(0.0, 0.0, w as f32, h as f32),
+                    graphene::Size::new(0.0, 0.0),
+                    graphene::Size::new(0.0, 0.0),
+                    graphene::Size::new(r, r),
+                    graphene::Size::new(r, r),
+                );
+                snapshot.push_rounded_clip(&rrect);
+            }
+
             if let Some(a) = self.anim.borrow().as_ref() {
                 render_transition(snapshot, a);
             } else if let Some(msg) = self.message.borrow().as_deref() {
@@ -125,6 +144,10 @@ mod imp {
                     w,
                     h,
                 );
+            }
+
+            if clipped {
+                snapshot.pop();
             }
         }
     }
@@ -157,6 +180,11 @@ impl MapArea {
         self.queue_draw();
     }
 
+    fn set_corner_radius(&self, radius: f64) {
+        self.imp().corner_radius.set(radius);
+        self.queue_draw();
+    }
+
     /// Update hover; returns whether it changed (so the caller can notify).
     fn set_hover(&self, path: Option<PathBuf>) -> bool {
         let changed = *self.imp().hover.borrow() != path;
@@ -168,6 +196,12 @@ impl MapArea {
     }
 
     fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
+        // A multi-selection is a settled-state highlight: cancel any in-flight
+        // zoom so it renders immediately (the transition draw ignores the set,
+        // which otherwise made the highlight/overlay appear late on a fast click).
+        if !paths.is_empty() {
+            *self.imp().anim.borrow_mut() = None;
+        }
         *self.imp().selection.borrow_mut() = paths.into_iter().collect();
         *self.imp().overlay.borrow_mut() = overlay;
         self.queue_draw();
@@ -218,6 +252,7 @@ impl Treemap {
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.add_css_class("treemap");
+        area.set_corner_radius(window_corner_radius());
 
         // Warm the render-to-texture pipeline at realize: the *first* render_texture
         // in the process pays a one-time ~80ms GPU/shader warmup, which would
@@ -674,6 +709,30 @@ fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// The window's corner radius for rounding the map's bottom corners: read niri's
+/// `geometry-corner-radius` if present, else 12px (GTK4/Adwaita isn't readily
+/// queryable, and 12 matches its default closely enough).
+fn window_corner_radius() -> f64 {
+    const FALLBACK: f64 = 12.0;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|c| c.join("niri").join("config.kdl"));
+    let Some(path) = config else {
+        return FALLBACK;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return FALLBACK;
+    };
+    // First `geometry-corner-radius <n> ...` wins (best-effort; rules can vary).
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("geometry-corner-radius"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .find_map(|tok| tok.parse::<f64>().ok())
+        .filter(|r| *r >= 0.0)
+        .unwrap_or(FALLBACK)
 }
 
 /// Build the child cells for `dir` from **already-cached** directory sizes
