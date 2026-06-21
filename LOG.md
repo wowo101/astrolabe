@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Revert custom toggle styling → standard component (HIG)
+
+The accent/dim styling was *worse*. Pulled it out and went back to the **standard** GtkToggleButton in
+a **linked** header-bar group, with no custom CSS — the conventional GNOME pattern. Per the
+[GNOME HIG buttons page](https://developer.gnome.org/hig/patterns/controls/buttons.html), a toggle's
+state is the theme's **"pushed in" (set) / "popped out" (unset)**, and *"linked toggle buttons are
+primarily used to fit an option into a relatively short space, such as a list row or header bar"* —
+exactly this case. Which layer gave: the **design** (custom styling was the wrong call; the standard
+component conveys state conventionally — don't repaint it).
+
+---
+
 ## 2026-06-21 — View-toggle state legibility
 
 Feedback: an *inactive* (dark/flat) toggle read like a *pressed* (active) one — the default

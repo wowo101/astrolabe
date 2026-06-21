@@ -75,21 +75,6 @@
     padding: 12px;
 }
 
-/* View toggles (header, right): make the active state unambiguous — an active
-   toggle is accent-coloured ("lit"), an inactive one is dimmed, so "off" never
-   reads as a pressed/dark button. */
-.view-toggles > button {
-    opacity: 0.55;
-}
-.view-toggles > button:hover {
-    opacity: 0.85;
-}
-.view-toggles > button:checked {
-    opacity: 1;
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
-}
-
 /* Action bar — the leftmost group in the header bar (on standard chrome,
    continuous with the title bar). It governs everything below (starting with
    navigation). Flat icon buttons; a thin rule groups nav vs. object actions. */

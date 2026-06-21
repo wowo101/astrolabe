@@ -522,16 +522,17 @@ impl SimpleComponent for App {
 
                 #[name = "header_bar"]
                 adw::HeaderBar {
-                    // One linked group of icon toggles for the view, ordered to
-                    // mirror the window top→bottom (console, treemap) then the
-                    // content option (show hidden). Populated at runtime so the
+                    // Linked toggle buttons are the conventional header-bar pattern
+                    // for a few related view options (GNOME HIG). Ordered to mirror
+                    // the window top→bottom (console, treemap) then the content
+                    // option (show hidden). State is the standard pushed-in/
+                    // popped-out — no custom styling. Populated at runtime so the
                     // toggles can be feature-gated.
                     #[name = "view_controls"]
                     pack_end = &gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_valign: gtk::Align::Center,
                         add_css_class: "linked",
-                        add_css_class: "view-toggles",
                     },
                 },
 
