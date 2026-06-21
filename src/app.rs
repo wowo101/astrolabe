@@ -820,8 +820,15 @@ impl SimpleComponent for App {
                 } else if is_dir {
                     // A child directory → drill in (the map zooms).
                     self.go_to(&path, &sender);
+                } else {
+                    // A file cell → preview it (mirrors selecting it in the
+                    // browser): show the preview pane and highlight the row in the
+                    // current dir's column so the map and browser stay in sync.
+                    self.preview.emit(PreviewMsg::Show(gio::File::for_path(&path)));
+                    self.show_preview_pane();
+                    let last = self.columns.len().saturating_sub(1);
+                    self.columns.send(last, ColumnInput::SelectChild(path.clone()));
                 }
-                // File interaction (select/dive) is a follow-up.
             }
         }
     }

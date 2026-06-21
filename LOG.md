@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — File interaction in the map
+
+Clicking a file cell now previews it, completing the bottom-pane model (map for a directory, preview
+for a file) from the map side. The `TreemapActivate` file branch (previously a no-op) shows the
+preview pane for the file and sends `SelectChild` to the current dir's column so the browser
+highlights the same row — the map and browser stay mirrored (P7). Consistent with a browser
+file-selection, just initiated from the map. (Trade-off inherent to the single-pane model: previewing
+a file replaces the map until you select a directory again — accepted when we chose the shared pane.)
+
+---
+
 ## 2026-06-21 — Treemap dir/file marker (chevron on directories)
 
 You couldn't tell a folder from a file in the map without glancing at the columns. Considered two

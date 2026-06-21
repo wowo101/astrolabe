@@ -183,8 +183,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] An empty directory (no mappable content) shows an **"Empty"** message in the map.
 - [x] **Directory cells carry a "›"** (top-right) — the browser's drill affordance, so you can tell
       a folder from a file in the map without glancing at the columns; files are unmarked.
-- [ ] Next: file interaction *in* the map (click a file cell → preview it), the multiselect↔map tie,
-      and off-thread sizing. **These two complete the map feature.**
+- [x] **File interaction in the map**: clicking a file cell shows its preview in the bottom pane and
+      highlights the row in the browser (mirrors selecting it in a column).
+- [ ] Next: the **multiselect↔map tie** (P6) — which completes the map feature. Then off-thread `du`
+      sizing.
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
