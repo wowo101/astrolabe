@@ -167,7 +167,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       graphs), search, bookmarks.
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
-      once**. A **zoomable single-level** map: the current directory is a glowing frame + its
+      once**. A **zoomable single-level** map: the current directory (named in the header) + its
       children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa.

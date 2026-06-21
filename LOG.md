@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Window stopped growing with path depth; drop the treemap glow
+
+Reported as "the window expands when the *columns* exceed its width — should scroll instead." But
+measuring the widgets' requested widths at a deep path proved otherwise: `columns_scroller`
+min/nat = **58** (it already collapses and scrolls), while the **powerline** min = **735** and
+growing — the path **breadcrumb** is a plain box whose *minimum* is the sum of its segments, so the
+window can't be narrower and the WM grows it. The columns and breadcrumb both grow with depth, hence
+the misattribution. Fix: put the breadcrumb in a horizontal `ScrolledWindow` (policy `External` — no
+visible bar) auto-scrolled to the deepest segment, so its min collapses; powerline min dropped to
+307 (the *static* git/runtime/clock group) and no longer tracks depth. Also set the columns
+scroller's `propagate-natural-width = false` explicitly (defensive — it already measured small).
+
+Dropped the treemap's blue selection **glow** (the framed dir is named in the header; the glow was
+redundant chrome) and removed the 3px inset it required, so cells fill the pane edge-to-edge.
+
+---
+
 ## 2026-06-21 — Treemap animated zoom (GPU), bottom-pane file preview, ascend
 
 The big motion piece, rebuilt from the reverted attempt — plus two changes it pulled in.

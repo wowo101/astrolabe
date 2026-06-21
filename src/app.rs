@@ -265,6 +265,10 @@ impl SimpleComponent for App {
                     set_hexpand: true,
                     set_hscrollbar_policy: gtk::PolicyType::Automatic,
                     set_vscrollbar_policy: gtk::PolicyType::Never,
+                    // Don't let the open columns' total width drive the window's
+                    // preferred width (the WM would grow the window to fit); the
+                    // pane scrolls horizontally instead.
+                    set_propagate_natural_width: false,
 
                     #[name = "stack_box"]
                     gtk::Box {

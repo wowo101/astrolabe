@@ -1,11 +1,11 @@
 //! Treemap view (the `treemap` feature) — the "insight" faculty (DESIGN.md P7).
 //!
-//! A zoomable, single-level map: it shows **one directory as a glowing frame and
-//! its children** (area ∝ disk usage). Clicking a child directory zooms in (it
-//! becomes the new frame); clicking the frame itself goes up a level. The
-//! browser carries the deeper hierarchy, so the map stays one level deep instead
-//! of nesting many — the standard zoomable-treemap interaction. The map is
-//! synced to the browser selection.
+//! A zoomable, single-level map: it shows **one directory's children** (area ∝
+//! disk usage), named in the header above. Clicking a child directory zooms in
+//! (it becomes the framed dir); clicking the header (or empty space) goes up a
+//! level. The browser carries the deeper hierarchy, so the map stays one level
+//! deep instead of nesting many — the standard zoomable-treemap interaction. The
+//! map is synced to the browser selection.
 //!
 //! **Zoom is animated** on single-level parent↔child moves, as a *two-layer
 //! camera*: the child's children (the "subject") and the parent level (the
@@ -67,7 +67,6 @@ impl Rect {
 struct Anim {
     context_tex: Option<gdk::Texture>,
     subject_tex: Option<gdk::Texture>,
-    glow_tex: Option<gdk::Texture>,
     inner: Rect,
     focal: Rect,
     w: f64,
@@ -398,7 +397,7 @@ impl Treemap {
 }
 
 /// Build a transition: locate the focal cell and rasterise both layers (text-
-/// free) plus the glow into GPU textures, once.
+/// free) into GPU textures, once.
 fn build_anim(
     zoom_in: bool,
     context: &[Node],
@@ -418,7 +417,6 @@ fn build_anim(
     Some(Anim {
         context_tex: cells_texture(renderer, context, &context_layout, w, h),
         subject_tex: cells_texture(renderer, subject, &subject_layout, w, h),
-        glow_tex: glow_texture(renderer, w, h),
         inner,
         focal,
         w,
@@ -461,16 +459,6 @@ fn cells_texture(
     Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
 }
 
-fn glow_texture(renderer: &gsk::Renderer, w: f64, h: f64) -> Option<gdk::Texture> {
-    let snapshot = gtk::Snapshot::new();
-    {
-        let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
-        glow(&cr, w, h);
-    }
-    let node = snapshot.to_node()?;
-    Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
-}
-
 /// Static (no transition) draw: the settled level fills the children area.
 fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>, w: f64, h: f64) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
@@ -479,7 +467,6 @@ fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>,
     for (i, r) in node_layout(nodes, inner) {
         draw_cell(&cr, &nodes[i], r, hover == Some(nodes[i].path.as_path()));
     }
-    glow(&cr, w, h);
 }
 
 /// Transition draw: a single affine + opacity per layer, parameterised by
@@ -524,11 +511,6 @@ fn render_transition(snapshot: &gtk::Snapshot, a: &Anim) {
         snapshot.append_texture(tex, &bounds);
         snapshot.pop();
         snapshot.restore();
-    }
-
-    // The glow frame stays put on top.
-    if let Some(tex) = &a.glow_tex {
-        snapshot.append_texture(tex, &bounds);
     }
 }
 
@@ -592,14 +574,13 @@ fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
     total
 }
 
-/// The children area (below the title strip), where child rectangles live.
+/// The children area — the cells fill the whole drawing area.
 fn children_rect(w: f64, h: f64) -> Rect {
-    // Small inset so the glow border doesn't overlap the cells.
     Rect {
-        x: 3.0,
-        y: 3.0,
-        w: w - 6.0,
-        h: h - 6.0,
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
     }
 }
 
@@ -650,16 +631,6 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool) {
             let _ = cr.show_text(&crate::util::format_size(node.size as u64));
         }
         cr.restore().ok();
-    }
-}
-
-/// A soft accent glow around the frame — marks it as the current selection.
-fn glow(cr: &cairo::Context, w: f64, h: f64) {
-    for (inset, width, alpha) in [(3.0, 6.0, 0.10), (1.5, 3.0, 0.20), (0.75, 1.5, 0.55)] {
-        cr.rectangle(inset, inset, w - 2.0 * inset, h - 2.0 * inset);
-        cr.set_source_rgba(0.36, 0.60, 1.0, alpha);
-        cr.set_line_width(width);
-        let _ = cr.stroke();
     }
 }
 

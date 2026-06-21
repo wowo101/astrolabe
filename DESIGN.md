@@ -116,8 +116,8 @@ file-preview chrome** — a file is no longer a half-column of metadata; it's th
 **Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item
 fails — a big sibling crowds the highlighted small one to invisibility. A *nested* window of
 several levels was tried and dropped (too many levels open at once, and it reads as clutter).
-Settled on the **standard zoomable treemap**: show one directory as a glowing frame + its
-children; click a child dir to zoom in (it becomes the frame), click the frame to go up. The
+Settled on the **standard zoomable treemap**: show one directory (named in the header) + its
+children; click a child dir to zoom in (it becomes the framed dir), click the header to go up. The
 browser carries the deeper hierarchy, so map and browser mirror each other one level at a time.
 
 **The zoom is animated as a two-layer camera.** The reshaping must be *legible*, and it must be
@@ -130,8 +130,8 @@ change per frame), each is rasterised **once** to a GPU texture and re-composite
 native-feel motion (P1) without re-laying-out or re-rasterising. Labels are dropped during the
 morph (they'd distort under scale and aren't legible mid-flight); they return on the settled frame.
 
-*Status:* **implemented** — third pane, on by default, synced to the browser; glowing frame +
-squarified children (cached recursive `du`); drill on a child, go up via the frame or its header;
+*Status:* **implemented** — third pane, on by default, synced to the browser; the framed dir named
+in the header + squarified children (cached recursive `du`); drill on a child, go up via the header;
 animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; and the bottom pane swaps to
 the file preview when a file is selected. Next: file interaction *in* the map + the multiselect
 set-tie (P6). Dynamic-range failure persists (a dominant child fills the level) — zoom/drill cope;

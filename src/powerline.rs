@@ -54,12 +54,22 @@ impl Powerline {
         widget.add_css_class("breadcrumb");
         widget.add_css_class("powerline");
 
+        // The breadcrumb lives in a horizontal scroller so its (growing) width
+        // never forces the window wider — it scrolls instead, auto-scrolled to the
+        // deepest segment (the current dir). hexpand fills the middle, pushing the
+        // right-hand status group to the edge (replacing the old spacer).
         let path_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        widget.append(&path_box);
-
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        widget.append(&spacer);
+        let path_scroller = gtk::ScrolledWindow::new();
+        path_scroller.set_child(Some(&path_box));
+        path_scroller.set_hscrollbar_policy(gtk::PolicyType::External);
+        path_scroller.set_vscrollbar_policy(gtk::PolicyType::Never);
+        path_scroller.set_propagate_natural_width(false);
+        path_scroller.set_hexpand(true);
+        path_scroller.hadjustment().connect_notify_local(Some("upper"), |adj, _| {
+            let adj = adj.clone();
+            glib::idle_add_local_once(move || adj.set_value(adj.upper()));
+        });
+        widget.append(&path_scroller);
 
         let cap = gtk::Label::new(Some(CAP));
         cap.add_css_class("pl-cap");
