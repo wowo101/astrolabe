@@ -58,6 +58,10 @@ pub struct App {
     /// The header toggle for the history layer (so sending a command can open it).
     #[cfg(feature = "console")]
     history_toggle: Option<gtk::ToggleButton>,
+    /// Whether `mise` is on PATH — if so, commands run through `mise exec` to pick
+    /// up each directory's declared env (matching a real terminal there).
+    #[cfg(feature = "console")]
+    mise_env: bool,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -403,6 +407,8 @@ impl SimpleComponent for App {
             contexts: crate::context::Contexts::new(),
             #[cfg(feature = "console")]
             history_toggle: None,
+            #[cfg(feature = "console")]
+            mise_env: mise_on_path(),
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -805,23 +811,46 @@ impl SimpleComponent for App {
                     gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
                 );
                 launcher.set_cwd(&cwd);
-                // Apply the directory's context env (inherited down the tree) onto
-                // the launcher, which already inherits the process env.
-                for (key, value) in self.contexts.overrides_for(&cwd) {
-                    match value {
-                        Some(v) => launcher.setenv(
-                            std::ffi::OsStr::new(key),
-                            std::ffi::OsStr::new(v),
-                            true,
-                        ),
-                        None => launcher.unsetenv(std::ffi::OsStr::new(key)),
+
+                // Build the argv. With mise, run via `mise exec` so the command
+                // gets *this directory's* declared env (like a real terminal here);
+                // our session overrides go on top via `env` so they still win.
+                // Without mise, apply overrides to the launcher and run sh directly.
+                let overrides = self.contexts.overrides_for(&cwd);
+                let mut argv: Vec<std::ffi::OsString> = Vec::new();
+                if self.mise_env {
+                    argv.extend(["mise".into(), "exec".into(), "--".into()]);
+                    if !overrides.is_empty() {
+                        argv.push("env".into());
+                        for (key, value) in &overrides {
+                            match value {
+                                Some(v) => argv.push(format!("{key}={v}").into()),
+                                None => {
+                                    argv.push("-u".into());
+                                    argv.push((*key).into());
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (key, value) in &overrides {
+                        match value {
+                            Some(v) => launcher.setenv(
+                                std::ffi::OsStr::new(key),
+                                std::ffi::OsStr::new(v),
+                                true,
+                            ),
+                            None => launcher.unsetenv(std::ffi::OsStr::new(key)),
+                        }
                     }
                 }
-                match launcher.spawn(&[
-                    std::ffi::OsStr::new("sh"),
-                    std::ffi::OsStr::new("-c"),
-                    std::ffi::OsStr::new(&cmd),
-                ]) {
+                argv.extend([
+                    "sh".into(),
+                    "-c".into(),
+                    std::ffi::OsString::from(&cmd),
+                ]);
+                let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| s.as_os_str()).collect();
+                match launcher.spawn(&argv) {
                     Ok(proc) => match proc.stdout_pipe() {
                         Some(stdout) => {
                             let input = sender.input_sender().clone();
@@ -908,6 +937,15 @@ impl SimpleComponent for App {
             }
         }
     }
+}
+
+/// Whether `mise` is on PATH (commands run through `mise exec` for per-directory
+/// declared env when it is).
+#[cfg(feature = "console")]
+fn mise_on_path() -> bool {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).any(|dir| dir.join("mise").is_file()))
+        .unwrap_or(false)
 }
 
 /// Recognise a `cd` command and resolve its target against `cwd`, so the

@@ -209,8 +209,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
 - [x] **Per-directory env contexts** (`context.rs`): `export`/`unset`/bare `NAME=VALUE` fold into the
       directory's context instead of running (each command is its own `sh -c`); env **inherits down**
-      the tree (deeper wins), values are `$var`-expanded at set-time. A seam for a future
-      continuously-existing-shell backend. (Per-directory *history* is next.)
+      the tree (deeper wins), values are `$var`-expanded at set-time. Interactive `export` is
+      session-local (like a terminal). Commands also run through **`mise exec`** so they pick up the
+      directory's **declared** env (matching a real terminal there); session overrides layer on top
+      via `env`. A seam for a future continuously-existing-shell backend. (Per-directory *history* is next.)
 - [x] Execution (app-owned cwd): each command runs once via
       `gio::Subprocess` (async on the main loop) in the navigator's current dir; **output streams
       live** into the transcript (stdout + merged stderr, read in chunks and ANSI-stripped) so

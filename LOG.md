@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Commands read each directory's declared (mise) env
+
+Clarified the env question: environment is per-process, so nothing — not our env-map, not a persistent
+shell — makes a variable visible to a *separately* launched terminal (sibling processes never share
+env; an interactive `export` is session-local everywhere). The real "directory env other tools see"
+is **declared, file-based** env (direnv `.envrc` / mise `[env]`). The genuine gap: our commands
+inherited the *app's launch* env, not the *target directory's* declared env, so a command in another
+project didn't match a real terminal there.
+
+Decision: **read declared env** (no writing, no faking). Implementation (mise is guaranteed — the app
+launches via `mise run`; no direnv present here): run each command through `mise exec` with cwd = the
+command's dir, so it picks up that directory's mise env; our session overrides go **on top** via
+`env KEY=VAL` / `env -u KEY` so they still win. Verified: `mise exec -- env FOO=session sh -c …`
+shows both the mise-declared vars and `FOO`, and a session override beats mise's declared value.
+Falls back to plain `sh -c` + launcher `setenv` when mise isn't on PATH. Interactive `export` stays
+session-local (correct). Continuously-existing shells remain a separate future axis (functions/aliases).
+
+---
+
 ## 2026-06-21 — Console: open history on send
 
 Sending a command now opens the (closable) history layer if it was collapsed, so output is visible
