@@ -212,7 +212,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       the tree (deeper wins), values are `$var`-expanded at set-time. Interactive `export` is
       session-local (like a terminal). Commands also run through **`mise exec`** so they pick up the
       directory's **declared** env (matching a real terminal there); session overrides layer on top
-      via `env`. A seam for a future continuously-existing-shell backend. (Per-directory *history* is next.)
+      via `env`. A seam for a future continuously-existing-shell backend.
+- [x] **Per-directory history**: each directory keeps its own transcript; navigating swaps it (its
+      widget, so already-rendered output is untouched), with a faint "No history in this directory
+      yet." in unvisited dirs. Together with the env contexts, navigating *is* switching contexts.
 - [x] Execution (app-owned cwd): each command runs once via
       `gio::Subprocess` (async on the main loop) in the navigator's current dir; **output streams
       live** into the transcript (stdout + merged stderr, read in chunks and ANSI-stripped) so

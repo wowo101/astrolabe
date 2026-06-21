@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Actions, increment 2b: per-directory command history
+
+Each directory now keeps its own transcript, completing "navigating between contexts" (env + history).
+Chose the **widget-swap** model over store-as-data-and-rebuild: the console holds a
+`HashMap<PathBuf, Transcript>` (each a transcript `Box` + its "no history yet" hint + live
+output block) and swaps the scroller's child on `set_dir`; the widgets *are* the history, so
+already-rendered output is never re-rendered (keeps the stable-transcript property for free).
+`append_command`/`stream_output`/`finish_output` operate on the current directory's transcript via a
+`with_current` helper. `App::rebuild_breadcrumb` (called on every nav change, and at init) drives
+`console.set_dir(deepest)`; unvisited dirs show a faint "No history in this directory yet." Evolves
+DESIGN P4: from "stateless per-command" to "each directory is a context" (env + history; still no
+persistent shell process, which stays a future backend behind the `Context` seam).
+
+---
+
 ## 2026-06-21 — Empty space past the columns reads as column area
 
 When the open columns don't fill the window width, the leftover space showed the *window* (chrome)

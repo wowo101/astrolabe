@@ -8,23 +8,34 @@
 //! and their output are appended to the transcript.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use relm4::gtk::{self, gdk, glib, prelude::*};
 
 /// Height of the (revealable) transcript area; the command line sits below it.
 const TRANSCRIPT_HEIGHT: i32 = 280;
 
+/// One directory's transcript: its widget, the "no history yet" hint, and the
+/// running command's live output block (label + raw accumulated text — trailing
+/// newlines are held back so the transcript only ever grows).
+struct Transcript {
+    container: gtk::Box,
+    hint: gtk::Label,
+    current_output: Option<(gtk::Label, String)>,
+}
+
 pub struct Console {
     pub widget: gtk::Box,
     pub input: gtk::TextView,
-    /// Wraps the transcript so opening/closing the history animates (slide).
+    /// Wraps the scroller so opening/closing the history animates (slide).
     revealer: gtk::Revealer,
-    transcript: gtk::Box,
-    hint: gtk::Label,
-    /// The running command's output block — its label plus the raw accumulated
-    /// text. The label shows the text with trailing newlines held back, so the
-    /// transcript only ever grows (no post-hoc trim that would shift content).
-    current_output: RefCell<Option<(gtk::Label, String)>>,
+    /// Shows the current directory's transcript (its child swaps on navigation).
+    scroller: gtk::ScrolledWindow,
+    /// Per-directory transcripts — navigating switches which one is shown.
+    transcripts: RefCell<HashMap<PathBuf, Transcript>>,
+    /// The directory whose transcript is currently shown.
+    current: RefCell<Option<PathBuf>>,
 }
 
 impl Console {
@@ -38,26 +49,13 @@ impl Console {
         // history opening/closing animates rather than snapping.
         widget.set_vexpand(false);
 
-        // History transcript — entries are bottom-anchored via a vexpanding
-        // spacer, so they sit just above the bar and grow upward (chat-style).
+        // History transcript — the current directory's transcript is shown here;
+        // its child swaps on navigation (per-directory history). Entries are
+        // bottom-anchored via a vexpanding spacer (chat-style).
         let scroller = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
-        let transcript = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        transcript.set_vexpand(true);
-        // Horizontal inset so entry `❯` carets line up with the input prompt.
-        transcript.add_css_class("console-transcript");
-        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        spacer.set_vexpand(true);
-        transcript.append(&spacer);
-        let hint = gtk::Label::builder()
-            .label("Run a command — output appears here, files update below.")
-            .halign(gtk::Align::Start)
-            .build();
-        hint.add_css_class("console-hint");
-        transcript.append(&hint);
-        scroller.set_child(Some(&transcript));
         scroller.set_height_request(TRANSCRIPT_HEIGHT);
         // The revealer animates the transcript in/out (the command line stays).
         let revealer = gtk::Revealer::builder()
@@ -133,29 +131,59 @@ impl Console {
             widget,
             input,
             revealer,
-            transcript,
-            hint,
-            current_output: RefCell::new(None),
+            scroller,
+            transcripts: RefCell::new(HashMap::new()),
+            current: RefCell::new(None),
         }
     }
 
-    /// Append the submitted command line (the `❯ …` echo).
-    pub fn append_command(&self, command: &str) {
-        let label = entry_label(&format!("❯ {command}"));
-        label.add_css_class("console-cmd");
-        self.push(&label);
+    /// Show `dir`'s transcript (creating an empty one — with the "no history yet"
+    /// hint — on first visit). Navigating between directories is switching here.
+    pub fn set_dir(&self, dir: &Path) {
+        if self.current.borrow().as_deref() == Some(dir) {
+            return;
+        }
+        {
+            let mut transcripts = self.transcripts.borrow_mut();
+            let transcript = transcripts
+                .entry(dir.to_path_buf())
+                .or_insert_with(make_transcript);
+            self.scroller.set_child(Some(&transcript.container));
+        }
+        *self.current.borrow_mut() = Some(dir.to_path_buf());
     }
 
-    /// Append a command's output (skipped if empty). For one-shot text (e.g. an
-    /// error line); live command output uses `stream_output`/`finish_output`.
+    /// Run `f` on the current directory's transcript, if any.
+    fn with_current<R>(&self, f: impl FnOnce(&mut Transcript) -> R) -> Option<R> {
+        let dir = self.current.borrow().clone()?;
+        let mut transcripts = self.transcripts.borrow_mut();
+        transcripts.get_mut(&dir).map(f)
+    }
+
+    /// Append the submitted command line (the `❯ …` echo) to the current dir's
+    /// transcript.
+    pub fn append_command(&self, command: &str) {
+        self.with_current(|t| {
+            t.drop_hint();
+            let label = entry_label(&format!("❯ {command}"));
+            label.add_css_class("console-cmd");
+            t.container.append(&label);
+        });
+    }
+
+    /// Append one-shot output text (e.g. an error line); live command output uses
+    /// `stream_output`/`finish_output`.
     pub fn append_output(&self, text: &str) {
         let text = text.trim_end();
         if text.is_empty() {
             return;
         }
-        let label = entry_label(text);
-        label.add_css_class("console-out");
-        self.push(&label);
+        self.with_current(|t| {
+            t.drop_hint();
+            let label = entry_label(text);
+            label.add_css_class("console-out");
+            t.container.append(&label);
+        });
     }
 
     /// Append a chunk of the running command's output, live. The first chunk
@@ -164,28 +192,33 @@ impl Console {
     /// empty line that a later trim would remove — the transcript only grows.
     pub fn stream_output(&self, chunk: &str) {
         let chunk = strip_ansi(chunk);
-        let mut current = self.current_output.borrow_mut();
-        let (label, acc) = current.get_or_insert_with(|| {
-            let label = entry_label("");
-            label.add_css_class("console-out");
-            self.push(&label);
-            (label, String::new())
+        self.with_current(|t| {
+            if t.current_output.is_none() {
+                t.drop_hint();
+                let label = entry_label("");
+                label.add_css_class("console-out");
+                t.container.append(&label);
+                t.current_output = Some((label, String::new()));
+            }
+            // Labels are fine for typical command output; very large streams could
+            // move to a TextView buffer later.
+            let (label, acc) = t.current_output.as_mut().expect("just set");
+            acc.push_str(&chunk);
+            label.set_text(acc.trim_end_matches(['\n', '\r']));
         });
-        // Labels are fine for typical command output; very large streams could
-        // move to a TextView buffer later.
-        acc.push_str(&chunk);
-        label.set_text(acc.trim_end_matches(['\n', '\r']));
     }
 
     /// The running command finished: drop the block if it produced nothing,
     /// readying the next command. The visible text is already correct (trailing
     /// newlines were never rendered), so nothing is modified here.
     pub fn finish_output(&self) {
-        if let Some((label, acc)) = self.current_output.borrow_mut().take() {
-            if acc.trim().is_empty() {
-                self.transcript.remove(&label);
+        self.with_current(|t| {
+            if let Some((label, acc)) = t.current_output.take() {
+                if acc.trim().is_empty() {
+                    t.container.remove(&label);
+                }
             }
-        }
+        });
     }
 
     /// Show/hide the history transcript (animated). The command line (path bar +
@@ -193,13 +226,37 @@ impl Console {
     pub fn set_history_visible(&self, show: bool) {
         self.revealer.set_reveal_child(show);
     }
+}
 
-    fn push(&self, child: &impl IsA<gtk::Widget>) {
+impl Transcript {
+    /// Remove the "no history yet" hint once the first entry is added.
+    fn drop_hint(&self) {
         if self.hint.parent().is_some() {
-            self.transcript.remove(&self.hint);
+            self.container.remove(&self.hint);
         }
-        // The "upper" notify handler scrolls to the bottom once layout settles.
-        self.transcript.append(child);
+    }
+}
+
+/// Build an empty transcript: a vexpanding spacer bottom-anchors entries
+/// (chat-style), with a faint hint shown until the first command runs.
+fn make_transcript() -> Transcript {
+    let container = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    container.set_vexpand(true);
+    // Horizontal inset so entry `❯` carets line up with the input prompt.
+    container.add_css_class("console-transcript");
+    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    spacer.set_vexpand(true);
+    container.append(&spacer);
+    let hint = gtk::Label::builder()
+        .label("No history in this directory yet.")
+        .halign(gtk::Align::Start)
+        .build();
+    hint.add_css_class("console-hint");
+    container.append(&hint);
+    Transcript {
+        container,
+        hint,
+        current_output: None,
     }
 }
 

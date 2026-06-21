@@ -237,6 +237,12 @@ impl App {
     /// Path-segment clicks are wired to `NavigateTo` at construction.
     fn rebuild_breadcrumb(&self, _sender: &ComponentSender<Self>) {
         self.powerline.update(&self.nav.path);
+        // The console shows the current directory's history — navigating switches
+        // contexts (per-directory transcript).
+        #[cfg(feature = "console")]
+        if let Some(dir) = self.nav.deepest() {
+            self.console.set_dir(&dir);
+        }
     }
 }
 

@@ -65,13 +65,19 @@ recorded actions*; heavy file operations are delegated (terminal/yazi). Exactly 
 line sits is an open question that grows in importance as we add acting-on-selection
 features — revisit it deliberately, don't let it drift.
 
-### P4 — One working directory, app-owned (the command-surface wager)
+### P4 — One working directory, app-owned; each directory is a context
 The columns *are* the working directory. `cd` is **intercepted and navigates the browser**
 rather than spawning a shell. Because there is exactly one cwd and the app owns it, the
 path display and the "shell" can never drift apart — which is the failure that killed the
-fixed-path-bar-glued-to-a-terminal-prompt design. Commands are **stateless per-command**
-(no persistent shell session) for now; per-directory history/env are possible later, but
-the default is: a command runs once, in the current dir.
+fixed-path-bar-glued-to-a-terminal-prompt design.
+
+**A directory is a context.** Each directory carries its own **env** (overrides that inherit down
+the tree; interactive `export`/`unset` fold into it, session-local like a terminal) and its own
+**command history** (transcript). Navigating between directories *is* switching contexts. Commands
+still run **once per command** (no persistent shell *process* yet) but with the directory's context
+applied — and each command also picks up the directory's *declared* env (mise) so it matches a real
+terminal there. The env/exec live behind a `Context` seam, so a continuously-existing-shell backend
+(real functions/aliases) can drop in later without changing callers.
 
 ### P5 — The transcript logs the command modality
 The history transcript is the record of *commands* (typed, or GUI mutations rendered as
