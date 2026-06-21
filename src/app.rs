@@ -194,6 +194,9 @@ pub enum AppMsg {
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
+    /// A path was drag-and-dropped onto a directory — move it there.
+    #[cfg(feature = "console")]
+    ColumnDropped { src: PathBuf, dest: PathBuf },
     /// Run a command. `reveal` opens the history immediately (typed commands);
     /// actions pass `false` so they don't barge the history open — it reveals
     /// itself only if the command produces output (see `CommandOutput`).
@@ -520,6 +523,8 @@ impl SimpleComponent for App {
                 ColumnOutput::Renamed { old_path, new_name } => {
                     AppMsg::ColumnRenamed { old_path, new_name }
                 }
+                #[cfg(feature = "console")]
+                ColumnOutput::Dropped { src, dest } => AppMsg::ColumnDropped { src, dest },
             });
 
         #[cfg(feature = "terminal")]
@@ -1158,6 +1163,20 @@ impl SimpleComponent for App {
                     let cmd = format!(
                         "mv {} {}",
                         shell_quote(&old_path.to_string_lossy()),
+                        shell_quote(&dest.to_string_lossy())
+                    );
+                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                }
+            }
+
+            // A drag-and-drop → move the source into the destination directory
+            // (skipped if it's already there, which would be a no-op `mv` error).
+            #[cfg(feature = "console")]
+            AppMsg::ColumnDropped { src, dest } => {
+                if src.parent() != Some(dest.as_path()) {
+                    let cmd = format!(
+                        "mv {} {}",
+                        shell_quote(&src.to_string_lossy()),
                         shell_quote(&dest.to_string_lossy())
                     );
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });

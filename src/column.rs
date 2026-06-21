@@ -44,6 +44,9 @@ enum SelectionCause {
 pub struct Column {
     selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
+    /// This column's directory (drop target when a drag lands on empty space).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    dir: PathBuf,
     index: DynamicIndex,
     list_view: Option<gtk::ListView>,
     /// The path we want selected, re-applied as the (async/live) model changes
@@ -116,6 +119,9 @@ pub enum ColumnOutput {
     /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
     #[cfg(feature = "console")]
     Renamed { old_path: PathBuf, new_name: String },
+    /// A path was dropped (drag & drop) onto `dest` (a directory) — move it there.
+    #[cfg(feature = "console")]
+    Dropped { src: PathBuf, dest: PathBuf },
 }
 
 #[relm4::factory(pub)]
@@ -172,6 +178,7 @@ impl FactoryComponent for Column {
         Column {
             selection,
             filter,
+            dir: init.dir.path().unwrap_or_default(),
             index: index.clone(),
             list_view: None,
             desired: Rc::new(RefCell::new(None)),
@@ -196,6 +203,8 @@ impl FactoryComponent for Column {
         let setup_sender = sender.clone();
         let setup_selection = self.selection.clone();
         let setup_index = self.index.clone();
+        #[cfg(feature = "console")]
+        let setup_dir = self.dir.clone();
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -360,6 +369,76 @@ impl FactoryComponent for Column {
                 });
                 row.add_controller(click);
             }
+
+            // Drag & drop: drag a row out as its path; accept a dropped path into
+            // this row when it's a directory, else into the column's directory.
+            #[cfg(feature = "console")]
+            {
+                let drag = gtk::DragSource::new();
+                drag.set_actions(gtk::gdk::DragAction::MOVE);
+                let rows = setup_rows.clone();
+                let row_src = row.clone();
+                drag.connect_prepare(move |_, _, _| {
+                    let path = rows
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row_src)
+                        .map(|(p, _)| p.clone())?;
+                    Some(gtk::gdk::ContentProvider::for_value(
+                        &path.to_string_lossy().to_string().to_value(),
+                    ))
+                });
+                row.add_controller(drag);
+
+                let drop = gtk::DropTarget::new(
+                    gtk::glib::Type::STRING,
+                    gtk::gdk::DragAction::MOVE,
+                );
+                let rows = setup_rows.clone();
+                let row_dst = row.clone();
+                let sender = setup_sender.clone();
+                let col_dir = setup_dir.clone();
+                drop.connect_drop(move |_, value, _, _| {
+                    let Ok(src) = value.get::<String>() else {
+                        return false;
+                    };
+                    let row_path = rows
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row_dst)
+                        .map(|(p, _)| p.clone());
+                    // Into the row if it's a directory, else into the column's dir.
+                    let dest = match row_path {
+                        Some(p) if p.is_dir() => p,
+                        _ => col_dir.clone(),
+                    };
+                    let _ = sender.output(ColumnOutput::Dropped {
+                        src: PathBuf::from(src),
+                        dest,
+                    });
+                    true
+                });
+                // Highlight a directory row while a drag hovers it.
+                let rows_hl = setup_rows.clone();
+                let row_hl = row.clone();
+                drop.connect_enter(move |_, _, _| {
+                    let is_dir = rows_hl
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row_hl)
+                        .map(|(p, _)| p.is_dir())
+                        .unwrap_or(false);
+                    if is_dir {
+                        row_hl.add_css_class("drop-target");
+                    }
+                    gtk::gdk::DragAction::MOVE
+                });
+                let row_hl2 = row.clone();
+                drop.connect_leave(move |_| {
+                    row_hl2.remove_css_class("drop-target");
+                });
+                row.add_controller(drop);
+            }
         });
 
         let bind_rows = self.hover_rows.clone();
@@ -478,6 +557,25 @@ impl FactoryComponent for Column {
                 });
             });
             widgets.list_view.add_controller(click);
+        }
+
+        // Dropping onto the empty list area moves into this column's directory.
+        #[cfg(feature = "console")]
+        {
+            let drop = gtk::DropTarget::new(gtk::glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+            let sender = sender.clone();
+            let col_dir = self.dir.clone();
+            drop.connect_drop(move |_, value, _, _| {
+                let Ok(src) = value.get::<String>() else {
+                    return false;
+                };
+                let _ = sender.output(ColumnOutput::Dropped {
+                    src: PathBuf::from(src),
+                    dest: col_dir.clone(),
+                });
+                true
+            });
+            widgets.list_view.add_controller(drop);
         }
 
         // Selecting an entry drives navigation. We swallow the echo of our own

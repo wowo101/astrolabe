@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: drag & drop (direct-manipulation move)
+
+The direct-manipulation twin of cut/paste. Each row is a `DragSource` providing its path (a String
+content provider) and a `DropTarget` accepting one: a drop on a directory row moves the source into
+it, a drop elsewhere (file row or the list's empty space) moves it into the column's directory (so
+columns gained a `dir` field for that fallback). Directory rows highlight (`.drop-target`) while a
+drag hovers. The drop emits `Dropped{src,dest}` → the app runs `mv` via `RunCommand{reveal:false}`
+(P8), skipping the no-op when the source is already in `dest`. Same one-path-one-record story as the
+buttons; the file monitor reflects the move. Default action is MOVE; multi-item drag and a
+copy-modifier are deferred. Completes the Phase-6 core action set (trash / copy / move / rename /
+create / drag-drop).
+
+---
+
 ## 2026-06-21 — Phase 6: create folder (create + name in one gesture)
 
 `mkdir` a free "untitled folder" name in the current dir (a real command, P8), then immediately

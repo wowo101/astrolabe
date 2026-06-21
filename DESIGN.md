@@ -177,8 +177,10 @@ a copy keeps it. (Drag & drop will be the direct-manipulation twin of the same o
 
 *Status:* **in progress** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
 (mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
-recycler is undisturbed; Enter → `mv`), and **create folder** (`mkdir` → inline-rename the new row
-when the monitor delivers it). **Drag & drop** is next; then QoL.
+recycler is undisturbed; Enter → `mv`), **create folder** (`mkdir` → inline-rename the new row when
+the monitor delivers it), and **drag & drop** (drop onto a dir row, or a column's empty space, → `mv`
+— the direct-manipulation twin of cut/paste). The core action set is in place; **QoL** (compress,
+share-via) and the **grep/glob → results view** are what's left of Phase 6.
 
 ---
 

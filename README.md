@@ -262,7 +262,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
       which drops straight into inline rename once its row appears (via the monitor) — so you create
       and name in one gesture.
-- [ ] **Drag & drop** between columns (next).
+- [x] **Drag & drop**: drag a row onto a directory row (highlighted) to move it in, or onto a
+      column's empty space to move it into that column's directory — runs as `mv` (P8), skipped if
+      it's already there. (Multi-item drag and a copy modifier are follow-ups.)
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
