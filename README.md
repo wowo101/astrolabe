@@ -207,7 +207,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
       top, browser below; scrolling transcript (entries bottom-anchored, chat-style), the path
       **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt (aligned with the
       transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
-- [x] Execution (app-owned cwd; per-directory context coming next): each command runs once via
+- [x] **Per-directory env contexts** (`context.rs`): `export`/`unset`/bare `NAME=VALUE` fold into the
+      directory's context instead of running (each command is its own `sh -c`); env **inherits down**
+      the tree (deeper wins), values are `$var`-expanded at set-time. A seam for a future
+      continuously-existing-shell backend. (Per-directory *history* is next.)
+- [x] Execution (app-owned cwd): each command runs once via
       `gio::Subprocess` (async on the main loop) in the navigator's current dir; **output streams
       live** into the transcript (stdout + merged stderr, read in chunks and ANSI-stripped) so
       long-running commands show progress as it happens; **`cd` is intercepted → navigates the

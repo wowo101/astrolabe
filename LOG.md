@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Actions, increment 2a: per-directory env contexts
+
+Decision from the design round: build the **Context as a seam**, env-map backend now, a
+continuously-existing-shell backend a possible drop-in later (the `TerminalBackend` pattern). New
+`context` module (`console` feature): `Contexts` holds per-directory env **overrides**
+(`Some`=set, `None`=unset/mask); `overrides_for(dir)` walks ancestors shallowest-first so a deeper
+context wins (**env inherits down**); `effective(dir, var)` = process env + overrides, used to expand
+`$var` at set-time. `parse_env_op` recognises `export NAME=VALUE`, `unset NAME`, and a bare
+`NAME=VALUE` (a *single* assignment — `NAME=v cmd` is a per-command prefix and still runs); `expand`
+does `$NAME`/`${NAME}` substitution (so `export PATH=$PATH:/x` works). In `RunCommand`: env ops fold
+into the cwd's context (recorded in the transcript, not spawned); other commands apply the dir's
+overrides onto the launcher (`setenv`/`unsetenv`) which already inherits the process env. Pure logic
+is unit-tested (parse/expand/inherit). Per-directory **history** is the next sub-increment (2b).
+
+---
+
 ## 2026-06-21 — Stable transcript: hold back trailing newlines
 
 Testing the live stream surfaced a glitch: a command ending in `\n` (every `echo`) flashed a trailing

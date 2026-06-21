@@ -52,6 +52,9 @@ pub struct App {
     /// Chat-style command surface (WIP) shown above the browser.
     #[cfg(feature = "console")]
     console: crate::console::Console,
+    /// Per-directory contexts (env overrides today; history later).
+    #[cfg(feature = "console")]
+    contexts: crate::context::Contexts,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -393,6 +396,8 @@ impl SimpleComponent for App {
             powerline,
             #[cfg(feature = "console")]
             console,
+            #[cfg(feature = "console")]
+            contexts: crate::context::Contexts::new(),
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -764,6 +769,23 @@ impl SimpleComponent for App {
                     return;
                 }
 
+                // Env mutations fold into the directory's context (each command is
+                // its own `sh -c`, so they wouldn't otherwise persist). The value
+                // is expanded against the effective env, so `export PATH=$PATH:/x`
+                // works. Recorded in the transcript (it's a state change), not run.
+                if let Some(op) = crate::context::parse_env_op(&cmd) {
+                    let op = match op {
+                        crate::context::EnvOp::Set(k, v) => {
+                            let expanded =
+                                crate::context::expand(&v, |var| self.contexts.effective(&cwd, var));
+                            crate::context::EnvOp::Set(k, expanded)
+                        }
+                        unset => unset,
+                    };
+                    self.contexts.apply(&cwd, op);
+                    return;
+                }
+
                 // Everything else runs once in the current dir; stdout (with
                 // stderr merged) is streamed **live** into the transcript chunk by
                 // chunk, so long-running commands show progress as it happens.
@@ -771,6 +793,18 @@ impl SimpleComponent for App {
                     gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
                 );
                 launcher.set_cwd(&cwd);
+                // Apply the directory's context env (inherited down the tree) onto
+                // the launcher, which already inherits the process env.
+                for (key, value) in self.contexts.overrides_for(&cwd) {
+                    match value {
+                        Some(v) => launcher.setenv(
+                            std::ffi::OsStr::new(key),
+                            std::ffi::OsStr::new(v),
+                            true,
+                        ),
+                        None => launcher.unsetenv(std::ffi::OsStr::new(key)),
+                    }
+                }
                 match launcher.spawn(&[
                     std::ffi::OsStr::new("sh"),
                     std::ffi::OsStr::new("-c"),
