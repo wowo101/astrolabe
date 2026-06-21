@@ -181,6 +181,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       same pane, two views of "what's in the selection"; this also frees the columns of file-preview
       chrome (`DESIGN.md` P7).
 - [x] An empty directory (no mappable content) shows an **"Empty"** message in the map.
+- [x] **Directory cells carry a "›"** (top-right) — the browser's drill affordance, so you can tell
+      a folder from a file in the map without glancing at the columns; files are unmarked.
 - [ ] Next: file interaction *in* the map (click a file cell → preview it), the multiselect↔map tie,
       and off-thread sizing. **These two complete the map feature.**
 

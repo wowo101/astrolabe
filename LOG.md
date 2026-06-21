@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Treemap dir/file marker (chevron on directories)
+
+You couldn't tell a folder from a file in the map without glancing at the columns. Considered two
+icons (folder/file — too much clutter) and area texturing like diagonal stripes (wrong connotation:
+reads as "inactive / partially selected", and would need a legend). Chose to mark **only
+directories** with a "›" in the top-right corner — the *meaningful* distinction is drillable-vs-not,
+and "›" is already the browser rows' drill affordance, so it needs no legend and files stay clean
+(absence is the signal). Static render only (the animation layers stay glyph-free, like labels;
+you click the settled map). The name label reserves room so it doesn't run under the chevron.
+
+---
+
 ## 2026-06-21 — Breadcrumb ellipsis + hover; "Empty" map message
 
 Refinements after the previous window-growth fix made the breadcrumb merely *scroll*. Scrolling is

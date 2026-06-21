@@ -632,9 +632,27 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool) {
     }
     let _ = cr.stroke();
 
-    if r.w > 30.0 && r.h > 14.0 {
+    // Directory marker: a "›" in the top-right corner (drillable — same affordance
+    // as the browser rows). Files get nothing; the absence is the signal. Shown
+    // even on cells too small for a name.
+    if node.is_dir && r.w > 14.0 && r.h > 12.0 {
         cr.save().ok();
         cr.rectangle(r.x, r.y, r.w, r.h);
+        cr.clip();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
+        if let Ok(ext) = cr.text_extents("›") {
+            cr.move_to(r.x + r.w - ext.width() - 5.0, r.y + 12.0);
+            let _ = cr.show_text("›");
+        }
+        cr.restore().ok();
+    }
+
+    if r.w > 30.0 && r.h > 14.0 {
+        cr.save().ok();
+        // Reserve room on the right for the directory chevron so the name doesn't
+        // run under it.
+        let text_w = if node.is_dir { (r.w - 16.0).max(0.0) } else { r.w };
+        cr.rectangle(r.x, r.y, text_w, r.h);
         cr.clip();
         cr.set_source_rgb(0.97, 0.97, 0.97);
         cr.move_to(r.x + 5.0, r.y + 12.0);
