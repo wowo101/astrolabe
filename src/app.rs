@@ -55,6 +55,9 @@ pub struct App {
     /// Per-directory contexts (env overrides today; history later).
     #[cfg(feature = "console")]
     contexts: crate::context::Contexts,
+    /// The header toggle for the history layer (so sending a command can open it).
+    #[cfg(feature = "console")]
+    history_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -398,6 +401,8 @@ impl SimpleComponent for App {
             console,
             #[cfg(feature = "console")]
             contexts: crate::context::Contexts::new(),
+            #[cfg(feature = "console")]
+            history_toggle: None,
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -463,6 +468,7 @@ impl SimpleComponent for App {
             widgets.header_bar.pack_start(&toggle);
             // History closed by default — the command line stays, scrollback hidden.
             model.console.set_history_visible(false);
+            model.history_toggle = Some(toggle);
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a
@@ -756,6 +762,12 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::RunCommand(cmd) => {
+                // Sending a command opens the history layer if it was collapsed,
+                // so the output is visible (keep the header toggle in sync).
+                self.console.set_history_visible(true);
+                if let Some(toggle) = &self.history_toggle {
+                    toggle.set_active(true);
+                }
                 self.console.append_command(&cmd);
                 let cwd = self
                     .nav

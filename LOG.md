@@ -5,6 +5,13 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Console: open history on send
+
+Sending a command now opens the (closable) history layer if it was collapsed, so output is visible
+without manually toggling it — the header toggle is stored on `App` and set active in sync.
+
+---
+
 ## 2026-06-21 — Actions, increment 2a: per-directory env contexts
 
 Decision from the design round: build the **Context as a seam**, env-map backend now, a
