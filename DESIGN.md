@@ -161,8 +161,13 @@ updates the view on its own — no manual refresh, no action↔UI sync layer to 
 why "go via real commands" is safe rather than a sync hazard: the view follows the filesystem, not
 the command. (Trash is reversible, so it asks for no confirmation.)
 
-*Status:* **in progress** — bar in place with `< >` history navigation and **Trash**; copy / move /
-rename (which need a destination/name input) and the QoL actions are next.
+**Copy/move is mark-then-paste, not a dialog.** Holding a set (Copy/Cut) and dropping it where you
+navigate keeps the *destination* in the same currency as everything else — the current directory
+(P4) — instead of a modal folder picker. Paste targets the deepest dir; a move clears the held set,
+a copy keeps it. (Drag & drop will be the direct-manipulation twin of the same operation.)
+
+*Status:* **in progress** — bar with `< >` history navigation, **Trash**, and **Copy/Cut/Paste**
+(mark-then-paste). Inline **rename** and **drag & drop** are next; then the QoL actions.
 
 ---
 

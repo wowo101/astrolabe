@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: copy/move as mark-then-paste
+
+Added **Copy / Cut / Paste** to the action bar. Picked mark-then-paste over a folder-picker dialog
+or a prefilled command (the three options weighed): the destination stays the *current directory*
+(P4), so copy/move use the same "where" currency as navigation — no modal, no typed path. Copy/Cut
+hold the selection (a `clipboard: Vec<PathBuf>` + `clip_mode`), shown faintly as "Copy N"/"Move N"
+next to Paste; Paste emits a real `cp -r …`/`mv …` into `nav.deepest()` via `RunCommand` (P8 — one
+execution path, recorded, monitor-reflected). A move clears the held set (sources gone); a copy
+keeps it (paste into several places). Next: inline rename + drag & drop (the direct-manipulation
+twin of the same copy/move operation).
+
+---
+
 ## 2026-06-21 — Phase 6: the action bar (`< >` navigation + Trash)
 
 Built the actions bar at the **top of the content** (above the console). It governs everything

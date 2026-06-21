@@ -247,8 +247,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       directory's history, and honours its context (P3). No confirmation (trash is reversible).
       The browser reflects the removal automatically (columns are `GtkDirectoryList`-backed, with
       live file monitors), which is also the answer to action↔UI sync in general.
-- [ ] Remaining **core actions** on the selection: **copy, move, rename** — also recorded commands;
-      these need a target/name input flow (next).
+- [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
+      bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
+      the held set; a copy keeps it (paste into several places).
+- [ ] **Rename** via **inline edit** in the column (next), and **drag & drop** between columns.
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple

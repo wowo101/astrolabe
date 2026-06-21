@@ -53,6 +53,12 @@
     margin: 4px 4px;
     background-color: alpha(currentColor, 0.15);
 }
+/* The held copy/move set, shown faintly next to the paste button. */
+.action-clip {
+    margin-left: 4px;
+    opacity: 0.5;
+    font-size: 0.85em;
+}
 
 /* Chat-style command surface (console feature). */
 .console {

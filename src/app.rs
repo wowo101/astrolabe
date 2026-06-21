@@ -76,6 +76,12 @@ pub struct App {
     /// The current action target — what the action bar acts on (the selection).
     #[cfg(feature = "console")]
     selection: RefCell<Vec<PathBuf>>,
+    /// The held set for a copy/move (mark, then paste into a directory). Empty =
+    /// nothing held; `clip_mode` says whether a paste copies or moves.
+    #[cfg(feature = "console")]
+    clipboard: RefCell<Vec<PathBuf>>,
+    #[cfg(feature = "console")]
+    clip_mode: Cell<ClipMode>,
     /// Action-bar buttons; sensitivity tracks history position and selection.
     #[cfg(feature = "console")]
     action_back: Option<gtk::Button>,
@@ -83,6 +89,15 @@ pub struct App {
     action_forward: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_trash: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_copy: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_cut: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_paste: Option<gtk::Button>,
+    /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
+    #[cfg(feature = "console")]
+    action_clip_label: Option<gtk::Label>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -100,6 +115,14 @@ pub struct App {
     /// in the selection" — so the columns stay free of file-preview chrome.
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     bottom_stack: Option<gtk::Stack>,
+}
+
+/// Whether the held clipboard set will be copied or moved on paste.
+#[cfg(feature = "console")]
+#[derive(Clone, Copy, PartialEq)]
+pub enum ClipMode {
+    Copy,
+    Move,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -152,6 +175,14 @@ pub enum AppMsg {
     /// Action bar: move the current selection to the trash (no confirmation).
     #[cfg(feature = "console")]
     ActionTrash,
+    /// Action bar: hold the current selection for a copy / move (mark step).
+    #[cfg(feature = "console")]
+    ActionCopy,
+    #[cfg(feature = "console")]
+    ActionCut,
+    /// Action bar: drop the held set into the current directory (paste step).
+    #[cfg(feature = "console")]
+    ActionPaste,
     /// A command was submitted in the console input.
     #[cfg(feature = "console")]
     RunCommand(String),
@@ -311,8 +342,31 @@ impl App {
         if let Some(b) = &self.action_forward {
             b.set_sensitive(cursor + 1 < len);
         }
+        let has_selection = !self.selection.borrow().is_empty();
         if let Some(b) = &self.action_trash {
-            b.set_sensitive(!self.selection.borrow().is_empty());
+            b.set_sensitive(has_selection);
+        }
+        if let Some(b) = &self.action_copy {
+            b.set_sensitive(has_selection);
+        }
+        if let Some(b) = &self.action_cut {
+            b.set_sensitive(has_selection);
+        }
+        let held = self.clipboard.borrow().len();
+        if let Some(b) = &self.action_paste {
+            b.set_sensitive(held > 0);
+        }
+        if let Some(l) = &self.action_clip_label {
+            if held > 0 {
+                let verb = match self.clip_mode.get() {
+                    ClipMode::Copy => "Copy",
+                    ClipMode::Move => "Move",
+                };
+                l.set_text(&format!("{verb} {held}"));
+                l.set_visible(true);
+            } else {
+                l.set_visible(false);
+            }
         }
     }
 }
@@ -495,11 +549,23 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             selection: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
+            clipboard: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
+            clip_mode: Cell::new(ClipMode::Copy),
+            #[cfg(feature = "console")]
             action_back: None,
             #[cfg(feature = "console")]
             action_forward: None,
             #[cfg(feature = "console")]
             action_trash: None,
+            #[cfg(feature = "console")]
+            action_copy: None,
+            #[cfg(feature = "console")]
+            action_cut: None,
+            #[cfg(feature = "console")]
+            action_paste: None,
+            #[cfg(feature = "console")]
+            action_clip_label: None,
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -594,11 +660,25 @@ impl SimpleComponent for App {
             wire(&forward, || AppMsg::NavForward);
             let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
             wire(&trash, || AppMsg::ActionTrash);
+            let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
+            wire(&copy, || AppMsg::ActionCopy);
+            let cut = make_btn("edit-cut-symbolic", "Cut selection (move on paste)");
+            wire(&cut, || AppMsg::ActionCut);
+            let paste = make_btn("edit-paste-symbolic", "Paste into this folder");
+            wire(&paste, || AppMsg::ActionPaste);
+
+            let clip_label = gtk::Label::new(None);
+            clip_label.add_css_class("action-clip");
+            clip_label.set_visible(false);
 
             action_bar.append(&back);
             action_bar.append(&forward);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&copy);
+            action_bar.append(&cut);
+            action_bar.append(&paste);
             action_bar.append(&trash);
+            action_bar.append(&clip_label);
 
             widgets
                 .outer
@@ -606,6 +686,10 @@ impl SimpleComponent for App {
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_trash = Some(trash);
+            model.action_copy = Some(copy);
+            model.action_cut = Some(cut);
+            model.action_paste = Some(paste);
+            model.action_clip_label = Some(clip_label);
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a
@@ -950,6 +1034,49 @@ impl SimpleComponent for App {
                         .map(|p| shell_quote(&p.to_string_lossy()))
                         .collect();
                     sender.input(AppMsg::RunCommand(format!("gio trash {}", args.join(" "))));
+                }
+            }
+
+            // Mark the selection for a copy/move (the "mark" half of mark-then-
+            // paste). The actual filesystem change happens on paste.
+            #[cfg(feature = "console")]
+            AppMsg::ActionCopy | AppMsg::ActionCut => {
+                let sel = self.selection.borrow().clone();
+                if !sel.is_empty() {
+                    self.clip_mode.set(if matches!(msg, AppMsg::ActionCut) {
+                        ClipMode::Move
+                    } else {
+                        ClipMode::Copy
+                    });
+                    *self.clipboard.borrow_mut() = sel;
+                    self.update_action_bar();
+                }
+            }
+
+            // Drop the held set into the current directory, as a real `cp -r`/`mv`
+            // command (P8). A move empties the clipboard (the sources are gone); a
+            // copy keeps it, so the set can be pasted into several places.
+            #[cfg(feature = "console")]
+            AppMsg::ActionPaste => {
+                let held = self.clipboard.borrow().clone();
+                if !held.is_empty() {
+                    if let Some(dest) = self.nav.deepest() {
+                        let mode = self.clip_mode.get();
+                        let mut args: Vec<String> = held
+                            .iter()
+                            .map(|p| shell_quote(&p.to_string_lossy()))
+                            .collect();
+                        args.push(shell_quote(&dest.to_string_lossy()));
+                        let cmd = match mode {
+                            ClipMode::Copy => format!("cp -r {}", args.join(" ")),
+                            ClipMode::Move => format!("mv {}", args.join(" ")),
+                        };
+                        if mode == ClipMode::Move {
+                            self.clipboard.borrow_mut().clear();
+                            self.update_action_bar();
+                        }
+                        sender.input(AppMsg::RunCommand(cmd));
+                    }
                 }
             }
 
