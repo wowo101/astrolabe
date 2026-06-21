@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: context menu, multi-drag, Alt-copy, rename polish
+
+A batch from testing feedback:
+
+- **Bug: create-folder's rename reverted to "untitled folder".** The commit derived the old path from
+  the *selection*, but a just-created folder is edited *without* being selected, so the `mv` targeted
+  the wrong/no path. Fixed by deriving the old path from the **edited row** itself (via `hover_rows`),
+  which is also more correct for ordinary renames.
+- **Click an already-selected item → rename.** The capture-phase click gesture already handled
+  already-selected *dirs* (collapse-to-here); its file branch now triggers inline rename instead of
+  doing nothing. Dirs keep collapse-on-click (and rename via the menu/button) — clicking a selected
+  dir means "go up to it", which would conflict.
+- **Multi-item drag + Alt-copy.** The drag payload is now newline-joined paths (the whole
+  multi-selection if the dragged row is in it); the drop splits them. Alt at drop → `cp -r` instead of
+  `mv` (read via the drop target's `current_event` modifier state). Both source and target offer
+  MOVE|COPY.
+- **Context menu (right-click).** A popover built per right-click with the applicable items: object
+  actions (Copy/Cut/Rename/Trash) only on a row, **Paste** only when a set is held (a shared
+  `clipboard_held` cell, like `show_hidden`), **New Folder** always. Items emit `Menu(action)` mapped
+  to the same `AppMsg::Action*` as the bar — one action path. Right-click targets the row via a
+  *programmatic* select (no navigation) + a `ContextTarget` output, so right-clicking a directory
+  doesn't descend into it.
+
+---
+
 ## 2026-06-21 — Phase 6: drag & drop (direct-manipulation move)
 
 The direct-manipulation twin of cut/paste. Each row is a `DragSource` providing its path (a String

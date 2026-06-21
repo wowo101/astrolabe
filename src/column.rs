@@ -29,6 +29,9 @@ const WIDTH: i32 = 240;
 pub struct ColumnInit {
     pub dir: gio::File,
     pub show_hidden: Rc<Cell<bool>>,
+    /// Shared with the app: whether a copy/move set is held (gates the context
+    /// menu's Paste item).
+    pub clipboard_held: Rc<Cell<bool>>,
 }
 
 /// How the current `desired` selection was chosen. User selections emit a
@@ -64,6 +67,9 @@ pub struct Column {
     /// A path to start renaming as soon as its row binds — set after creating a
     /// folder (the row appears asynchronously via the file monitor).
     pending_rename: Rc<RefCell<Option<PathBuf>>>,
+    /// Shared flag: whether a copy/move set is held (gates the menu's Paste).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    clipboard_held: Rc<Cell<bool>>,
 }
 
 #[derive(Debug)]
@@ -93,6 +99,18 @@ pub enum ColumnInput {
     RenamePath(PathBuf),
 }
 
+/// A context-menu choice (each maps to an app action).
+#[cfg(feature = "console")]
+#[derive(Debug, Clone, Copy)]
+pub enum MenuAction {
+    Copy,
+    Cut,
+    Rename,
+    Trash,
+    Paste,
+    NewFolder,
+}
+
 /// Emitted when this column's selection changes.
 #[derive(Debug)]
 pub enum ColumnOutput {
@@ -119,9 +137,21 @@ pub enum ColumnOutput {
     /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
     #[cfg(feature = "console")]
     Renamed { old_path: PathBuf, new_name: String },
-    /// A path was dropped (drag & drop) onto `dest` (a directory) — move it there.
+    /// Paths were dropped (drag & drop) onto `dest` (a directory). `copy` (Alt)
+    /// copies instead of moving.
     #[cfg(feature = "console")]
-    Dropped { src: PathBuf, dest: PathBuf },
+    Dropped {
+        srcs: Vec<PathBuf>,
+        dest: PathBuf,
+        copy: bool,
+    },
+    /// A context-menu item was chosen — the app runs the corresponding action.
+    #[cfg(feature = "console")]
+    Menu(MenuAction),
+    /// A right-click targeted this row for the menu — set it as the action target
+    /// (without navigating into it, the way a left-click selection would).
+    #[cfg(feature = "console")]
+    ContextTarget { index: usize, path: PathBuf },
 }
 
 #[relm4::factory(pub)]
@@ -187,6 +217,7 @@ impl FactoryComponent for Column {
             hover: Rc::new(RefCell::new(None)),
             cut: Rc::new(RefCell::new(HashSet::new())),
             pending_rename: Rc::new(RefCell::new(None)),
+            clipboard_held: init.clipboard_held,
         }
     }
 
@@ -245,14 +276,22 @@ impl FactoryComponent for Column {
             // is only ever shown via `RenameSelected` (the action button).
             #[cfg(feature = "console")]
             {
-                let selection = setup_selection.clone();
+                let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
                 let stack = name_stack.clone();
                 let entry_ref = entry.clone();
+                let row_ref = row.clone();
                 entry.connect_activate(move |_| {
                     let new_name = entry_ref.text().to_string();
                     stack.set_visible_child_name("view");
-                    if let Some(old) = selected_path(&selection) {
+                    // The old path is the *edited row's* path — not the selection
+                    // (a just-created folder is edited without being selected).
+                    let old = rows
+                        .borrow()
+                        .iter()
+                        .find(|(_, b)| *b == row_ref)
+                        .map(|(p, _)| p.clone());
+                    if let Some(old) = old {
                         let trimmed = new_name.trim();
                         let current = old.file_name().and_then(|n| n.to_str());
                         if !trimmed.is_empty() && Some(trimmed) != current {
@@ -351,8 +390,15 @@ impl FactoryComponent for Column {
                         pass();
                         return;
                     };
-                    // Collapsing only makes sense onto a directory.
+                    // Collapsing only makes sense onto a directory; an
+                    // already-selected *file*, re-clicked, enters inline rename.
                     if info.file_type() != gio::FileType::Directory {
+                        #[cfg(feature = "console")]
+                        {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            sender.input(ColumnInput::RenameSelected);
+                        }
+                        #[cfg(not(feature = "console"))]
                         pass();
                         return;
                     }
@@ -370,13 +416,15 @@ impl FactoryComponent for Column {
                 row.add_controller(click);
             }
 
-            // Drag & drop: drag a row out as its path; accept a dropped path into
-            // this row when it's a directory, else into the column's directory.
+            // Drag & drop: drag a row (or the whole selection it belongs to) out as
+            // newline-joined paths; accept a drop into this row when it's a
+            // directory, else into the column's directory. Alt = copy.
             #[cfg(feature = "console")]
             {
                 let drag = gtk::DragSource::new();
-                drag.set_actions(gtk::gdk::DragAction::MOVE);
+                drag.set_actions(gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY);
                 let rows = setup_rows.clone();
+                let selection = setup_selection.clone();
                 let row_src = row.clone();
                 drag.connect_prepare(move |_, _, _| {
                     let path = rows
@@ -384,22 +432,27 @@ impl FactoryComponent for Column {
                         .iter()
                         .find(|(_, b)| *b == row_src)
                         .map(|(p, _)| p.clone())?;
-                    Some(gtk::gdk::ContentProvider::for_value(
-                        &path.to_string_lossy().to_string().to_value(),
-                    ))
+                    // If the dragged row is part of a multi-selection, drag the set.
+                    let sel = selected_paths(&selection);
+                    let paths = if sel.len() > 1 && sel.contains(&path) {
+                        sel
+                    } else {
+                        vec![path]
+                    };
+                    Some(gtk::gdk::ContentProvider::for_value(&join_paths(&paths).to_value()))
                 });
                 row.add_controller(drag);
 
                 let drop = gtk::DropTarget::new(
                     gtk::glib::Type::STRING,
-                    gtk::gdk::DragAction::MOVE,
+                    gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
                 );
                 let rows = setup_rows.clone();
                 let row_dst = row.clone();
                 let sender = setup_sender.clone();
                 let col_dir = setup_dir.clone();
-                drop.connect_drop(move |_, value, _, _| {
-                    let Ok(src) = value.get::<String>() else {
+                drop.connect_drop(move |target, value, _, _| {
+                    let Ok(joined) = value.get::<String>() else {
                         return false;
                     };
                     let row_path = rows
@@ -413,8 +466,9 @@ impl FactoryComponent for Column {
                         _ => col_dir.clone(),
                     };
                     let _ = sender.output(ColumnOutput::Dropped {
-                        src: PathBuf::from(src),
+                        srcs: split_paths(&joined),
                         dest,
+                        copy: alt_held(target),
                     });
                     true
                 });
@@ -562,20 +616,72 @@ impl FactoryComponent for Column {
         // Dropping onto the empty list area moves into this column's directory.
         #[cfg(feature = "console")]
         {
-            let drop = gtk::DropTarget::new(gtk::glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+            let drop = gtk::DropTarget::new(
+                gtk::glib::Type::STRING,
+                gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
+            );
             let sender = sender.clone();
             let col_dir = self.dir.clone();
-            drop.connect_drop(move |_, value, _, _| {
-                let Ok(src) = value.get::<String>() else {
+            drop.connect_drop(move |target, value, _, _| {
+                let Ok(joined) = value.get::<String>() else {
                     return false;
                 };
                 let _ = sender.output(ColumnOutput::Dropped {
-                    src: PathBuf::from(src),
+                    srcs: split_paths(&joined),
                     dest: col_dir.clone(),
+                    copy: alt_held(target),
                 });
                 true
             });
             widgets.list_view.add_controller(drop);
+        }
+
+        // Right-click → context menu. If it lands on a row, select that row first
+        // (so the menu's selection-actions target it), then pop up the menu with
+        // the applicable items (object actions only on a row; Paste only if held).
+        #[cfg(feature = "console")]
+        {
+            let rows = self.hover_rows.clone();
+            let selection = self.selection.clone();
+            let cause = self.cause.clone();
+            let desired = self.desired.clone();
+            let held = self.clipboard_held.clone();
+            let index = self.index.clone();
+            let sender = sender.clone();
+            let list_view = widgets.list_view.clone();
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_SECONDARY);
+            click.connect_pressed(move |_, _, x, y| {
+                let on_path = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
+                    rows.borrow()
+                        .iter()
+                        .find(|(_, b)| b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b))
+                        .map(|(p, _)| p.clone())
+                });
+                // Target the right-clicked row for the menu. If it's already part
+                // of a multi-selection, act on the whole set; otherwise make it the
+                // single target — highlighting it *programmatically* so it doesn't
+                // navigate (a left-click selection would descend into a directory).
+                if let Some(path) = &on_path {
+                    let already_in_set =
+                        selection.selection().size() > 1 && selected_paths(&selection).contains(path);
+                    if !already_in_set {
+                        *desired.borrow_mut() = Some(path.clone());
+                        cause.set(SelectionCause::Programmatic);
+                        apply_desired(&selection, &desired);
+                        cause.set(SelectionCause::User);
+                        let _ = sender.output(ColumnOutput::ContextTarget {
+                            index: index.current_index(),
+                            path: path.clone(),
+                        });
+                    }
+                }
+                let menu = build_context_menu(on_path.is_some(), held.get(), &sender);
+                menu.set_parent(&list_view);
+                menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                menu.popup();
+            });
+            widgets.list_view.add_controller(click);
         }
 
         // Selecting an entry drives navigation. We swallow the echo of our own
@@ -791,6 +897,48 @@ impl FactoryComponent for Column {
     }
 }
 
+/// Build the right-click context menu. Object actions (copy/cut/rename/trash)
+/// appear only on a row; Paste only when a set is held; New Folder always.
+#[cfg(feature = "console")]
+fn build_context_menu(
+    on_row: bool,
+    can_paste: bool,
+    sender: &relm4::factory::FactorySender<Column>,
+) -> gtk::Popover {
+    let pop = gtk::Popover::new();
+    pop.add_css_class("menu");
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("context-menu");
+    let item = |label: &str, action: MenuAction| {
+        let b = gtk::Button::with_label(label);
+        b.add_css_class("flat");
+        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
+            lbl.set_xalign(0.0);
+        }
+        let s = sender.clone();
+        b.connect_clicked(move |btn| {
+            let _ = s.output(ColumnOutput::Menu(action));
+            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()
+            {
+                p.popdown();
+            }
+        });
+        menu.append(&b);
+    };
+    if on_row {
+        item("Copy", MenuAction::Copy);
+        item("Cut", MenuAction::Cut);
+        item("Rename", MenuAction::Rename);
+        item("Move to Trash", MenuAction::Trash);
+    }
+    if can_paste {
+        item("Paste", MenuAction::Paste);
+    }
+    item("New Folder", MenuAction::NewFolder);
+    pop.set_child(Some(&menu));
+    pop
+}
+
 /// Flip a row's name slot to its edit entry, focused, with the name stem
 /// pre-selected (so a quick retype replaces the name but keeps the extension).
 fn begin_edit(row: &gtk::Box) {
@@ -852,6 +1000,50 @@ fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
         .and_downcast::<gio::FileInfo>()
         .and_then(|info| crate::util::file_of(&info))
         .and_then(|file| file.path())
+}
+
+/// Drag payload codec: newline-joined paths (no path contains a newline in
+/// practice for our use, and GTK string content is the simplest cross-row carrier).
+#[cfg(feature = "console")]
+fn join_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(feature = "console")]
+fn split_paths(joined: &str) -> Vec<PathBuf> {
+    joined
+        .split('\n')
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Whether Alt is held during a drop (→ copy instead of move).
+#[cfg(feature = "console")]
+fn alt_held(target: &gtk::DropTarget) -> bool {
+    target
+        .current_event()
+        .map(|e| e.modifier_state().contains(gtk::gdk::ModifierType::ALT_MASK))
+        .unwrap_or(false)
+}
+
+/// All currently-selected paths (for a multi-item drag).
+#[cfg(feature = "console")]
+fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
+    let set = selection.selection();
+    (0..set.size())
+        .filter_map(|i| {
+            selection
+                .item(set.nth(i as u32))
+                .and_downcast::<gio::FileInfo>()
+                .and_then(|info| crate::util::file_of(&info))
+                .and_then(|file| file.path())
+        })
+        .collect()
 }
 
 /// Summarise a column's directory: folder/file counts and total file size.

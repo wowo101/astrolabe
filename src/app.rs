@@ -102,6 +102,9 @@ pub struct App {
     action_clip_label: Option<gtk::Label>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
+    /// Shared with every column: whether a copy/move set is held (the context
+    /// menu shows Paste only when it is).
+    clipboard_held: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
     terminal: Box<dyn crate::terminal::TerminalBackend>,
     /// Treemap "insight" view: a third, co-visible pane below the browser.
@@ -194,9 +197,16 @@ pub enum AppMsg {
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
-    /// A path was drag-and-dropped onto a directory — move it there.
+    /// Paths were drag-and-dropped onto a directory — move (or copy, with Alt).
     #[cfg(feature = "console")]
-    ColumnDropped { src: PathBuf, dest: PathBuf },
+    ColumnDropped {
+        srcs: Vec<PathBuf>,
+        dest: PathBuf,
+        copy: bool,
+    },
+    /// A right-click set the action target (without navigating into it).
+    #[cfg(feature = "console")]
+    ColumnContextTarget { index: usize, path: PathBuf },
     /// Run a command. `reveal` opens the history immediately (typed commands);
     /// actions pass `false` so they don't barge the history open — it reveals
     /// itself only if the command produces output (see `CommandOutput`).
@@ -262,6 +272,7 @@ impl App {
                 guard.push_back(ColumnInit {
                     dir: gio::File::for_path(dir),
                     show_hidden: self.show_hidden.clone(),
+                    clipboard_held: self.clipboard_held.clone(),
                 });
                 self.nav.path.push(dir.clone());
             }
@@ -379,6 +390,7 @@ impl App {
             b.set_sensitive(has_selection);
         }
         let held = self.clipboard.borrow().len();
+        self.clipboard_held.set(held > 0); // gates the context menu's Paste item
         if let Some(b) = &self.action_paste {
             b.set_sensitive(held > 0);
         }
@@ -524,7 +536,25 @@ impl SimpleComponent for App {
                     AppMsg::ColumnRenamed { old_path, new_name }
                 }
                 #[cfg(feature = "console")]
-                ColumnOutput::Dropped { src, dest } => AppMsg::ColumnDropped { src, dest },
+                ColumnOutput::Dropped { srcs, dest, copy } => {
+                    AppMsg::ColumnDropped { srcs, dest, copy }
+                }
+                #[cfg(feature = "console")]
+                ColumnOutput::ContextTarget { index, path } => {
+                    AppMsg::ColumnContextTarget { index, path }
+                }
+                #[cfg(feature = "console")]
+                ColumnOutput::Menu(action) => {
+                    use crate::column::MenuAction::*;
+                    match action {
+                        Copy => AppMsg::ActionCopy,
+                        Cut => AppMsg::ActionCut,
+                        Rename => AppMsg::ActionRename,
+                        Trash => AppMsg::ActionTrash,
+                        Paste => AppMsg::ActionPaste,
+                        NewFolder => AppMsg::ActionNewFolder,
+                    }
+                }
             });
 
         #[cfg(feature = "terminal")]
@@ -620,6 +650,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             action_clip_label: None,
             show_hidden: Rc::new(Cell::new(true)),
+            clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
             terminal,
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
@@ -640,6 +671,7 @@ impl SimpleComponent for App {
         model.columns.guard().push_back(ColumnInit {
             dir: gio::File::for_path(&root_path),
             show_hidden,
+            clipboard_held: model.clipboard_held.clone(),
         });
 
         // The preview is the rightmost element of the scrolling stack, so it
@@ -908,6 +940,7 @@ impl SimpleComponent for App {
                         guard.push_back(ColumnInit {
                             dir: file.clone(),
                             show_hidden: self.show_hidden.clone(),
+                            clipboard_held: self.clipboard_held.clone(),
                         });
                     }
                 }
@@ -1122,6 +1155,14 @@ impl SimpleComponent for App {
                 }
             }
 
+            // A right-click set the action target without navigating into it.
+            #[cfg(feature = "console")]
+            AppMsg::ColumnContextTarget { index, path } => {
+                self.nav.focused = index;
+                *self.selection.borrow_mut() = vec![path];
+                self.update_action_bar();
+            }
+
             // Begin an inline rename: the focused column flips the selected row to
             // an entry; it emits ColumnRenamed on commit.
             #[cfg(feature = "console")]
@@ -1169,14 +1210,21 @@ impl SimpleComponent for App {
                 }
             }
 
-            // A drag-and-drop → move the source into the destination directory
-            // (skipped if it's already there, which would be a no-op `mv` error).
+            // A drag-and-drop → move (or copy, with Alt) the sources into the
+            // destination directory. Sources already in `dest` are skipped (a
+            // copy onto its own dir, or a no-op move, would just error).
             #[cfg(feature = "console")]
-            AppMsg::ColumnDropped { src, dest } => {
-                if src.parent() != Some(dest.as_path()) {
+            AppMsg::ColumnDropped { srcs, dest, copy } => {
+                let args: Vec<String> = srcs
+                    .iter()
+                    .filter(|s| s.parent() != Some(dest.as_path()))
+                    .map(|s| shell_quote(&s.to_string_lossy()))
+                    .collect();
+                if !args.is_empty() {
+                    let verb = if copy { "cp -r" } else { "mv" };
                     let cmd = format!(
-                        "mv {} {}",
-                        shell_quote(&src.to_string_lossy()),
+                        "{verb} {} {}",
+                        args.join(" "),
                         shell_quote(&dest.to_string_lossy())
                     );
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });

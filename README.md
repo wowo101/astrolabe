@@ -256,15 +256,20 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Actions don't barge the history open**: a button action runs quietly (the browser shows the
       result via file monitors) and only reveals the transcript if the command emits output — i.e.
       an error worth seeing. Typed commands still open it immediately; the slide is gentle (350ms).
-- [x] **Rename** via **inline edit** in the column: the Rename button (or the selected row) flips the
-      name to an entry (name stem pre-selected); Enter commits as `mv`, Esc/focus-out cancels. The row
-      keeps a stable structure (a `GtkStack` swaps label↔entry) so the recycler isn't disturbed.
+- [x] **Rename** via **inline edit** in the column: the Rename button, **clicking an already-selected
+      file**, or the context menu flips the name to an entry (name stem pre-selected); Enter commits as
+      `mv`, Esc/focus-out cancels. The row keeps a stable structure (a `GtkStack` swaps label↔entry) so
+      the recycler isn't disturbed.
 - [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
       which drops straight into inline rename once its row appears (via the monitor) — so you create
       and name in one gesture.
-- [x] **Drag & drop**: drag a row onto a directory row (highlighted) to move it in, or onto a
-      column's empty space to move it into that column's directory — runs as `mv` (P8), skipped if
-      it's already there. (Multi-item drag and a copy modifier are follow-ups.)
+- [x] **Drag & drop**: drag a row (or the whole multi-selection it's in) onto a directory row
+      (highlighted) to move it in, or onto a column's empty space to move into that directory. Runs as
+      `mv` (P8), or **`cp -r` while holding Alt** (copy); sources already in the destination are
+      skipped.
+- [x] **Context menu** (right-click): Copy / Cut / Rename / Move-to-Trash on the clicked row, plus
+      **Paste** (when a set is held) and **New Folder** — each routed through the same action as the
+      bar. Right-click targets the row without navigating into it.
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
