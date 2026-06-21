@@ -180,8 +180,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **The bottom pane shows the map for a directory, the file preview (+metadata) for a file** —
       same pane, two views of "what's in the selection"; this also frees the columns of file-preview
       chrome (`DESIGN.md` P7).
+- [x] An empty directory (no mappable content) shows an **"Empty"** message in the map.
 - [ ] Next: file interaction *in* the map (click a file cell → preview it), the multiselect↔map tie,
-      and off-thread sizing.
+      and off-thread sizing. **These two complete the map feature.**
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
@@ -202,7 +203,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       wall clock). Nerd Font glyphs (JetBrainsMono Nerd Font) with an angled
       cap; slow probes (git status, `<tool> --version`) run async, versions cached. Runtimes need
       the tool on `PATH`, so launch via `mise run` (mise-activated env). (The old slim/transient-
-      prompt idea stays obsolete — the input is the prompt, history is the transcript.)
+      prompt idea stays obsolete — the input is the prompt, history is the transcript.) The
+      breadcrumb **collapses from the left with a "…"** when it doesn't fit (root + … + the tail,
+      keeping the current dir), scrolling only as a fallback, so it never grows the window; **hovering
+      a segment highlights that directory in the columns and map** (cross-modal hover).
 - [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 

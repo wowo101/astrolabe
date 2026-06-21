@@ -39,8 +39,15 @@ const RUNTIMES: &[Runtime] = &[
 pub struct Powerline {
     pub widget: gtk::Box,
     path_box: gtk::Box,
+    /// Horizontal scroller around the breadcrumb (collapse with "…" first, scroll
+    /// only as fallback).
+    path_scroller: gtk::ScrolledWindow,
+    /// The current navigation path — kept so the breadcrumb can be re-elided on
+    /// resize without a new `update`.
+    path: Rc<RefCell<Vec<PathBuf>>>,
     info: gtk::Label,
     on_navigate: Rc<dyn Fn(PathBuf)>,
+    on_hover: Rc<dyn Fn(Option<PathBuf>)>,
     git: Rc<RefCell<String>>,
     runtimes: Rc<RefCell<String>>,
     versions: Rc<RefCell<HashMap<String, String>>>,
@@ -49,15 +56,22 @@ pub struct Powerline {
 }
 
 impl Powerline {
-    pub fn new(on_navigate: impl Fn(PathBuf) + 'static) -> Self {
+    pub fn new(
+        on_navigate: impl Fn(PathBuf) + 'static,
+        on_hover: impl Fn(Option<PathBuf>) + 'static,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         widget.add_css_class("breadcrumb");
         widget.add_css_class("powerline");
 
-        // The breadcrumb lives in a horizontal scroller so its (growing) width
-        // never forces the window wider — it scrolls instead, auto-scrolled to the
-        // deepest segment (the current dir). hexpand fills the middle, pushing the
-        // right-hand status group to the edge (replacing the old spacer).
+        let on_navigate: Rc<dyn Fn(PathBuf)> = Rc::new(on_navigate);
+        let on_hover: Rc<dyn Fn(Option<PathBuf>)> = Rc::new(on_hover);
+        let path: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+
+        // The breadcrumb collapses from the left (after root) with a "…" as it
+        // gets too wide for the pane; the scroller is the fallback when even
+        // root/…/current overflows (auto-scrolled to the current dir). hexpand
+        // fills the middle, pushing the right-hand status group to the edge.
         let path_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let path_scroller = gtk::ScrolledWindow::new();
         path_scroller.set_child(Some(&path_box));
@@ -69,6 +83,19 @@ impl Powerline {
             let adj = adj.clone();
             glib::idle_add_local_once(move || adj.set_value(adj.upper()));
         });
+        // Re-elide when the available width changes (page-size = viewport width).
+        {
+            let path_box = path_box.clone();
+            let scroller = path_scroller.clone();
+            let path = path.clone();
+            let on_navigate = on_navigate.clone();
+            let on_hover = on_hover.clone();
+            path_scroller
+                .hadjustment()
+                .connect_notify_local(Some("page-size"), move |_, _| {
+                    rebuild_breadcrumb(&path_box, &scroller, &path.borrow(), &on_navigate, &on_hover);
+                });
+        }
         widget.append(&path_scroller);
 
         let cap = gtk::Label::new(Some(CAP));
@@ -99,8 +126,11 @@ impl Powerline {
         Powerline {
             widget,
             path_box,
+            path_scroller,
+            path,
             info,
-            on_navigate: Rc::new(on_navigate),
+            on_navigate,
+            on_hover,
             git,
             runtimes,
             versions: Rc::new(RefCell::new(HashMap::new())),
@@ -110,28 +140,14 @@ impl Powerline {
 
     /// Rebuild for the current navigation path (deepest = the active directory).
     pub fn update(&self, path: &[PathBuf]) {
-        // Path breadcrumb (clickable segments).
-        while let Some(child) = self.path_box.first_child() {
-            self.path_box.remove(&child);
-        }
-        for (i, dir) in path.iter().enumerate() {
-            if i > 0 {
-                let sep = gtk::Label::new(Some("›"));
-                sep.add_css_class("breadcrumb-sep");
-                self.path_box.append(&sep);
-            }
-            let name = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-            let button = gtk::Button::builder().label(name).build();
-            button.add_css_class("flat");
-            button.add_css_class("breadcrumb-segment");
-            let on_navigate = self.on_navigate.clone();
-            let path = dir.clone();
-            button.connect_clicked(move |_| on_navigate(path.clone()));
-            self.path_box.append(&button);
-        }
+        *self.path.borrow_mut() = path.to_vec();
+        rebuild_breadcrumb(
+            &self.path_box,
+            &self.path_scroller,
+            path,
+            &self.on_navigate,
+            &self.on_hover,
+        );
 
         let Some(deepest) = path.last() else {
             return;
@@ -201,6 +217,130 @@ impl Powerline {
             &self.git.borrow(),
             *self.git_time.borrow(),
         );
+    }
+}
+
+/// One clickable breadcrumb segment, with hover wired to the cross-modal highlight.
+fn make_segment(
+    dir: &Path,
+    on_navigate: &Rc<dyn Fn(PathBuf)>,
+    on_hover: &Rc<dyn Fn(Option<PathBuf>)>,
+) -> gtk::Button {
+    let name = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    let button = gtk::Button::builder().label(name).build();
+    button.add_css_class("flat");
+    button.add_css_class("breadcrumb-segment");
+    {
+        let on_navigate = on_navigate.clone();
+        let p = dir.to_path_buf();
+        button.connect_clicked(move |_| on_navigate(p.clone()));
+    }
+    {
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let on_hover = on_hover.clone();
+            let p = dir.to_path_buf();
+            motion.connect_enter(move |_, _, _| on_hover(Some(p.clone())));
+        }
+        {
+            let on_hover = on_hover.clone();
+            motion.connect_leave(move |_| on_hover(None));
+        }
+        button.add_controller(motion);
+    }
+    button
+}
+
+fn breadcrumb_sep() -> gtk::Label {
+    let sep = gtk::Label::new(Some("›"));
+    sep.add_css_class("breadcrumb-sep");
+    sep
+}
+
+/// Rebuild the breadcrumb, collapsing from the left (after root) with a "…" when
+/// the segments don't fit the pane; the scroller scrolls only when even
+/// root/…/current overflows. Re-run on path change and on resize.
+fn rebuild_breadcrumb(
+    path_box: &gtk::Box,
+    scroller: &gtk::ScrolledWindow,
+    path: &[PathBuf],
+    on_navigate: &Rc<dyn Fn(PathBuf)>,
+    on_hover: &Rc<dyn Fn(Option<PathBuf>)>,
+) {
+    while let Some(child) = path_box.first_child() {
+        path_box.remove(&child);
+    }
+    let n = path.len();
+    if n == 0 {
+        return;
+    }
+
+    // Build + show the full breadcrumb first (so widths measure with CSS applied).
+    let buttons: Vec<gtk::Button> = path
+        .iter()
+        .map(|dir| make_segment(dir, on_navigate, on_hover))
+        .collect();
+    for (i, b) in buttons.iter().enumerate() {
+        if i > 0 {
+            path_box.append(&breadcrumb_sep());
+        }
+        path_box.append(b);
+    }
+
+    let avail = scroller.width();
+    let total = path_box.measure(gtk::Orientation::Horizontal, -1).1;
+    // Fits (or not laid out yet, or too short to elide) → leave the full bar.
+    if avail <= 0 || total <= avail || n <= 2 {
+        return;
+    }
+
+    let widths: Vec<i32> = buttons
+        .iter()
+        .map(|b| b.measure(gtk::Orientation::Horizontal, -1).1)
+        .collect();
+    let seg_sum: i32 = widths.iter().sum();
+    // Average separator width derived from the measured total (box spacing is 0).
+    let sep_w = ((total - seg_sum).max(0)) / (n as i32 - 1);
+    let ell_w = sep_w * 2; // "…" ≈ a couple of separators; the scroller covers slack.
+
+    // Always keep root + current; add tail segments (right→left) while they fit.
+    let mut used = widths[0] + sep_w + ell_w;
+    let mut tail: Vec<usize> = Vec::new();
+    let mut i = n - 1;
+    loop {
+        let add = sep_w + widths[i];
+        if tail.is_empty() || used + add <= avail {
+            used += add;
+            tail.push(i);
+            if i == 1 {
+                break;
+            }
+            i -= 1;
+        } else {
+            break;
+        }
+    }
+    // Everything after root fits → nothing actually elided; keep the full bar.
+    if tail.len() >= n - 1 {
+        return;
+    }
+    tail.reverse();
+
+    // Rebuild: root … tail.
+    while let Some(child) = path_box.first_child() {
+        path_box.remove(&child);
+    }
+    path_box.append(&make_segment(&path[0], on_navigate, on_hover));
+    path_box.append(&breadcrumb_sep());
+    let ellipsis = gtk::Label::new(Some("…"));
+    ellipsis.add_css_class("breadcrumb-sep");
+    path_box.append(&ellipsis);
+    for &idx in &tail {
+        path_box.append(&breadcrumb_sep());
+        path_box.append(&make_segment(&path[idx], on_navigate, on_hover));
     }
 }
 

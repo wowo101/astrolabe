@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Breadcrumb ellipsis + hover; "Empty" map message
+
+Refinements after the previous window-growth fix made the breadcrumb merely *scroll*. Scrolling is
+a poor primary affordance for a breadcrumb (you lose the overview), so it now **collapses from the
+left with a "…"**: always show root + the current dir, drop middle segments (nearest root first) as
+width runs out, scroll only when even `root … current` overflows. Implemented in `powerline.rs` by
+building the full bar, measuring it against the scroller's allocated width (CSS-accurate because the
+widgets are parented before measuring), then rebuilding as `root … tail` with as many tail segments
+as fit; re-run on path change and on resize (hooked to the hadjustment `page-size` notify — viewport
+width — which our content changes don't perturb, so no loop).
+
+**Breadcrumb hover → cross-modal highlight.** Hovering a segment now highlights that directory in
+the columns and map, via the same `AppMsg::Hover(path)` path as map↔browser hover — so `Powerline`
+gained an `on_hover` callback. Consistent with P7 (one selection/hover state, many views).
+
+**Empty directories** now render an "Empty" message in the map instead of a blank pane (covers both
+truly-empty dirs and ones whose content is all zero-byte, since the treemap maps disk usage).
+
+Next (then the map is feature-complete): file interaction in the map, then the multiselect↔map tie.
+
+---
+
 ## 2026-06-21 — Window stopped growing with path depth; drop the treemap glow
 
 Reported as "the window expands when the *columns* exceed its width — should scroll instead." But

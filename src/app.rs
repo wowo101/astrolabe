@@ -339,9 +339,16 @@ impl SimpleComponent for App {
 
         let powerline = {
             let input = sender.input_sender().clone();
-            crate::powerline::Powerline::new(move |path| {
-                let _ = input.send(AppMsg::NavigateTo(path));
-            })
+            let hover_input = sender.input_sender().clone();
+            crate::powerline::Powerline::new(
+                move |path| {
+                    let _ = input.send(AppMsg::NavigateTo(path));
+                },
+                // Hovering a breadcrumb segment highlights that dir in the browser/map.
+                move |path| {
+                    let _ = hover_input.send(AppMsg::Hover(path));
+                },
+            )
         };
 
         #[cfg(feature = "console")]

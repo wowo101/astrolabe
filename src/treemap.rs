@@ -462,6 +462,20 @@ fn cells_texture(
 /// Static (no transition) draw: the settled level fills the children area.
 fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>, w: f64, h: f64) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+
+    // Nothing to map: an empty directory (or one whose content is all zero-byte).
+    if nodes.is_empty() {
+        cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(13.0);
+        cr.set_source_rgba(0.9, 0.9, 0.9, 0.4);
+        let msg = "Empty";
+        if let Ok(ext) = cr.text_extents(msg) {
+            cr.move_to((w - ext.width()) / 2.0, h / 2.0);
+            let _ = cr.show_text(msg);
+        }
+        return;
+    }
+
     set_cell_font(&cr);
     let inner = children_rect(w, h);
     for (i, r) in node_layout(nodes, inner) {
