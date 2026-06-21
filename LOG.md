@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — History animates open; selection debug probe
+
+- **History expands, not snaps.** The transcript is wrapped in a `gtk::Revealer` (SlideDown, 200ms);
+  `set_history_visible` toggles `reveal_child`. The console's height is now driven by the revealer +
+  the command line (no height-request swap), so opening/closing slides.
+- **mise `[tools]` ≠ env vars** (user question): `[tools] node = "24"` declares a *tool version* on
+  PATH, not a `$node` variable — `node --version` / `which node` is how you read it; only `[env]`
+  makes variables. (Confirms our `mise exec` integration provides the directory's tools too.)
+- **Selection probe (temporary, env-gated):** intermittent "first click on a file shows no preview,
+  but a sibling then it works" persists. The `cause` logic *should* be `User` on a fresh column, so
+  reasoning hasn't pinned it — added `SE_SELDEBUG`-gated logging in `selection_changed`/`items_changed`
+  (cause, count, selected path, branch taken) to capture a real repro, then fix + remove.
+
+---
+
 ## 2026-06-21 — Commands read each directory's declared (mise) env
 
 Clarified the env question: environment is per-process, so nothing — not our env-map, not a persistent

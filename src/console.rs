@@ -11,13 +11,14 @@ use std::cell::RefCell;
 
 use relm4::gtk::{self, gdk, glib, prelude::*};
 
-/// Fixed height of the command region (we may A/B this vs. growing later).
-const HEIGHT: i32 = 320;
+/// Height of the (revealable) transcript area; the command line sits below it.
+const TRANSCRIPT_HEIGHT: i32 = 280;
 
 pub struct Console {
     pub widget: gtk::Box,
     pub input: gtk::TextView,
-    history: gtk::ScrolledWindow,
+    /// Wraps the transcript so opening/closing the history animates (slide).
+    revealer: gtk::Revealer,
     transcript: gtk::Box,
     hint: gtk::Label,
     /// The running command's output block — its label plus the raw accumulated
@@ -33,8 +34,8 @@ impl Console {
     pub fn new(breadcrumb: &gtk::Box, on_submit: impl Fn(String) + 'static) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("console");
-        widget.set_height_request(HEIGHT);
-        // Fixed height: don't let the transcript's vexpand bubble up and grow it.
+        // Height is driven by the revealer (transcript) + the command line, so the
+        // history opening/closing animates rather than snapping.
         widget.set_vexpand(false);
 
         // History transcript — entries are bottom-anchored via a vexpanding
@@ -57,7 +58,15 @@ impl Console {
         hint.add_css_class("console-hint");
         transcript.append(&hint);
         scroller.set_child(Some(&transcript));
-        widget.append(&scroller);
+        scroller.set_height_request(TRANSCRIPT_HEIGHT);
+        // The revealer animates the transcript in/out (the command line stays).
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&scroller)
+            .build();
+        widget.append(&revealer);
 
         // Stick to the bottom whenever the content grows. Hooking the "upper"
         // notify (and deferring to idle) lands the scroll *after* layout — doing
@@ -123,7 +132,7 @@ impl Console {
         Console {
             widget,
             input,
-            history: scroller,
+            revealer,
             transcript,
             hint,
             current_output: RefCell::new(None),
@@ -179,11 +188,10 @@ impl Console {
         }
     }
 
-    /// Show/hide the history transcript. The command line (path bar + input)
-    /// stays; only the scrollback collapses, shrinking the region to the input.
+    /// Show/hide the history transcript (animated). The command line (path bar +
+    /// input) stays; only the scrollback slides in/out.
     pub fn set_history_visible(&self, show: bool) {
-        self.history.set_visible(show);
-        self.widget.set_height_request(if show { HEIGHT } else { -1 });
+        self.revealer.set_reveal_child(show);
     }
 
     fn push(&self, child: &impl IsA<gtk::Widget>) {

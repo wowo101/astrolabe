@@ -356,10 +356,23 @@ impl FactoryComponent for Column {
             let index = self.index.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
+            let dbg = std::env::var_os("SE_SELDEBUG").is_some();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
                     let set = selection.selection();
                     let count = set.size();
+                    if dbg {
+                        let p = (count > 0)
+                            .then(|| selection.item(set.nth(0)).and_downcast::<gio::FileInfo>())
+                            .flatten()
+                            .map(|i| i.display_name().to_string());
+                        eprintln!(
+                            "[sel{}] changed count={count} cause={:?} sel0={p:?} desired={:?}",
+                            index.current_index(),
+                            cause.get(),
+                            desired.borrow().as_deref().and_then(|d| d.file_name()),
+                        );
+                    }
                     if count == 0 {
                         return;
                     }
@@ -406,12 +419,18 @@ impl FactoryComponent for Column {
                             && path.as_deref() == want.as_deref()
                     };
                     if echo {
+                        if dbg {
+                            eprintln!("[sel{}] -> echo-swallow", index.current_index());
+                        }
                         return;
                     }
 
                     *desired.borrow_mut() = path;
                     cause.set(SelectionCause::User);
                     let is_dir = info.file_type() == gio::FileType::Directory;
+                    if dbg {
+                        eprintln!("[sel{}] -> EMIT Selected is_dir={is_dir}", index.current_index());
+                    }
                     let _ = sender.output(ColumnOutput::Selected {
                         index: index.current_index(),
                         file,
@@ -426,8 +445,12 @@ impl FactoryComponent for Column {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
+            let dbg = std::env::var_os("SE_SELDEBUG").is_some();
             self.selection
-                .connect_items_changed(move |selection, _, _, _| {
+                .connect_items_changed(move |selection, pos, removed, added| {
+                    if dbg {
+                        eprintln!("[items] changed pos={pos} -{removed} +{added}");
+                    }
                     update_header(selection, &header);
                     // A live re-apply (async load / file monitor) is programmatic,
                     // not a user navigation — swallow its echo, then revert so the
