@@ -19,6 +19,7 @@ mod ghostty;
 #[cfg(feature = "terminal")]
 mod terminal;
 
+use relm4::gtk::{self, gio};
 use relm4::RelmApp;
 use tracing_subscriber::EnvFilter;
 
@@ -33,7 +34,20 @@ fn main() {
     let start = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
     let path = std::fs::canonicalize(&start).unwrap_or_else(|_| std::path::PathBuf::from("/"));
 
-    let app = RelmApp::new("dev.wopperer.SpaceExplorer").with_args(vec![]);
+    // `RelmApp::new` initialises GTK for us; building the app ourselves (below)
+    // does not, so do it explicitly — `set_global_css` needs a display.
+    gtk::init().expect("failed to initialize GTK");
+
+    // NON_UNIQUE: every launch is its own process. Without this, GApplication's
+    // single-instance negotiation makes a second `mise run` hand off to an
+    // already-running instance and exit — so freshly-built code silently never
+    // runs (you keep interacting with the stale process). A real footgun during
+    // iterative development; defaulting to independent instances avoids it.
+    let gtk_app = gtk::Application::builder()
+        .application_id("dev.wopperer.SpaceExplorer")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let app = RelmApp::from_app(gtk_app).with_args(vec![]);
     relm4::set_global_css(include_str!("styles.css"));
     app.run::<App>(path);
 }

@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Run each launch as its own instance (NON_UNIQUE)
+
+`RelmApp::new` builds a **single-instance** `GApplication`: a second `mise run` registers the
+same app id, finds the running primary instance, sends it an *activate*, and exits — so freshly
+built code **silently never runs** (you keep interacting with the stale process). This wasted a
+whole debugging cycle ("the animation fix isn't working" — because the fix wasn't running). Fix:
+build the `gtk::Application` ourselves with `ApplicationFlags::NON_UNIQUE` and `RelmApp::from_app`,
+so every launch is independent. `from_app` doesn't init GTK (unlike `RelmApp::new`), so we call
+`gtk::init()` explicitly before `set_global_css` (which needs a display). Single-instance window
+re-use isn't worth the dev footgun for a spike; revisit if multi-window UX ever wants it.
+
+---
+
 ## 2026-06-20 — Revert zoom animation to baseline; motion handoff
 
 The zoom animation (`81330f7`) didn't work as intended on test. Reverted it (`d4d70e5`) to the
