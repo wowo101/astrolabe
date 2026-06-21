@@ -165,6 +165,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 **Phase 4 — "insightful" features**
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
       graphs), search, bookmarks.
+- [ ] Navigation history: **back/forward** buttons (to land in the actions toolbar, alongside the
+      acting-on-objects work).
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
       once**. A **zoomable single-level** map: the current directory (named in the header) + its
@@ -185,8 +187,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
       a folder from a file in the map without glancing at the columns; files are unmarked.
 - [x] **File interaction in the map**: clicking a file cell shows its preview in the bottom pane and
       highlights the row in the browser (mirrors selecting it in a column).
-- [ ] Next: the **multiselect↔map tie** (P6) — which completes the map feature. Then off-thread `du`
-      sizing.
+- [x] **Multiselect↔map tie** (P6): a multi-selection (Ctrl/Shift in a column) shows the **map with
+      the set highlighted** (the rest dimmed) and a **count·size overlay** — the set made spatial.
+      Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
+      *This completes the map feature.*
+- [ ] Next: off-thread `du` sizing (so first visits to huge dirs don't block).
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on

@@ -132,10 +132,11 @@ morph (they'd distort under scale and aren't legible mid-flight); they return on
 
 *Status:* **implemented** — third pane, on by default, synced to the browser; the framed dir named
 in the header + squarified children (cached recursive `du`); drill on a child, go up via the header;
-animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; and the bottom pane swaps to
-the file preview when a file is selected. Next: file interaction *in* the map + the multiselect
-set-tie (P6). Dynamic-range failure persists (a dominant child fills the level) — zoom/drill cope;
-log-area scaling is the other lever.
+animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; the bottom pane swaps to the
+file preview when a file is selected (and clicking a file cell previews it); and a **multi-selection
+shows the set highlighted on the map** (rest dimmed) with a count·size overlay (the P6 set made
+spatial). The map feature is complete. Dynamic-range failure persists (a dominant child fills the
+level) — zoom/drill cope; log-area scaling is the other lever.
 
 ---
 

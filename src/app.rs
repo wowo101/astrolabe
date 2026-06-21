@@ -93,6 +93,7 @@ pub enum AppMsg {
         index: usize,
         count: usize,
         total_size: u64,
+        paths: Vec<PathBuf>,
     },
     /// The pointer is hovering an entry (path) — cross-modal highlight.
     Hover(Option<PathBuf>),
@@ -199,11 +200,13 @@ impl App {
     }
 
     /// Show the map (a directory's contents) in the bottom pane and sync it.
+    /// Clears any multi-selection highlight (the caller re-sets it if needed).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     fn show_map_pane(&self) {
         if let Some(stack) = &self.bottom_stack {
             stack.set_visible_child_name("map");
         }
+        self.treemap.set_selection(Vec::new(), None);
         self.refresh_treemap();
     }
 
@@ -214,6 +217,7 @@ impl App {
         if let Some(stack) = &self.bottom_stack {
             stack.set_visible_child_name("preview");
         }
+        self.treemap.set_selection(Vec::new(), None);
     }
 
     /// Refresh the powerline (path + git + runtimes + clock) from `nav.path`.
@@ -317,10 +321,12 @@ impl SimpleComponent for App {
                     index,
                     count,
                     total_size,
+                    paths,
                 } => AppMsg::ColumnMultiSelected {
                     index,
                     count,
                     total_size,
+                    paths,
                 },
                 ColumnOutput::Hovered(path) => AppMsg::Hover(path),
             });
@@ -636,10 +642,11 @@ impl SimpleComponent for App {
                 index,
                 count,
                 total_size,
+                paths,
             } => {
                 self.nav.focused = index;
                 // A multi-selection is terminal (P6): collapse everything to the
-                // right and show a summary instead of a single-file preview.
+                // right of the set.
                 {
                     let mut guard = self.columns.guard();
                     while guard.len() > index + 1 {
@@ -647,11 +654,22 @@ impl SimpleComponent for App {
                     }
                 }
                 self.nav.path.truncate(index + 1);
-                self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.rebuild_breadcrumb(&sender);
-                // A set to act on is preview-pane content, not a map.
+
+                // In the treemap build the set becomes spatial: the map highlights
+                // it (rest dimmed) with a count·size overlay (P7). Elsewhere it's a
+                // summary in the preview pane.
                 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-                self.show_preview_pane();
+                {
+                    self.show_map_pane(); // frames the set's dir; clears prior selection
+                    let summary = format!("{count} items · {}", crate::util::format_size(total_size));
+                    self.treemap.set_selection(paths, Some(summary));
+                }
+                #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+                {
+                    let _ = &paths;
+                    self.preview.emit(PreviewMsg::Summary { count, total_size });
+                }
             }
 
             AppMsg::Hover(path) => {

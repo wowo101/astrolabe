@@ -32,7 +32,9 @@ pub struct Preview {
 pub enum PreviewMsg {
     /// Show a preview of this file.
     Show(gio::File),
-    /// Show a summary for a multi-selection (a set to act on, not preview).
+    /// Show a summary for a multi-selection (a set to act on, not preview). Used
+    /// by the non-treemap builds; the treemap build shows the set on the map.
+    #[allow(dead_code)]
     Summary { count: usize, total_size: u64 },
     /// Hide the pane (a directory is selected).
     Hide,

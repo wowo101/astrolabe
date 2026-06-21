@@ -91,6 +91,8 @@ pub enum ColumnOutput {
         index: usize,
         count: usize,
         total_size: u64,
+        /// The selected paths (for highlighting the set in the map).
+        paths: Vec<PathBuf>,
     },
     /// The pointer entered/left a row — its path (for cross-modal hover).
     Hovered(Option<PathBuf>),
@@ -349,14 +351,21 @@ impl FactoryComponent for Column {
                         return;
                     }
                     if count > 1 {
-                        // A set to act on (P6) — don't descend, just summarise.
+                        // A set to act on (P6) — don't descend, just summarise +
+                        // carry the selected paths (so the map can highlight them).
                         let mut total_size = 0u64;
+                        let mut paths = Vec::with_capacity(count as usize);
                         for i in 0..count as u32 {
                             if let Some(info) =
                                 selection.item(set.nth(i)).and_downcast::<gio::FileInfo>()
                             {
                                 if info.file_type() != gio::FileType::Directory {
                                     total_size += info.size().max(0) as u64;
+                                }
+                                if let Some(p) =
+                                    crate::util::file_of(&info).and_then(|f| f.path())
+                                {
+                                    paths.push(p);
                                 }
                             }
                         }
@@ -365,6 +374,7 @@ impl FactoryComponent for Column {
                             index: index.current_index(),
                             count: count as usize,
                             total_size,
+                            paths,
                         });
                         return;
                     }
@@ -458,6 +468,17 @@ impl FactoryComponent for Column {
                 *self.desired.borrow_mut() = Some(path);
                 self.cause.set(SelectionCause::Programmatic);
                 apply_desired(&self.selection, &self.desired);
+                // Scroll the selected row into view (e.g. when the selection was
+                // driven from the map and the row is below the fold).
+                let set = self.selection.selection();
+                if set.size() > 0 {
+                    let pos = set.nth(0);
+                    if pos != gtk::INVALID_LIST_POSITION {
+                        if let Some(list_view) = &self.list_view {
+                            list_view.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
+                        }
+                    }
+                }
             }
             ColumnInput::SetHover(path) => {
                 *self.hover.borrow_mut() = path.clone();

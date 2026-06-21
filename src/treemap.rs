@@ -23,7 +23,7 @@
 //! Directory sizes are cached so re-walking as you navigate stays cheap.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -84,6 +84,10 @@ mod imp {
         pub(super) nodes: RefCell<Vec<Node>>,
         /// Path highlighted by hover (map or browser).
         pub(super) hover: RefCell<Option<PathBuf>>,
+        /// A multi-selection (P6): these cells are highlighted, the rest dimmed.
+        pub(super) selection: RefCell<HashSet<PathBuf>>,
+        /// Overlay label (e.g. "3 items · 12 MB") shown when a selection is active.
+        pub(super) overlay: RefCell<Option<String>>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
     }
@@ -107,7 +111,15 @@ mod imp {
             }
             match self.anim.borrow().as_ref() {
                 Some(a) => render_transition(snapshot, a),
-                None => render_static(snapshot, &self.nodes.borrow(), self.hover.borrow().as_deref(), w, h),
+                None => render_static(
+                    snapshot,
+                    &self.nodes.borrow(),
+                    self.hover.borrow().as_deref(),
+                    &self.selection.borrow(),
+                    self.overlay.borrow().as_deref(),
+                    w,
+                    h,
+                ),
             }
         }
     }
@@ -141,6 +153,12 @@ impl MapArea {
             self.queue_draw();
         }
         changed
+    }
+
+    fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
+        *self.imp().selection.borrow_mut() = paths.into_iter().collect();
+        *self.imp().overlay.borrow_mut() = overlay;
+        self.queue_draw();
     }
 
     fn start_anim(&self, a: Anim) {
@@ -339,6 +357,12 @@ impl Treemap {
         self.area.set_hover(path);
     }
 
+    /// Highlight a multi-selection set (the rest dims) with an overlay label;
+    /// pass an empty set to clear.
+    pub fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
+        self.area.set_selection(paths, overlay);
+    }
+
     /// Frame `dir` and show its children. A single-level parent/child move from
     /// the previously-framed dir animates (zoom in/out); anything else swaps
     /// instantly.
@@ -460,7 +484,15 @@ fn cells_texture(
 }
 
 /// Static (no transition) draw: the settled level fills the children area.
-fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>, w: f64, h: f64) {
+fn render_static(
+    snapshot: &gtk::Snapshot,
+    nodes: &[Node],
+    hover: Option<&Path>,
+    selection: &HashSet<PathBuf>,
+    overlay: Option<&str>,
+    w: f64,
+    h: f64,
+) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
 
     // Nothing to map: an empty directory (or one whose content is all zero-byte).
@@ -478,9 +510,44 @@ fn render_static(snapshot: &gtk::Snapshot, nodes: &[Node], hover: Option<&Path>,
 
     set_cell_font(&cr);
     let inner = children_rect(w, h);
+    let has_selection = !selection.is_empty();
     for (i, r) in node_layout(nodes, inner) {
-        draw_cell(&cr, &nodes[i], r, hover == Some(nodes[i].path.as_path()));
+        let node = &nodes[i];
+        let selected = selection.contains(&node.path);
+        draw_cell(
+            &cr,
+            node,
+            r,
+            hover == Some(node.path.as_path()),
+            selected,
+            has_selection && !selected,
+        );
     }
+
+    // Selection summary overlay ("N items · size") in a pill near the bottom.
+    if let Some(text) = overlay {
+        draw_overlay(&cr, text, w, h);
+    }
+}
+
+/// A small dark pill with `text`, centred near the bottom of the map.
+fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(13.0);
+    let Ok(ext) = cr.text_extents(text) else {
+        return;
+    };
+    let pad = 8.0;
+    let bw = ext.width() + 2.0 * pad;
+    let bh = ext.height() + 2.0 * pad;
+    let bx = (w - bw) / 2.0;
+    let by = h - bh - 10.0;
+    cr.rectangle(bx, by, bw, bh);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.6);
+    let _ = cr.fill();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+    cr.move_to(bx + pad - ext.x_bearing(), by + pad - ext.y_bearing());
+    let _ = cr.show_text(text);
 }
 
 /// Transition draw: a single affine + opacity per layer, parameterised by
@@ -613,9 +680,16 @@ fn set_cell_font(cr: &cairo::Context) {
 
 /// Draw one cell (fill + border + name/size label) into `r`. Used for the static
 /// (settled) map; animation layers are built from GSK color nodes (text-free).
-fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool) {
+/// `selected`/`dimmed` render a multi-selection: the set pops, the rest recedes.
+fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool, selected: bool, dimmed: bool) {
     let (mut red, mut green, mut blue) = color_for(node);
-    if hovered {
+    if dimmed {
+        // Recede the cells that aren't in the selection.
+        red *= 0.4;
+        green *= 0.4;
+        blue *= 0.4;
+    }
+    if hovered || selected {
         red = (red + 0.16).min(1.0);
         green = (green + 0.16).min(1.0);
         blue = (blue + 0.16).min(1.0);
@@ -623,7 +697,10 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool) {
     cr.rectangle(r.x, r.y, r.w, r.h);
     cr.set_source_rgb(red, green, blue);
     let _ = cr.fill_preserve();
-    if hovered {
+    if selected {
+        cr.set_source_rgba(0.36, 0.60, 1.0, 0.95); // accent ring marks the set
+        cr.set_line_width(2.0);
+    } else if hovered {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
         cr.set_line_width(2.0);
     } else {

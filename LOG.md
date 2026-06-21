@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Multiselect↔map; scroll selection into view
+
+Completes the map. A multi-selection (P6) is now **spatial**: chosen the "map + summary overlay"
+option — the bottom pane shows the map with the selected cells highlighted (accent ring), the rest
+**dimmed** ("these, against everything else" — P7), and a small dark pill near the bottom with the
+count·size. `ColumnOutput::MultiSelected` now carries the selected `paths` (not just count/size) so
+the map can mark them; `Treemap::set_selection(paths, overlay)` drives it; `show_map_pane` /
+`show_preview_pane` clear it so a later single-select or nav resets the highlight. Non-treemap builds
+keep the preview-pane summary (its `PreviewMsg::Summary` is now `#[allow(dead_code)]`, used only there).
+
+Also: selecting from the map now **scrolls the row into view** in the browser — `SelectChild`
+scrolls the selected position after applying it (was highlight-only), so a map pick below the column
+fold isn't left off-screen.
+
+Captured for later (the user's request): **back/forward** navigation-history buttons, to land with
+the actions toolbar when we build acting-on-objects.
+
+---
+
 ## 2026-06-21 — File interaction in the map
 
 Clicking a file cell now previews it, completing the bottom-pane model (map for a directory, preview
