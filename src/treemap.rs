@@ -22,7 +22,7 @@
 //!
 //! Directory sizes are cached so re-walking as you navigate stays cheap.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,7 +30,7 @@ use std::rc::Rc;
 use relm4::adw;
 use relm4::adw::prelude::AnimationExt;
 use relm4::gtk::subclass::prelude::*;
-use relm4::gtk::{self, cairo, gdk, glib, graphene, gsk, prelude::*};
+use relm4::gtk::{self, cairo, gdk, gio, glib, graphene, gsk, prelude::*};
 
 /// Zoom duration — a deliberate but quick reshape. Tune here.
 const ZOOM_MS: u32 = 200;
@@ -88,6 +88,8 @@ mod imp {
         pub(super) selection: RefCell<HashSet<PathBuf>>,
         /// Overlay label (e.g. "3 items · 12 MB") shown when a selection is active.
         pub(super) overlay: RefCell<Option<String>>,
+        /// A whole-pane message (e.g. "Computing…") shown instead of cells.
+        pub(super) message: RefCell<Option<String>>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
     }
@@ -109,9 +111,12 @@ mod imp {
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
-            match self.anim.borrow().as_ref() {
-                Some(a) => render_transition(snapshot, a),
-                None => render_static(
+            if let Some(a) = self.anim.borrow().as_ref() {
+                render_transition(snapshot, a);
+            } else if let Some(msg) = self.message.borrow().as_deref() {
+                render_message(snapshot, msg, w, h);
+            } else {
+                render_static(
                     snapshot,
                     &self.nodes.borrow(),
                     self.hover.borrow().as_deref(),
@@ -119,7 +124,7 @@ mod imp {
                     self.overlay.borrow().as_deref(),
                     w,
                     h,
-                ),
+                );
             }
         }
     }
@@ -138,11 +143,18 @@ impl MapArea {
 
     fn set_nodes(&self, nodes: Vec<Node>) {
         *self.imp().nodes.borrow_mut() = nodes;
+        *self.imp().message.borrow_mut() = None; // cells supersede any message
         self.queue_draw();
     }
 
     fn nodes_snapshot(&self) -> Vec<Node> {
         self.imp().nodes.borrow().clone()
+    }
+
+    /// Show a whole-pane message (e.g. "Computing…") instead of cells.
+    fn set_message(&self, msg: Option<String>) {
+        *self.imp().message.borrow_mut() = msg;
+        self.queue_draw();
     }
 
     /// Update hover; returns whether it changed (so the caller can notify).
@@ -189,6 +201,9 @@ pub struct Treemap {
     /// Reusable driver for the zoom (replayed per transition).
     animation: adw::TimedAnimation,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
+    /// Bumped on every `show`; a background sizing job whose generation no longer
+    /// matches has been superseded and its result is discarded.
+    generation: Rc<Cell<u64>>,
 }
 
 impl Treemap {
@@ -339,17 +354,8 @@ impl Treemap {
             current,
             animation,
             sizes: Rc::new(RefCell::new(HashMap::new())),
+            generation: Rc::new(Cell::new(0)),
         }
-    }
-
-    /// Name in full shade, size in the same toned-down shade as the cells.
-    /// (The header swaps instantly; the map carries the motion.)
-    fn set_header(&self, dir: &Path, total: u64) {
-        self.header.set_markup(&format!(
-            "{}  <span alpha=\"55%\">{}</span>",
-            glib::markup_escape_text(&name_of(dir)),
-            crate::util::format_size(total)
-        ));
     }
 
     /// Highlight the cell for `path` (driven by a hover in the browser).
@@ -363,18 +369,28 @@ impl Treemap {
         self.area.set_selection(paths, overlay);
     }
 
-    /// Frame `dir` and show its children. A single-level parent/child move from
-    /// the previously-framed dir animates (zoom in/out); anything else swaps
-    /// instantly.
+    /// Frame `dir` and show its children. If every child directory's recursive
+    /// size is already cached, render immediately (with the zoom animation for a
+    /// single-level move). Otherwise show "Computing…" and walk the missing sizes
+    /// **off the main thread**, rendering once they arrive.
     pub fn show(&self, dir: &Path) {
+        // Invalidate any in-flight sizing job (we're showing something new).
+        self.generation.set(self.generation.get() + 1);
+
+        let built = build_children(dir, &self.sizes.borrow());
+        match built {
+            Ok(children) => self.show_ready(dir, children),
+            Err(missing) => self.show_computing(dir, missing),
+        }
+    }
+
+    /// Render `dir` with its (fully-sized) `children`, animating a single-level
+    /// parent/child move from the previously-framed dir.
+    fn show_ready(&self, dir: &Path, children: Vec<Node>) {
         let old_dir = self.current.borrow().clone();
         let old_nodes = self.area.nodes_snapshot();
-        let children = {
-            let mut sizes = self.sizes.borrow_mut();
-            compute_children(dir, &mut sizes)
-        };
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
-        self.set_header(dir, total);
+        write_header(&self.header, dir, Some(total));
 
         // Re-entrant / live-refresh call for the dir we already frame: a single
         // drill fires several selection updates (go_to *and* the column's
@@ -394,11 +410,9 @@ impl Treemap {
         let renderer = self.area.native().and_then(|n| n.renderer());
         let transition = match (&old_dir, renderer) {
             (Some(old), Some(renderer)) if w > 1.0 && h > 1.0 && dir.parent() == Some(old.as_path()) => {
-                // Zoom in: old level is the context, new children the subject.
                 build_anim(true, &old_nodes, &children, dir, &renderer, w, h)
             }
             (Some(old), Some(renderer)) if w > 1.0 && h > 1.0 && old.parent() == Some(dir) => {
-                // Zoom out: new level is the context, old children the subject.
                 build_anim(false, &children, &old_nodes, old, &renderer, w, h)
             }
             _ => None,
@@ -410,14 +424,63 @@ impl Treemap {
         match transition {
             Some(a) => {
                 self.area.start_anim(a);
-                // reset() returns to the start without emitting `done` (so it
-                // can't clear the freshly-set transition), then play 0→1.
                 self.animation.reset();
                 self.animation.play();
             }
             None => self.area.clear_anim(),
         }
     }
+
+    /// Frame `dir` but its child-directory sizes aren't cached yet: show
+    /// "Computing…" and walk `missing` (recursively, caching every descendant)
+    /// off the main thread, then render once the result for *this* `show` arrives.
+    fn show_computing(&self, dir: &Path, missing: Vec<PathBuf>) {
+        let gen = self.generation.get();
+        let dir = dir.to_path_buf();
+        *self.current.borrow_mut() = Some(dir.clone());
+        write_header(&self.header, &dir, None);
+        self.area.clear_anim();
+        self.area.set_message(Some("Computing…".into()));
+
+        let handle = gio::spawn_blocking(move || {
+            let mut out = HashMap::new();
+            for d in &missing {
+                walk_sizes(d, &mut out);
+            }
+            out
+        });
+
+        let sizes = self.sizes.clone();
+        let area = self.area.clone();
+        let header = self.header.clone();
+        let generation = self.generation.clone();
+        glib::spawn_future_local(async move {
+            let Ok(out) = handle.await else { return };
+            sizes.borrow_mut().extend(out);
+            // Discard if a newer `show` superseded us.
+            if generation.get() != gen {
+                return;
+            }
+            if let Ok(children) = build_children(&dir, &sizes.borrow()) {
+                let total: u64 = children.iter().map(|n| n.size as u64).sum();
+                write_header(&header, &dir, Some(total));
+                area.set_nodes(children); // clears the "Computing…" message
+            }
+        });
+    }
+}
+
+/// Name in full shade; size (or "…" while computing) in the toned-down cell shade.
+fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>) {
+    let size = match total {
+        Some(t) => crate::util::format_size(t),
+        None => "…".to_string(),
+    };
+    header.set_markup(&format!(
+        "{}  <span alpha=\"55%\">{}</span>",
+        glib::markup_escape_text(&name_of(dir)),
+        size
+    ));
 }
 
 /// Build a transition: locate the focal cell and rasterise both layers (text-
@@ -550,6 +613,18 @@ fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
     let _ = cr.show_text(text);
 }
 
+/// A dim, centred whole-pane message (e.g. "Computing…").
+fn render_message(snapshot: &gtk::Snapshot, msg: &str, w: f64, h: f64) {
+    let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+    cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(13.0);
+    cr.set_source_rgba(0.9, 0.9, 0.9, 0.4);
+    if let Ok(ext) = cr.text_extents(msg) {
+        cr.move_to((w - ext.width()) / 2.0, h / 2.0);
+        let _ = cr.show_text(msg);
+    }
+}
+
 /// Transition draw: a single affine + opacity per layer, parameterised by
 /// `s` = subject-expansion (1 = subject fills viewport, 0 = collapsed into the
 /// focal cell). Both layers share the focal↔viewport camera, so they stay
@@ -601,11 +676,16 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn compute_children(dir: &Path, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> {
+/// Build the child cells for `dir` from **already-cached** directory sizes
+/// (read-only). Files are sized cheaply from metadata. Returns `Err(missing)`
+/// listing the child directories whose recursive size isn't cached yet — the
+/// caller walks those off-thread. An unreadable `dir` is simply empty.
+fn build_children(dir: &Path, sizes: &HashMap<PathBuf, u64>) -> Result<Vec<Node>, Vec<PathBuf>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut nodes = Vec::new();
+    let mut missing = Vec::new();
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -613,7 +693,13 @@ fn compute_children(dir: &Path, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> 
         let is_dir = file_type.is_dir();
         let path = entry.path();
         let size = if is_dir {
-            dir_size(&path, sizes)
+            match sizes.get(&path) {
+                Some(&cached) => cached,
+                None => {
+                    missing.push(path);
+                    continue;
+                }
+            }
         } else {
             entry.metadata().map(|m| m.len()).unwrap_or(0)
         };
@@ -627,14 +713,17 @@ fn compute_children(dir: &Path, sizes: &mut HashMap<PathBuf, u64>) -> Vec<Node> 
             size: size as f64,
         });
     }
-    nodes
+    if missing.is_empty() {
+        Ok(nodes)
+    } else {
+        Err(missing)
+    }
 }
 
-/// Recursive disk usage, memoised, skipping symlinks (loop-safe).
-fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
-    if let Some(&cached) = sizes.get(root) {
-        return cached;
-    }
+/// Recursive disk usage of `root`, recording **every** directory's total in
+/// `out` (so one walk populates the whole subtree cache), skipping symlinks
+/// (loop-safe). Pure + `Send` — runs on a worker thread.
+fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
@@ -645,13 +734,13 @@ fn dir_size(root: &Path, sizes: &mut HashMap<PathBuf, u64>) -> u64 {
                 continue;
             }
             if file_type.is_dir() {
-                total += dir_size(&entry.path(), sizes);
+                total += walk_sizes(&entry.path(), out);
             } else if let Ok(meta) = entry.metadata() {
                 total += meta.len();
             }
         }
     }
-    sizes.insert(root.to_path_buf(), total);
+    out.insert(root.to_path_buf(), total);
     total
 }
 

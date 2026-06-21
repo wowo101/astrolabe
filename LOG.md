@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Off-thread `du` sizing
+
+The treemap sized directories with a synchronous recursive walk in `show()`. Because the walk
+caches every descendant, the *first* `show(root)` walked the **entire tree on the main thread** —
+a multi-second UI freeze at startup on a big home dir. Now: `build_children` is read-only on the
+size cache and returns `Err(missing)` for child dirs not yet sized; `show` renders immediately when
+everything's cached (with the zoom animation), else shows "Computing…" and runs `walk_sizes` on a
+worker (`gio::spawn_blocking`), merging the result and rendering via `glib::spawn_future_local` on
+the main thread. A generation counter discards results superseded by newer navigation. The worker
+walk is pure/`Send` (its own `HashMap`, no shared cache); it records every dir it visits, so one
+walk fills the whole subtree cache → subsequent navigation is instant (and animates). The cache and
+widgets stay main-thread-only (the local future captures the `Rc`s; only the `Send` walk is offloaded).
+
+---
+
 ## 2026-06-21 — Multiselect↔map; scroll selection into view
 
 Completes the map. A multi-selection (P6) is now **spatial**: chosen the "map + summary overlay"

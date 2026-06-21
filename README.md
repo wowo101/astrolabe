@@ -191,7 +191,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       the set highlighted** (the rest dimmed) and a **count·size overlay** — the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*
-- [ ] Next: off-thread `du` sizing (so first visits to huge dirs don't block).
+- [x] **Off-thread `du` sizing**: a directory whose child sizes aren't cached shows "Computing…"
+      while a worker thread walks them (caching every descendant), then renders — the UI never
+      blocks on first visit to a huge tree. Cached levels still render instantly (and animate).
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
