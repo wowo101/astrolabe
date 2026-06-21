@@ -90,6 +90,8 @@ pub struct App {
     #[cfg(feature = "console")]
     action_trash: Option<gtk::Button>,
     #[cfg(feature = "console")]
+    action_compress: Option<gtk::Button>,
+    #[cfg(feature = "console")]
     action_rename: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_copy: Option<gtk::Button>,
@@ -194,6 +196,9 @@ pub enum AppMsg {
     /// Action bar: create a new folder in the current directory and rename it.
     #[cfg(feature = "console")]
     ActionNewFolder,
+    /// Action bar: zip the selection into an archive in the current directory.
+    #[cfg(feature = "console")]
+    ActionCompress,
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
@@ -379,6 +384,9 @@ impl App {
         if let Some(b) = &self.action_trash {
             b.set_sensitive(has_selection);
         }
+        if let Some(b) = &self.action_compress {
+            b.set_sensitive(has_selection);
+        }
         // Rename targets a single item.
         if let Some(b) = &self.action_rename {
             b.set_sensitive(selection_len == 1);
@@ -551,6 +559,7 @@ impl SimpleComponent for App {
                         Cut => AppMsg::ActionCut,
                         Rename => AppMsg::ActionRename,
                         Trash => AppMsg::ActionTrash,
+                        Compress => AppMsg::ActionCompress,
                         Paste => AppMsg::ActionPaste,
                         NewFolder => AppMsg::ActionNewFolder,
                     }
@@ -639,6 +648,8 @@ impl SimpleComponent for App {
             action_forward: None,
             #[cfg(feature = "console")]
             action_trash: None,
+            #[cfg(feature = "console")]
+            action_compress: None,
             #[cfg(feature = "console")]
             action_rename: None,
             #[cfg(feature = "console")]
@@ -758,6 +769,8 @@ impl SimpleComponent for App {
             wire(&paste, || AppMsg::ActionPaste);
             let rename = make_btn("document-edit-symbolic", "Rename selection");
             wire(&rename, || AppMsg::ActionRename);
+            let compress = make_btn("package-x-generic-symbolic", "Compress selection to a .zip");
+            wire(&compress, || AppMsg::ActionCompress);
 
             let clip_label = gtk::Label::new(None);
             clip_label.add_css_class("action-clip");
@@ -772,12 +785,14 @@ impl SimpleComponent for App {
             action_bar.append(&paste);
             action_bar.append(&rename);
             action_bar.append(&trash);
+            action_bar.append(&compress);
             action_bar.append(&clip_label);
 
             widgets.header_bar.pack_start(&action_bar);
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_trash = Some(trash);
+            model.action_compress = Some(compress);
             model.action_rename = Some(rename);
             model.action_copy = Some(copy);
             model.action_cut = Some(cut);
@@ -1193,6 +1208,43 @@ impl SimpleComponent for App {
                 // The deepest column shows this directory's contents.
                 if let Some(last) = self.columns.len().checked_sub(1) {
                     self.columns.send(last, ColumnInput::RenamePath(new_path));
+                }
+            }
+
+            // Zip the selection into an archive in its own directory (the column
+            // it lives in), then enter rename on the new archive. The selection
+            // shares a parent — the focused column's directory — so we run zip
+            // there (via a subshell `cd`, which `RunCommand` won't intercept as a
+            // navigation the way a leading `cd` would) with basenames.
+            #[cfg(feature = "console")]
+            AppMsg::ActionCompress => {
+                let sel = self.selection.borrow().clone();
+                let items: Vec<String> = sel
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| shell_quote(&n.to_string_lossy()))
+                    .collect();
+                let parent = self.nav.path.get(self.nav.focused).cloned();
+                if let (false, Some(parent)) = (items.is_empty(), parent) {
+                    let mut name = String::from("archive.zip");
+                    let mut n = 2;
+                    while parent.join(&name).exists() {
+                        name = format!("archive {n}.zip");
+                        n += 1;
+                    }
+                    let archive_path = parent.join(&name);
+                    // `bsdtar` (libarchive) is a reliable, always-present external
+                    // compressor on Arch; `-a` infers the zip format from the .zip
+                    // suffix and it recurses directories.
+                    let cmd = format!(
+                        "(cd {} && bsdtar -a -c -f {} {})",
+                        shell_quote(&parent.to_string_lossy()),
+                        shell_quote(&name),
+                        items.join(" ")
+                    );
+                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                    self.columns
+                        .send(self.nav.focused, ColumnInput::RenamePath(archive_path));
                 }
             }
 

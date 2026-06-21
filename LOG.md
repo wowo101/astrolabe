@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: compress; drag/rename polish; image-preview diagnosis
+
+- **Compress** (last bar action + context menu): zips the selection into `archive.zip` in *its* dir
+  (the focused column's directory — the selection shares it), then enters rename on the new archive
+  (reusing `RenamePath`). Runs `bsdtar -a -c -f` (libarchive; `zip` isn't installed, `bsdtar` is and
+  writes valid zips) inside a `(cd … && …)` subshell — a leading `cd` would be intercepted as a
+  navigation, but a subshell isn't.
+- **Drag cursor**: it showed "+" (copy) by default and Alt did nothing. The drop targets now return
+  the action from `enter`/`motion` based on the live Alt modifier (`drop_action`), so the cursor shows
+  move by default and copy under Alt — and the drop reads the same.
+- **Click-outside cancels rename**: the entry's focus-out already cancelled for focus-taking clicks;
+  empty-space clicks don't move focus, so the empty-click handler now also flips any open edit back to
+  the label.
+- **Rename entry** square (no rounded corners) to match the row.
+- **Image previews "broken" → environment, not code.** GTK 4.22 loads images via glycin; the
+  machine was missing `glycin-loaders`, so `Texture::from_file` failed and the preview fell back to
+  the icon. Documented the runtime dep (`pacman -S glycin-loaders`); no code change.
+
+---
+
 ## 2026-06-21 — Phase 6: context menu, multi-drag, Alt-copy, rename polish
 
 A batch from testing feedback:

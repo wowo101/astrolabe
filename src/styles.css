@@ -52,11 +52,16 @@
     border-radius: 5px;
 }
 
-/* Inline rename entry — compact so it sits within the row height. */
+/* Inline rename entry — compact so it sits within the row height, square to
+   match the row (no rounded corners). */
 .rename-entry {
     min-height: 0;
     padding: 0 4px;
     margin: -2px 0;
+    border-radius: 0;
+}
+.rename-entry > text {
+    border-radius: 0;
 }
 
 /* Cross-modal hover highlight on a row (set on the child box, not the row node). */

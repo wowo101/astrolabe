@@ -84,6 +84,10 @@ The first argument is the starting directory (defaults to `.`). mise pins the Ru
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
 default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
+**Runtime deps:** image previews need **`glycin-loaders`** (GTK ≥ 4.20 decodes images via
+glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —
+`sudo pacman -S glycin-loaders`. Compress uses **`bsdtar`** (libarchive, normally already present).
+
 ## Project layout
 
 - `src/app.rs` — root component; coordinates the column stack, preview, and terminal. Owns
@@ -270,7 +274,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Context menu** (right-click): Copy / Cut / Rename / Move-to-Trash on the clicked row, plus
       **Paste** (when a set is held) and **New Folder** — each routed through the same action as the
       bar. Right-click targets the row without navigating into it.
-- [ ] **Quality-of-life**: **compress**, **"share via"**.
+- [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
+      always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
+- [ ] **Quality-of-life**: **"share via"** (postponed).
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
       **striped list**, **closeable/toggleable** (not a full Miller column).

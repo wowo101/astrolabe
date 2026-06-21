@@ -107,6 +107,7 @@ pub enum MenuAction {
     Cut,
     Rename,
     Trash,
+    Compress,
     Paste,
     NewFolder,
 }
@@ -472,10 +473,12 @@ impl FactoryComponent for Column {
                     });
                     true
                 });
+                // Default to move; Alt switches to copy (drives the cursor too).
+                drop.connect_motion(move |target, _, _| drop_action(target));
                 // Highlight a directory row while a drag hovers it.
                 let rows_hl = setup_rows.clone();
                 let row_hl = row.clone();
-                drop.connect_enter(move |_, _, _| {
+                drop.connect_enter(move |target, _, _| {
                     let is_dir = rows_hl
                         .borrow()
                         .iter()
@@ -485,7 +488,7 @@ impl FactoryComponent for Column {
                     if is_dir {
                         row_hl.add_css_class("drop-target");
                     }
-                    gtk::gdk::DragAction::MOVE
+                    drop_action(target)
                 });
                 let row_hl2 = row.clone();
                 drop.connect_leave(move |_| {
@@ -601,8 +604,19 @@ impl FactoryComponent for Column {
                 if on_row {
                     return;
                 }
-                // Empty space: clear this column's selection (and the desired
-                // re-apply), then have the app collapse the columns to its right.
+                // Empty space: cancel any in-progress inline rename (a click here
+                // doesn't move focus, so the entry's focus-out cancel won't fire).
+                for (_, b) in rows.borrow().iter() {
+                    if let Some(stack) = b
+                        .first_child()
+                        .and_then(|icon| icon.next_sibling())
+                        .and_downcast::<gtk::Stack>()
+                    {
+                        stack.set_visible_child_name("view");
+                    }
+                }
+                // Clear this column's selection (and the desired re-apply), then
+                // have the app collapse the columns to its right.
                 *desired.borrow_mut() = None;
                 cause.set(SelectionCause::User);
                 selection.unselect_all();
@@ -633,6 +647,8 @@ impl FactoryComponent for Column {
                 });
                 true
             });
+            drop.connect_motion(move |target, _, _| drop_action(target));
+            drop.connect_enter(move |target, _, _| drop_action(target));
             widgets.list_view.add_controller(drop);
         }
 
@@ -929,6 +945,7 @@ fn build_context_menu(
         item("Copy", MenuAction::Copy);
         item("Cut", MenuAction::Cut);
         item("Rename", MenuAction::Rename);
+        item("Compress", MenuAction::Compress);
         item("Move to Trash", MenuAction::Trash);
     }
     if can_paste {
@@ -1029,6 +1046,17 @@ fn alt_held(target: &gtk::DropTarget) -> bool {
         .current_event()
         .map(|e| e.modifier_state().contains(gtk::gdk::ModifierType::ALT_MASK))
         .unwrap_or(false)
+}
+
+/// The drag action a drop should use: copy while Alt is held, else move. Returned
+/// from the drop target's enter/motion so the *cursor* matches (Alt shows "+").
+#[cfg(feature = "console")]
+fn drop_action(target: &gtk::DropTarget) -> gtk::gdk::DragAction {
+    if alt_held(target) {
+        gtk::gdk::DragAction::COPY
+    } else {
+        gtk::gdk::DragAction::MOVE
+    }
 }
 
 /// All currently-selected paths (for a multi-item drag).

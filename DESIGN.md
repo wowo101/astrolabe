@@ -182,8 +182,9 @@ the monitor delivers it), and **drag & drop** (drop onto a dir row, or a column'
 or `cp -r` with Alt; multi-item via the selection — the direct-manipulation twin of cut/paste). Every
 action is also reachable from a **right-click context menu** (object actions on the row, Paste when a
 set is held, New Folder always) that routes through the *same* `AppMsg::Action*` — one action path, three
-surfaces (bar, menu, direct manipulation). The core action set is in place; **QoL** (compress,
-share-via) and the **grep/glob → results view** are what's left of Phase 6.
+surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
+inline-rename the archive) rounds out the object actions. What's left of Phase 6: **share-via**, the
+**grep/glob → results view**, and **console autocompletion + syntax highlighting**.
 
 ---
 
