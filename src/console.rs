@@ -20,8 +20,10 @@ pub struct Console {
     history: gtk::ScrolledWindow,
     transcript: gtk::Box,
     hint: gtk::Label,
-    /// The running command's output block — chunks stream into it as they arrive.
-    current_output: RefCell<Option<gtk::Label>>,
+    /// The running command's output block — its label plus the raw accumulated
+    /// text. The label shows the text with trailing newlines held back, so the
+    /// transcript only ever grows (no post-hoc trim that would shift content).
+    current_output: RefCell<Option<(gtk::Label, String)>>,
 }
 
 impl Console {
@@ -148,32 +150,31 @@ impl Console {
     }
 
     /// Append a chunk of the running command's output, live. The first chunk
-    /// creates the output block; later chunks accumulate into it.
+    /// creates the output block; later chunks accumulate into it. Trailing
+    /// newlines are held back from the display so a final `\n` never flashes an
+    /// empty line that a later trim would remove — the transcript only grows.
     pub fn stream_output(&self, chunk: &str) {
         let chunk = strip_ansi(chunk);
         let mut current = self.current_output.borrow_mut();
-        let label = current.get_or_insert_with(|| {
+        let (label, acc) = current.get_or_insert_with(|| {
             let label = entry_label("");
             label.add_css_class("console-out");
             self.push(&label);
-            label
+            (label, String::new())
         });
         // Labels are fine for typical command output; very large streams could
         // move to a TextView buffer later.
-        let mut text = label.text().to_string();
-        text.push_str(&chunk);
-        label.set_text(&text);
+        acc.push_str(&chunk);
+        label.set_text(acc.trim_end_matches(['\n', '\r']));
     }
 
-    /// The running command finished: trim the output block (and drop it if the
-    /// command produced nothing), readying the next command for a fresh block.
+    /// The running command finished: drop the block if it produced nothing,
+    /// readying the next command. The visible text is already correct (trailing
+    /// newlines were never rendered), so nothing is modified here.
     pub fn finish_output(&self) {
-        if let Some(label) = self.current_output.borrow_mut().take() {
-            let trimmed = label.text().trim_end().to_string();
-            if trimmed.is_empty() {
+        if let Some((label, acc)) = self.current_output.borrow_mut().take() {
+            if acc.trim().is_empty() {
                 self.transcript.remove(&label);
-            } else {
-                label.set_text(&trimmed);
             }
         }
     }

@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Stable transcript: hold back trailing newlines
+
+Testing the live stream surfaced a glitch: a command ending in `\n` (every `echo`) flashed a trailing
+empty line that `finish_output` then trimmed away — a *post-hoc modification* of already-rendered
+content. The transcript must feel **immutable** once drawn. Fix: keep the raw accumulated text
+alongside the label and display it `trim_end_matches(['\n','\r'])`, so a trailing newline is held
+back until more output makes it an interior separator; the visible text only ever grows and
+`finish_output` no longer rewrites anything (it only drops a wholly-empty block).
+
+Roadmap note from the same review: console input **syntax highlighting** generalised beyond regex to
+shell-command structure; and **excellent preview syntax highlighting** flagged as a deliberate
+differentiator for a later dedicated pass.
+
+---
+
 ## 2026-06-21 — Actions, increment 1: live-streaming console
 
 Start of Phase 6. The console captured command output one-shot (`communicate_utf8_async`, all output

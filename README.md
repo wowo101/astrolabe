@@ -162,6 +162,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Thumbnails, icon-theme integration, richer preview/metadata.
 - [ ] Preview: **pinch-to-zoom** for images (and other zoomable media).
 - [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
+- [ ] **Excellent** preview syntax highlighting — a deliberate differentiator (broad language
+      coverage, accurate themes); worth a dedicated pass beyond the current GtkSourceView default.
 - [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
 - [ ] Scroll feel: tune kinetic speedup. (Overscroll **bounce** is **dropped for now** — a
@@ -235,8 +237,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
       **striped list**, **closeable/toggleable** (not a full Miller column).
 - [ ] **Actions bar** below the console, with **`< >` back/forward navigation** at the leftmost.
-- [ ] **Console autocompletion** for file/folder names and command parameters; **regex syntax
-      highlighting** in the input.
+- [ ] **Console autocompletion** for file/folder names and command parameters; **syntax
+      highlighting** in the input — general where it applies (shell command structure, not just
+      regex; e.g. the `for … do echo … done` example reads nicely highlighted).
 - [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
 
 ## Key references
