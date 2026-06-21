@@ -43,14 +43,11 @@
     padding: 12px;
 }
 
-/* Action bar at the top of the content — it governs everything below (starting
-   with navigation). Flat icon buttons; a thin rule separates it from the rest. */
-.action-bar {
-    padding: 3px 6px;
-    border-bottom: 1px solid alpha(currentColor, 0.12);
-}
+/* Action bar — the leftmost group in the header bar (on standard chrome,
+   continuous with the title bar). It governs everything below (starting with
+   navigation). Flat icon buttons; a thin rule groups nav vs. object actions. */
 .action-bar separator {
-    margin: 4px 4px;
+    margin: 4px 2px;
     background-color: alpha(currentColor, 0.15);
 }
 /* The held copy/move set, shown faintly next to the paste button. */

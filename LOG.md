@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Action bar lives on the title-bar chrome
+
+Feedback: the action buttons should be on standard chrome, continuous with the title bar — not a
+separate strip on the content background. Moved the whole action group into the `adw::HeaderBar` as
+its leftmost `pack_start` group (so `< >` stays leftmost), and shifted the view toggles (history /
+treemap / catch-up) to `pack_end` on the right. They now read as chrome because they *act on* the
+content rather than being part of it — sharpened P8. Dropped the strip's border/background CSS
+(the header bar provides the chrome).
+
+---
+
 ## 2026-06-21 — Phase 6: copy/move as mark-then-paste
 
 Added **Copy / Cut / Paste** to the action bar. Picked mark-then-paste over a folder-picker dialog

@@ -145,10 +145,12 @@ spatial). The map feature is complete. Dynamic-range failure persists (a dominan
 level) — zoom/drill cope; log-area scaling is the other lever.
 
 ### P8 — The action bar governs everything below it
-Actions live in a bar at the **top of the content**, above the command surface and the browser,
-because everything beneath it is *what they act on* — beginning with **navigation** (`< >`
-back/forward at the leftmost: position in the bar mirrors scope of effect). An action's target is
-always the **selection** (P6); a button is live only when its target exists.
+Actions live as the **leftmost group of the header bar** — on standard window chrome, continuous
+with the title bar, and above the command surface and the browser, because everything beneath is
+*what they act on* — beginning with **navigation** (`< >` back/forward at the leftmost: position in
+the bar mirrors scope of effect). They read as chrome, not content, because they *act on* the
+content rather than being part of it. An action's target is always the **selection** (P6); a button
+is live only when its target exists.
 
 **Actions are commands (P3), not a parallel mutation path.** A GUI action builds a real shell
 command (e.g. `gio trash …`) and routes it through the *same* execution as a typed command — so it

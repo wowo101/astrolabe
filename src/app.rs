@@ -628,17 +628,19 @@ impl SimpleComponent for App {
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
             });
-            widgets.header_bar.pack_start(&toggle);
+            widgets.header_bar.pack_end(&toggle);
             // History closed by default — the command line stays, scrollback hidden.
             model.console.set_history_visible(false);
             model.history_toggle = Some(toggle);
 
-            // Action bar at the very top of the content (above the console): it
-            // governs everything below it, beginning with navigation. `< >` step
-            // through history; the rest act on the current selection. Buttons
-            // start disabled (no history to step, nothing selected).
+            // Action bar — the leftmost group of the header bar, so it lives on the
+            // standard window chrome, continuous with the title bar. It governs
+            // everything below it, beginning with navigation: `< >` step through
+            // history; the rest act on the current selection. Buttons start
+            // disabled (no history to step, nothing selected).
             let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             action_bar.add_css_class("action-bar");
+            action_bar.set_valign(gtk::Align::Center);
 
             let make_btn = |icon: &str, tip: &str| {
                 let b = gtk::Button::from_icon_name(icon);
@@ -680,9 +682,7 @@ impl SimpleComponent for App {
             action_bar.append(&trash);
             action_bar.append(&clip_label);
 
-            widgets
-                .outer
-                .insert_child_after(&action_bar, Some(&widgets.header_bar));
+            widgets.header_bar.pack_start(&action_bar);
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_trash = Some(trash);
@@ -740,7 +740,7 @@ impl SimpleComponent for App {
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleTreemap(b.is_active()));
             });
-            widgets.header_bar.pack_start(&toggle);
+            widgets.header_bar.pack_end(&toggle);
             // On by default — fires ToggleTreemap(true) to size + load it.
             toggle.set_active(true);
         }
@@ -778,7 +778,7 @@ impl SimpleComponent for App {
             catch_up.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::CatchUp);
             });
-            widgets.header_bar.pack_start(&catch_up);
+            widgets.header_bar.pack_end(&catch_up);
             paned.set_position(440);
             widgets.outer.append(&paned);
         }

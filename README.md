@@ -238,10 +238,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
 **Phase 6 — Acting on objects** (in progress)
-- [x] **Actions bar** at the **top of the content** (above the console — it governs everything
-      below, starting with navigation), with **`< >` back/forward navigation** at the leftmost.
-      Back/forward walk a per-session history of visited locations (a new visit truncates the
-      forward branch, browser-style); buttons enable/disable with the history position.
+- [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
+      continuous with the title bar — it governs everything below, starting with navigation), with
+      **`< >` back/forward navigation** at the leftmost. Back/forward walk a per-session history of
+      visited locations (a new visit truncates the forward branch, browser-style); buttons
+      enable/disable with the history position. (View toggles moved to the right of the header bar.)
 - [x] **Trash** (the first core action): moves the selection to the trash via a real `gio trash`
       command routed through the normal execution path — so it streams, is recorded in the
       directory's history, and honours its context (P3). No confirmation (trash is reversible).
