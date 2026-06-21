@@ -172,8 +172,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
 **Phase 4 — "insightful" features**
 - [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
       graphs), search, bookmarks.
-- [ ] Navigation history: **back/forward** buttons (to land in the actions toolbar, alongside the
-      acting-on-objects work).
+- [x] Navigation history: **back/forward** buttons (in the actions bar — see Phase 6).
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
       once**. A **zoomable single-level** map: the current directory (named in the header) + its
@@ -238,14 +237,22 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
-**Phase 6 — Acting on objects** (planned — captured 2026-06-21, design TBD)
-- [ ] **Core actions** on the selection (P6 target): **copy, move, delete, rename** — recorded as
-      commands in the transcript (P3: mutations are logged even when GUI-triggered).
+**Phase 6 — Acting on objects** (in progress)
+- [x] **Actions bar** at the **top of the content** (above the console — it governs everything
+      below, starting with navigation), with **`< >` back/forward navigation** at the leftmost.
+      Back/forward walk a per-session history of visited locations (a new visit truncates the
+      forward branch, browser-style); buttons enable/disable with the history position.
+- [x] **Trash** (the first core action): moves the selection to the trash via a real `gio trash`
+      command routed through the normal execution path — so it streams, is recorded in the
+      directory's history, and honours its context (P3). No confirmation (trash is reversible).
+      The browser reflects the removal automatically (columns are `GtkDirectoryList`-backed, with
+      live file monitors), which is also the answer to action↔UI sync in general.
+- [ ] Remaining **core actions** on the selection: **copy, move, rename** — also recorded commands;
+      these need a target/name input flow (next).
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
       **striped list**, **closeable/toggleable** (not a full Miller column).
-- [ ] **Actions bar** below the console, with **`< >` back/forward navigation** at the leftmost.
 - [ ] **Console autocompletion** for file/folder names and command parameters; **syntax
       highlighting** in the input — general where it applies (shell command structure, not just
       regex; e.g. the `for … do echo … done` example reads nicely highlighted).

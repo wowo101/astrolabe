@@ -144,6 +144,26 @@ shows the set highlighted on the map** (rest dimmed) with a count·size overlay 
 spatial). The map feature is complete. Dynamic-range failure persists (a dominant child fills the
 level) — zoom/drill cope; log-area scaling is the other lever.
 
+### P8 — The action bar governs everything below it
+Actions live in a bar at the **top of the content**, above the command surface and the browser,
+because everything beneath it is *what they act on* — beginning with **navigation** (`< >`
+back/forward at the leftmost: position in the bar mirrors scope of effect). An action's target is
+always the **selection** (P6); a button is live only when its target exists.
+
+**Actions are commands (P3), not a parallel mutation path.** A GUI action builds a real shell
+command (e.g. `gio trash …`) and routes it through the *same* execution as a typed command — so it
+streams, lands in the directory's history (P5), and honours the directory's context (P4). One code
+path, one record, no drift between "what the buttons do" and "what the console does".
+
+**The browser is monitor-backed, so mutations reflect themselves.** Because the columns sit on
+`GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
+updates the view on its own — no manual refresh, no action↔UI sync layer to keep correct. This is
+why "go via real commands" is safe rather than a sync hazard: the view follows the filesystem, not
+the command. (Trash is reversible, so it asks for no confirmation.)
+
+*Status:* **in progress** — bar in place with `< >` history navigation and **Trash**; copy / move /
+rename (which need a destination/name input) and the QoL actions are next.
+
 ---
 
 ## Architecture these shape

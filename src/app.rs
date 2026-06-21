@@ -11,6 +11,8 @@
 //! that differ (no full rebuild — see `navigate_to`).
 
 use std::cell::Cell;
+#[cfg(feature = "console")]
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -62,6 +64,25 @@ pub struct App {
     /// up each directory's declared env (matching a real terminal there).
     #[cfg(feature = "console")]
     mise_env: bool,
+    /// Back/forward navigation history (the deepest dir of each visited location)
+    /// with a cursor for the current position. `nav_history_lock` suppresses
+    /// pushes while moving *within* history (back/forward must not record).
+    #[cfg(feature = "console")]
+    nav_history: RefCell<Vec<PathBuf>>,
+    #[cfg(feature = "console")]
+    nav_cursor: Cell<usize>,
+    #[cfg(feature = "console")]
+    nav_history_lock: Cell<bool>,
+    /// The current action target — what the action bar acts on (the selection).
+    #[cfg(feature = "console")]
+    selection: RefCell<Vec<PathBuf>>,
+    /// Action-bar buttons; sensitivity tracks history position and selection.
+    #[cfg(feature = "console")]
+    action_back: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_forward: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_trash: Option<gtk::Button>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     #[cfg(feature = "terminal")]
@@ -123,6 +144,14 @@ pub enum AppMsg {
     /// wanted); the command line itself stays.
     #[cfg(feature = "console")]
     ToggleHistory(bool),
+    /// Action bar: step back/forward through navigation history.
+    #[cfg(feature = "console")]
+    NavBack,
+    #[cfg(feature = "console")]
+    NavForward,
+    /// Action bar: move the current selection to the trash (no confirmation).
+    #[cfg(feature = "console")]
+    ActionTrash,
     /// A command was submitted in the console input.
     #[cfg(feature = "console")]
     RunCommand(String),
@@ -194,6 +223,11 @@ impl App {
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
 
+        // Landing on a directory selects nothing in its (new, deepest) column, so
+        // the action bar has no target until the user picks one.
+        #[cfg(feature = "console")]
+        self.selection.borrow_mut().clear();
+
         self.rebuild_breadcrumb(sender);
 
         // Navigation always lands on a directory → show the map.
@@ -242,6 +276,43 @@ impl App {
         #[cfg(feature = "console")]
         if let Some(dir) = self.nav.deepest() {
             self.console.set_dir(&dir);
+            self.record_nav(&dir);
+            self.update_action_bar();
+        }
+    }
+
+    /// Record a visit to `dir` in the back/forward history, unless we're moving
+    /// within it (a back/forward step) or already sitting on it. A new visit
+    /// truncates any forward entries (the classic browser model).
+    #[cfg(feature = "console")]
+    fn record_nav(&self, dir: &Path) {
+        if self.nav_history_lock.get() {
+            return;
+        }
+        let mut history = self.nav_history.borrow_mut();
+        let cursor = self.nav_cursor.get();
+        if history.get(cursor).map(PathBuf::as_path) == Some(dir) {
+            return; // already here
+        }
+        history.truncate(cursor + 1);
+        history.push(dir.to_path_buf());
+        self.nav_cursor.set(history.len() - 1);
+    }
+
+    /// Enable/disable the action-bar buttons from the current history position
+    /// and selection.
+    #[cfg(feature = "console")]
+    fn update_action_bar(&self) {
+        let cursor = self.nav_cursor.get();
+        let len = self.nav_history.borrow().len();
+        if let Some(b) = &self.action_back {
+            b.set_sensitive(cursor > 0);
+        }
+        if let Some(b) = &self.action_forward {
+            b.set_sensitive(cursor + 1 < len);
+        }
+        if let Some(b) = &self.action_trash {
+            b.set_sensitive(!self.selection.borrow().is_empty());
         }
     }
 }
@@ -415,6 +486,20 @@ impl SimpleComponent for App {
             history_toggle: None,
             #[cfg(feature = "console")]
             mise_env: mise_on_path(),
+            #[cfg(feature = "console")]
+            nav_history: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
+            nav_cursor: Cell::new(0),
+            #[cfg(feature = "console")]
+            nav_history_lock: Cell::new(false),
+            #[cfg(feature = "console")]
+            selection: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
+            action_back: None,
+            #[cfg(feature = "console")]
+            action_forward: None,
+            #[cfg(feature = "console")]
+            action_trash: None,
             show_hidden: Rc::new(Cell::new(true)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -481,6 +566,46 @@ impl SimpleComponent for App {
             // History closed by default — the command line stays, scrollback hidden.
             model.console.set_history_visible(false);
             model.history_toggle = Some(toggle);
+
+            // Action bar at the very top of the content (above the console): it
+            // governs everything below it, beginning with navigation. `< >` step
+            // through history; the rest act on the current selection. Buttons
+            // start disabled (no history to step, nothing selected).
+            let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            action_bar.add_css_class("action-bar");
+
+            let make_btn = |icon: &str, tip: &str| {
+                let b = gtk::Button::from_icon_name(icon);
+                b.add_css_class("flat");
+                b.set_tooltip_text(Some(tip));
+                b.set_sensitive(false);
+                b
+            };
+            let wire = |b: &gtk::Button, msg_for: fn() -> AppMsg| {
+                let input = sender.input_sender().clone();
+                b.connect_clicked(move |_| {
+                    let _ = input.send(msg_for());
+                });
+            };
+
+            let back = make_btn("go-previous-symbolic", "Back");
+            wire(&back, || AppMsg::NavBack);
+            let forward = make_btn("go-next-symbolic", "Forward");
+            wire(&forward, || AppMsg::NavForward);
+            let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
+            wire(&trash, || AppMsg::ActionTrash);
+
+            action_bar.append(&back);
+            action_bar.append(&forward);
+            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&trash);
+
+            widgets
+                .outer
+                .insert_child_after(&action_bar, Some(&widgets.header_bar));
+            model.action_back = Some(back);
+            model.action_forward = Some(forward);
+            model.action_trash = Some(trash);
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a
@@ -619,6 +744,11 @@ impl SimpleComponent for App {
                 is_dir,
             } => {
                 self.nav.focused = index;
+                // The action bar acts on the selection — here, the selected entry.
+                #[cfg(feature = "console")]
+                {
+                    *self.selection.borrow_mut() = file.path().into_iter().collect();
+                }
                 {
                     let mut guard = self.columns.guard();
                     while guard.len() > index + 1 {
@@ -677,6 +807,11 @@ impl SimpleComponent for App {
                 paths,
             } => {
                 self.nav.focused = index;
+                // The action bar acts on the selection — here, the whole set.
+                #[cfg(feature = "console")]
+                {
+                    *self.selection.borrow_mut() = paths.clone();
+                }
                 // A multi-selection is terminal (P6): collapse everything to the
                 // right of the set.
                 {
@@ -775,6 +910,47 @@ impl SimpleComponent for App {
                 self.console.set_history_visible(show);
                 // The command line stays; keep the input ready to type.
                 self.console.input.grab_focus();
+            }
+
+            // Step within navigation history. We move the cursor, then navigate
+            // under the lock so the trip doesn't record a new entry; `go_to`'s
+            // `rebuild_breadcrumb` refreshes the button sensitivity.
+            #[cfg(feature = "console")]
+            AppMsg::NavBack => {
+                let cursor = self.nav_cursor.get();
+                if cursor > 0 {
+                    let target = self.nav_history.borrow()[cursor - 1].clone();
+                    self.nav_cursor.set(cursor - 1);
+                    self.nav_history_lock.set(true);
+                    self.go_to(&target, &sender);
+                    self.nav_history_lock.set(false);
+                }
+            }
+            #[cfg(feature = "console")]
+            AppMsg::NavForward => {
+                let cursor = self.nav_cursor.get();
+                if cursor + 1 < self.nav_history.borrow().len() {
+                    let target = self.nav_history.borrow()[cursor + 1].clone();
+                    self.nav_cursor.set(cursor + 1);
+                    self.nav_history_lock.set(true);
+                    self.go_to(&target, &sender);
+                    self.nav_history_lock.set(false);
+                }
+            }
+
+            // Trash the selection by routing a real `gio trash` command through the
+            // normal execution path — so it streams, is recorded in the directory's
+            // history, and honours its context, exactly like a typed command (P3).
+            #[cfg(feature = "console")]
+            AppMsg::ActionTrash => {
+                let targets = self.selection.borrow().clone();
+                if !targets.is_empty() {
+                    let args: Vec<String> = targets
+                        .iter()
+                        .map(|p| shell_quote(&p.to_string_lossy()))
+                        .collect();
+                    sender.input(AppMsg::RunCommand(format!("gio trash {}", args.join(" "))));
+                }
             }
 
             #[cfg(feature = "console")]
@@ -952,6 +1128,14 @@ impl SimpleComponent for App {
 
 /// Whether `mise` is on PATH (commands run through `mise exec` for per-directory
 /// declared env when it is).
+/// Single-quote `s` for safe inclusion in a `sh -c` command line, escaping any
+/// embedded single quote (`'` → `'\''`). Used to build action commands (trash,
+/// etc.) from arbitrary paths.
+#[cfg(feature = "console")]
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 #[cfg(feature = "console")]
 fn mise_on_path() -> bool {
     std::env::var_os("PATH")

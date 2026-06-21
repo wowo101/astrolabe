@@ -43,6 +43,17 @@
     padding: 12px;
 }
 
+/* Action bar at the top of the content — it governs everything below (starting
+   with navigation). Flat icon buttons; a thin rule separates it from the rest. */
+.action-bar {
+    padding: 3px 6px;
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+.action-bar separator {
+    margin: 4px 4px;
+    background-color: alpha(currentColor, 0.15);
+}
+
 /* Chat-style command surface (console feature). */
 .console {
     border-bottom: 1px solid alpha(currentColor, 0.18);

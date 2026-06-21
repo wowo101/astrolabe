@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: the action bar (`< >` navigation + Trash)
+
+Built the actions bar at the **top of the content** (above the console). It governs everything
+below it, beginning with navigation — so `< >` back/forward sit at the leftmost. New principle **P8**:
+the bar governs everything below; actions are commands (P3), not a parallel mutation path; the
+browser is monitor-backed so mutations reflect themselves.
+
+- **Back/forward** walk a per-session history of visited locations (deepest dir per visit), recorded
+  centrally in `rebuild_breadcrumb` (every nav goes through it). A back/forward step sets the cursor
+  then navigates under a `nav_history_lock` so the trip itself doesn't record; a *new* visit
+  truncates the forward branch (classic browser model). Button sensitivity tracks cursor position.
+- **Trash** routes a real `gio trash '<path>'…` through `AppMsg::RunCommand` — reusing the entire
+  execution path (echo, `mise exec` context, live streaming, per-dir history). No new mutation code.
+  No confirmation (trash is reversible). Paths are `shell_quote`d for `sh -c`.
+- **Action↔UI sync — solved for free.** Worried this would need a sync layer; it doesn't: the columns
+  are `GtkDirectoryList`-backed with live file monitors, so a trashed row disappears on its own. This
+  retroactively justifies "actions = real commands" as safe rather than a hazard, and is now P8.
+- Target tracking: `selection` is set on `ColumnSelected`/`ColumnMultiSelected` and cleared on
+  `go_to` (landing on a dir selects nothing yet); the Trash button enables only when it's non-empty.
+
+Scoped deliberately to bar + nav + Trash. Copy/move/rename need a destination/name input flow
+(picker? inline rename? a "marked for copy" clipboard?) — that's the next design beat.
+
+---
+
 ## 2026-06-21 — Actions, increment 2b: per-directory command history
 
 Each directory now keeps its own transcript, completing "navigating between contexts" (env + history).
