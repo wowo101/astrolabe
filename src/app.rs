@@ -116,9 +116,12 @@ pub enum AppMsg {
     /// A command was submitted in the console input.
     #[cfg(feature = "console")]
     RunCommand(String),
-    /// A console command finished; its (ANSI-stripped) output.
+    /// A chunk of the running command's output (streamed live).
     #[cfg(feature = "console")]
     CommandOutput { output: String },
+    /// The running command's output stream reached EOF.
+    #[cfg(feature = "console")]
+    CommandDone,
     /// Show/hide the treemap insight view (replaces the columns area).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     ToggleTreemap(bool),
@@ -761,11 +764,11 @@ impl SimpleComponent for App {
                     return;
                 }
 
-                // Everything else runs once in the current dir; GLib's subprocess
-                // keeps it async on the main loop (no thread, no Send dance with
-                // the non-Send gio::File in AppMsg).
+                // Everything else runs once in the current dir; stdout (with
+                // stderr merged) is streamed **live** into the transcript chunk by
+                // chunk, so long-running commands show progress as it happens.
                 let launcher = gio::SubprocessLauncher::new(
-                    gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
+                    gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
                 );
                 launcher.set_cwd(&cwd);
                 match launcher.spawn(&[
@@ -773,34 +776,42 @@ impl SimpleComponent for App {
                     std::ffi::OsStr::new("-c"),
                     std::ffi::OsStr::new(&cmd),
                 ]) {
-                    Ok(proc) => {
-                        let input = sender.input_sender().clone();
-                        proc.communicate_utf8_async(
-                            None,
-                            gio::Cancellable::NONE,
-                            move |res| {
-                                let output = match res {
-                                    Ok((out, err)) => {
-                                        let mut s =
-                                            out.map(|g| g.to_string()).unwrap_or_default();
-                                        if let Some(err) = err {
-                                            s.push_str(&err);
+                    Ok(proc) => match proc.stdout_pipe() {
+                        Some(stdout) => {
+                            let input = sender.input_sender().clone();
+                            glib::spawn_future_local(async move {
+                                let _proc = proc; // keep the subprocess alive while reading
+                                loop {
+                                    match stdout
+                                        .read_bytes_future(4096, glib::Priority::DEFAULT)
+                                        .await
+                                    {
+                                        Ok(bytes) if !bytes.is_empty() => {
+                                            let output =
+                                                String::from_utf8_lossy(&bytes).into_owned();
+                                            let _ =
+                                                input.send(AppMsg::CommandOutput { output });
                                         }
-                                        crate::console::strip_ansi(&s)
+                                        _ => break, // EOF or read error
                                     }
-                                    Err(e) => format!("error: {e}"),
-                                };
-                                let _ = input.send(AppMsg::CommandOutput { output });
-                            },
-                        );
-                    }
+                                }
+                                let _ = input.send(AppMsg::CommandDone);
+                            });
+                        }
+                        None => self.console.finish_output(),
+                    },
                     Err(e) => self.console.append_output(&format!("error: {e}")),
                 }
             }
 
             #[cfg(feature = "console")]
             AppMsg::CommandOutput { output } => {
-                self.console.append_output(&output);
+                self.console.stream_output(&output);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::CommandDone => {
+                self.console.finish_output();
             }
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]

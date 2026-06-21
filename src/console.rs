@@ -7,6 +7,8 @@
 //! browser). Enter submits; Shift+Enter inserts a newline. Submitted commands
 //! and their output are appended to the transcript.
 
+use std::cell::RefCell;
+
 use relm4::gtk::{self, gdk, glib, prelude::*};
 
 /// Fixed height of the command region (we may A/B this vs. growing later).
@@ -18,6 +20,8 @@ pub struct Console {
     history: gtk::ScrolledWindow,
     transcript: gtk::Box,
     hint: gtk::Label,
+    /// The running command's output block — chunks stream into it as they arrive.
+    current_output: RefCell<Option<gtk::Label>>,
 }
 
 impl Console {
@@ -120,6 +124,7 @@ impl Console {
             history: scroller,
             transcript,
             hint,
+            current_output: RefCell::new(None),
         }
     }
 
@@ -130,7 +135,8 @@ impl Console {
         self.push(&label);
     }
 
-    /// Append a command's output (skipped if empty).
+    /// Append a command's output (skipped if empty). For one-shot text (e.g. an
+    /// error line); live command output uses `stream_output`/`finish_output`.
     pub fn append_output(&self, text: &str) {
         let text = text.trim_end();
         if text.is_empty() {
@@ -139,6 +145,37 @@ impl Console {
         let label = entry_label(text);
         label.add_css_class("console-out");
         self.push(&label);
+    }
+
+    /// Append a chunk of the running command's output, live. The first chunk
+    /// creates the output block; later chunks accumulate into it.
+    pub fn stream_output(&self, chunk: &str) {
+        let chunk = strip_ansi(chunk);
+        let mut current = self.current_output.borrow_mut();
+        let label = current.get_or_insert_with(|| {
+            let label = entry_label("");
+            label.add_css_class("console-out");
+            self.push(&label);
+            label
+        });
+        // Labels are fine for typical command output; very large streams could
+        // move to a TextView buffer later.
+        let mut text = label.text().to_string();
+        text.push_str(&chunk);
+        label.set_text(&text);
+    }
+
+    /// The running command finished: trim the output block (and drop it if the
+    /// command produced nothing), readying the next command for a fresh block.
+    pub fn finish_output(&self) {
+        if let Some(label) = self.current_output.borrow_mut().take() {
+            let trimmed = label.text().trim_end().to_string();
+            if trimmed.is_empty() {
+                self.transcript.remove(&label);
+            } else {
+                label.set_text(&trimmed);
+            }
+        }
     }
 
     /// Show/hide the history transcript. The command line (path bar + input)

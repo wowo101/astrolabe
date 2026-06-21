@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Actions, increment 1: live-streaming console
+
+Start of Phase 6. The console captured command output one-shot (`communicate_utf8_async`, all output
+at the end). Actions will run as real shell commands, and the agreed progress model is a **live view
+of execution** (better than a percentage — you see files as `cp -v`/`rsync` processes them). So:
+spawn with `STDOUT_PIPE | STDERR_MERGE`, then read the stdout pipe in chunks via
+`read_bytes_future` in a `spawn_future_local` loop, sending each chunk to the transcript
+(`Console::stream_output`) and a `CommandDone` at EOF (`finish_output` trims/drops the block). One
+output block per command accumulates chunks (a `Label` for now; a `TextView` buffer later if output
+gets huge). The subprocess is kept alive in the future so its pipe isn't finalised early.
+
+**Decisions captured for the rest of Phase 6** (from the design round): action/`< >` **nav bar at the
+very top** (it governs everything below); **per-directory contexts** — env **inherits down** the tree
+(overrides stay local), command **history is per-directory** (navigating = switching context; evolves
+P4 from "stateless" to "per-directory context, still no persistent shell process"); **execution via
+real shell commands** with the live view above; **delete → trash, no confirm**; **results pane**
+between console and browser (striped, resizable, selection steers the columns); **action target =
+always the selection**. Build order: contexts → actions bar → compress/share → results → autocomplete.
+
+---
+
 ## 2026-06-21 — Deferred cleanups (clean slate before actions)
 
 Behavior-neutral refactors deferred from the review, done now:

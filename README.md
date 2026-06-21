@@ -205,11 +205,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
       top, browser below; scrolling transcript (entries bottom-anchored, chat-style), the path
       **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt (aligned with the
       transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
-- [x] Execution (**stateless per-command + app-owned cwd** — the decided model): each command runs
-      once via `gio::Subprocess` (async on the main loop) in the navigator's current dir; output is
-      ANSI-stripped and appended to the transcript; **`cd` is intercepted → navigates the browser**
-      (the columns *are* the cwd); other FS changes reflect in the columns via the live monitor.
-      Still a one-shot capture (no live streaming) and no ANSI *colour* yet — both are refinements.
+- [x] Execution (app-owned cwd; per-directory context coming next): each command runs once via
+      `gio::Subprocess` (async on the main loop) in the navigator's current dir; **output streams
+      live** into the transcript (stdout + merged stderr, read in chunks and ANSI-stripped) so
+      long-running commands show progress as it happens; **`cd` is intercepted → navigates the
+      browser** (the columns *are* the cwd); other FS changes reflect via the live monitor. (No ANSI
+      *colour* yet — a refinement.)
 - [x] History is a **closable layer** (header toggle), **closed by default**: the command line
       (path bar + input) stays, only the scrollback collapses — shrinking the region to the input.
       History is optional context, not the always-on surface (`DESIGN.md` P5).
