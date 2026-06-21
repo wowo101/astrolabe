@@ -259,7 +259,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Rename** via **inline edit** in the column: the Rename button (or the selected row) flips the
       name to an entry (name stem pre-selected); Enter commits as `mv`, Esc/focus-out cancels. The row
       keeps a stable structure (a `GtkStack` swaps label↔entry) so the recycler isn't disturbed.
-- [ ] **Create folder** and **drag & drop** between columns (next).
+- [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
+      which drops straight into inline rename once its row appears (via the monitor) — so you create
+      and name in one gesture.
+- [ ] **Drag & drop** between columns (next).
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple

@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: create folder (create + name in one gesture)
+
+`mkdir` a free "untitled folder" name in the current dir (a real command, P8), then immediately
+enter inline rename on it. The wrinkle: the new row appears *asynchronously* (file monitor), so we
+can't rename it right away. The column gained a `pending_rename` path + `RenamePath` input: if the
+row is already realized it edits now, otherwise `bind` starts the edit when that path binds (deferred
+to idle so the row is mapped before focusing). Refactored the rename-start into a `begin_edit(row)`
+helper shared by `RenameSelected` and the pending path. So create reuses the rename machinery —
+create and name are one flow.
+
+---
+
 ## 2026-06-21 — Phase 6: inline rename
 
 Rename edits the name in place. The fiddly part is GtkListView recycling: `bind` navigates the row's

@@ -188,6 +188,9 @@ pub enum AppMsg {
     /// Action bar: begin an inline rename of the selected item.
     #[cfg(feature = "console")]
     ActionRename,
+    /// Action bar: create a new folder in the current directory and rename it.
+    #[cfg(feature = "console")]
+    ActionNewFolder,
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
@@ -707,6 +710,9 @@ impl SimpleComponent for App {
             wire(&forward, || AppMsg::NavForward);
             let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
             wire(&trash, || AppMsg::ActionTrash);
+            let new_folder = make_btn("folder-new-symbolic", "New folder here");
+            new_folder.set_sensitive(true); // acts on the current dir, not a selection
+            wire(&new_folder, || AppMsg::ActionNewFolder);
             let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
             wire(&copy, || AppMsg::ActionCopy);
             let cut = make_btn("edit-cut-symbolic", "Cut selection (move on paste)");
@@ -723,6 +729,7 @@ impl SimpleComponent for App {
             action_bar.append(&back);
             action_bar.append(&forward);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&new_folder);
             action_bar.append(&copy);
             action_bar.append(&cut);
             action_bar.append(&paste);
@@ -1117,6 +1124,29 @@ impl SimpleComponent for App {
                 if self.selection.borrow().len() == 1 {
                     self.columns
                         .send(self.nav.focused, ColumnInput::RenameSelected);
+                }
+            }
+
+            // Create a folder in the current directory (a real `mkdir`), then enter
+            // an inline rename on it as soon as its row appears (via the monitor).
+            #[cfg(feature = "console")]
+            AppMsg::ActionNewFolder => {
+                let dir = self
+                    .nav
+                    .deepest()
+                    .unwrap_or_else(|| self.nav.root().to_path_buf());
+                let mut name = String::from("untitled folder");
+                let mut n = 2;
+                while dir.join(&name).exists() {
+                    name = format!("untitled folder {n}");
+                    n += 1;
+                }
+                let new_path = dir.join(&name);
+                let cmd = format!("mkdir {}", shell_quote(&new_path.to_string_lossy()));
+                sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                // The deepest column shows this directory's contents.
+                if let Some(last) = self.columns.len().checked_sub(1) {
+                    self.columns.send(last, ColumnInput::RenamePath(new_path));
                 }
             }
 

@@ -58,6 +58,9 @@ pub struct Column {
     hover: Rc<RefCell<Option<PathBuf>>>,
     /// Paths "cut" (held for a move) — dimmed until pasted or cancelled.
     cut: Rc<RefCell<HashSet<PathBuf>>>,
+    /// A path to start renaming as soon as its row binds — set after creating a
+    /// folder (the row appears asynchronously via the file monitor).
+    pending_rename: Rc<RefCell<Option<PathBuf>>>,
 }
 
 #[derive(Debug)]
@@ -82,6 +85,9 @@ pub enum ColumnInput {
     /// Begin an inline rename of the selected row (flips its name to an entry).
     #[cfg(feature = "console")]
     RenameSelected,
+    /// Begin renaming a specific path once its row exists (just-created folder).
+    #[cfg(feature = "console")]
+    RenamePath(PathBuf),
 }
 
 /// Emitted when this column's selection changes.
@@ -173,6 +179,7 @@ impl FactoryComponent for Column {
             hover_rows: Rc::new(RefCell::new(Vec::new())),
             hover: Rc::new(RefCell::new(None)),
             cut: Rc::new(RefCell::new(HashSet::new())),
+            pending_rename: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -358,6 +365,7 @@ impl FactoryComponent for Column {
         let bind_rows = self.hover_rows.clone();
         let bind_hover = self.hover.clone();
         let bind_cut = self.cut.clone();
+        let bind_pending = self.pending_rename.clone();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -409,6 +417,13 @@ impl FactoryComponent for Column {
                     row.add_css_class("cut");
                 } else {
                     row.remove_css_class("cut");
+                }
+                // A just-created folder we're meant to rename: start once it binds
+                // (deferred so the row is mapped before we focus its entry).
+                if bind_pending.borrow().as_deref() == Some(path.as_path()) {
+                    bind_pending.borrow_mut().take();
+                    let row = row.clone();
+                    gtk::glib::idle_add_local_once(move || begin_edit(&row));
                 }
             }
         });
@@ -659,28 +674,47 @@ impl FactoryComponent for Column {
                     }
                 }
                 let rows = self.hover_rows.borrow();
-                let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) else {
-                    return;
-                };
-                let Some(stack) = row
-                    .first_child()
-                    .and_then(|icon| icon.next_sibling())
-                    .and_downcast::<gtk::Stack>()
-                else {
-                    return;
-                };
-                if let Some(entry) = stack.child_by_name("edit").and_downcast::<gtk::Entry>() {
-                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                    entry.set_text(name);
-                    stack.set_visible_child_name("edit");
-                    entry.grab_focus();
-                    // Select the name stem (before the extension) for a quick retype.
-                    let stem_end = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
-                    entry.select_region(0, stem_end as i32);
+                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
+                    begin_edit(row);
+                }
+            }
+            #[cfg(feature = "console")]
+            ColumnInput::RenamePath(path) => {
+                // The row may not exist yet (a just-created folder arrives via the
+                // monitor) — start now if it's here, else let `bind` start it.
+                let rows = self.hover_rows.borrow();
+                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
+                    begin_edit(row);
+                } else {
+                    *self.pending_rename.borrow_mut() = Some(path);
                 }
             }
         }
     }
+}
+
+/// Flip a row's name slot to its edit entry, focused, with the name stem
+/// pre-selected (so a quick retype replaces the name but keeps the extension).
+fn begin_edit(row: &gtk::Box) {
+    let Some(stack) = row
+        .first_child()
+        .and_then(|icon| icon.next_sibling())
+        .and_downcast::<gtk::Stack>()
+    else {
+        return;
+    };
+    let (Some(label), Some(entry)) = (
+        stack.child_by_name("view").and_downcast::<gtk::Label>(),
+        stack.child_by_name("edit").and_downcast::<gtk::Entry>(),
+    ) else {
+        return;
+    };
+    let name = label.label().to_string();
+    entry.set_text(&name);
+    stack.set_visible_child_name("edit");
+    entry.grab_focus();
+    let stem_end = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
+    entry.select_region(0, stem_end as i32);
 }
 
 /// Re-select the desired path if the model no longer has it selected. The

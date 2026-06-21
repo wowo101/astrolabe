@@ -176,8 +176,9 @@ navigate keeps the *destination* in the same currency as everything else — the
 a copy keeps it. (Drag & drop will be the direct-manipulation twin of the same operation.)
 
 *Status:* **in progress** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
-(mark-then-paste), and inline **rename** (a `GtkStack` swaps the row's label for an entry, so the
-list recycler is undisturbed; Enter → `mv`). **Create folder** and **drag & drop** are next; then QoL.
+(mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
+recycler is undisturbed; Enter → `mv`), and **create folder** (`mkdir` → inline-rename the new row
+when the monitor delivers it). **Drag & drop** is next; then QoL.
 
 ---
 
