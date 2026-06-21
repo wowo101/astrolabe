@@ -79,6 +79,9 @@ pub enum ColumnInput {
     /// The set of paths "cut" for a move — dim these rows (empty clears it).
     #[cfg(feature = "console")]
     SetCut(Vec<PathBuf>),
+    /// Begin an inline rename of the selected row (flips its name to an entry).
+    #[cfg(feature = "console")]
+    RenameSelected,
 }
 
 /// Emitted when this column's selection changes.
@@ -104,6 +107,9 @@ pub enum ColumnOutput {
     Hovered(Option<PathBuf>),
     /// The column's empty space was clicked — deselect and collapse its children.
     Deselected { index: usize },
+    /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
+    #[cfg(feature = "console")]
+    Renamed { old_path: PathBuf, new_name: String },
 }
 
 #[relm4::factory(pub)]
@@ -195,6 +201,17 @@ impl FactoryComponent for Column {
                 .xalign(0.0)
                 .hexpand(true)
                 .build();
+            // The name slot is a stack so a rename can flip the label to an inline
+            // entry without changing the row's child structure (the recycler and
+            // `bind` navigate children by position, so that must stay stable).
+            let entry = gtk::Entry::builder().hexpand(true).build();
+            entry.add_css_class("rename-entry");
+            let name_stack = gtk::Stack::new();
+            name_stack.set_hexpand(true);
+            name_stack.set_transition_type(gtk::StackTransitionType::None);
+            name_stack.add_named(&label, Some("view"));
+            name_stack.add_named(&entry, Some("edit"));
+            name_stack.set_visible_child_name("view");
             // Lock badge for items the current user can't write (needs sudo).
             let lock = gtk::Image::builder()
                 .tooltip_text("Read-only — modifying this needs elevated permissions (sudo)")
@@ -202,10 +219,52 @@ impl FactoryComponent for Column {
             lock.add_css_class("dim-label");
             let arrow = gtk::Image::builder().halign(gtk::Align::End).build();
             row.append(&icon);
-            row.append(&label);
+            row.append(&name_stack);
             row.append(&lock);
             row.append(&arrow);
             item.set_child(Some(&row));
+
+            // Inline rename: Enter commits (emit a rename, the app runs `mv`),
+            // Escape or focus-out cancels (flip back to the label). The edit entry
+            // is only ever shown via `RenameSelected` (the action button).
+            #[cfg(feature = "console")]
+            {
+                let selection = setup_selection.clone();
+                let sender = setup_sender.clone();
+                let stack = name_stack.clone();
+                let entry_ref = entry.clone();
+                entry.connect_activate(move |_| {
+                    let new_name = entry_ref.text().to_string();
+                    stack.set_visible_child_name("view");
+                    if let Some(old) = selected_path(&selection) {
+                        let trimmed = new_name.trim();
+                        let current = old.file_name().and_then(|n| n.to_str());
+                        if !trimmed.is_empty() && Some(trimmed) != current {
+                            let _ = sender.output(ColumnOutput::Renamed {
+                                old_path: old,
+                                new_name: trimmed.to_string(),
+                            });
+                        }
+                    }
+                });
+                let stack_esc = name_stack.clone();
+                let key = gtk::EventControllerKey::new();
+                key.connect_key_pressed(move |_, keyval, _, _| {
+                    if keyval == gtk::gdk::Key::Escape {
+                        stack_esc.set_visible_child_name("view");
+                        gtk::glib::Propagation::Stop
+                    } else {
+                        gtk::glib::Propagation::Proceed
+                    }
+                });
+                entry.add_controller(key);
+                let stack_focus = name_stack.clone();
+                let focus = gtk::EventControllerFocus::new();
+                focus.connect_leave(move |_| {
+                    stack_focus.set_visible_child_name("view");
+                });
+                entry.add_controller(focus);
+            }
 
             // Hovering a row reports its path (for cross-modal highlight in the map).
             let motion = gtk::EventControllerMotion::new();
@@ -304,8 +363,12 @@ impl FactoryComponent for Column {
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
             let row = item.child().and_downcast::<gtk::Box>().unwrap();
             let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
-            let label = icon.next_sibling().and_downcast::<gtk::Label>().unwrap();
-            let lock = label.next_sibling().and_downcast::<gtk::Image>().unwrap();
+            let name_stack = icon.next_sibling().and_downcast::<gtk::Stack>().unwrap();
+            let label = name_stack
+                .child_by_name("view")
+                .and_downcast::<gtk::Label>()
+                .unwrap();
+            let lock = name_stack.next_sibling().and_downcast::<gtk::Image>().unwrap();
             let arrow = lock.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
             if let Some(gicon) = info.icon() {
@@ -582,6 +645,39 @@ impl FactoryComponent for Column {
                     }
                 }
                 *self.cut.borrow_mut() = set;
+            }
+            #[cfg(feature = "console")]
+            ColumnInput::RenameSelected => {
+                let Some(path) = selected_path(&self.selection) else {
+                    return;
+                };
+                // Bring it into view, then flip its name slot to the edit entry.
+                let set = self.selection.selection();
+                if set.size() == 1 {
+                    if let Some(list_view) = &self.list_view {
+                        list_view.scroll_to(set.nth(0), gtk::ListScrollFlags::empty(), None);
+                    }
+                }
+                let rows = self.hover_rows.borrow();
+                let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) else {
+                    return;
+                };
+                let Some(stack) = row
+                    .first_child()
+                    .and_then(|icon| icon.next_sibling())
+                    .and_downcast::<gtk::Stack>()
+                else {
+                    return;
+                };
+                if let Some(entry) = stack.child_by_name("edit").and_downcast::<gtk::Entry>() {
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                    entry.set_text(name);
+                    stack.set_visible_child_name("edit");
+                    entry.grab_focus();
+                    // Select the name stem (before the extension) for a quick retype.
+                    let stem_end = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
+                    entry.select_region(0, stem_end as i32);
+                }
             }
         }
     }

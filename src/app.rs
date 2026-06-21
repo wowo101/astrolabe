@@ -90,6 +90,8 @@ pub struct App {
     #[cfg(feature = "console")]
     action_trash: Option<gtk::Button>,
     #[cfg(feature = "console")]
+    action_rename: Option<gtk::Button>,
+    #[cfg(feature = "console")]
     action_copy: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_cut: Option<gtk::Button>,
@@ -183,6 +185,12 @@ pub enum AppMsg {
     /// Action bar: drop the held set into the current directory (paste step).
     #[cfg(feature = "console")]
     ActionPaste,
+    /// Action bar: begin an inline rename of the selected item.
+    #[cfg(feature = "console")]
+    ActionRename,
+    /// An inline rename was committed in a column — run the `mv`.
+    #[cfg(feature = "console")]
+    ColumnRenamed { old_path: PathBuf, new_name: String },
     /// Run a command. `reveal` opens the history immediately (typed commands);
     /// actions pass `false` so they don't barge the history open — it reveals
     /// itself only if the command produces output (see `CommandOutput`).
@@ -349,9 +357,14 @@ impl App {
         if let Some(b) = &self.action_forward {
             b.set_sensitive(cursor + 1 < len);
         }
-        let has_selection = !self.selection.borrow().is_empty();
+        let selection_len = self.selection.borrow().len();
+        let has_selection = selection_len > 0;
         if let Some(b) = &self.action_trash {
             b.set_sensitive(has_selection);
+        }
+        // Rename targets a single item.
+        if let Some(b) = &self.action_rename {
+            b.set_sensitive(selection_len == 1);
         }
         if let Some(b) = &self.action_copy {
             b.set_sensitive(has_selection);
@@ -500,6 +513,10 @@ impl SimpleComponent for App {
                 },
                 ColumnOutput::Hovered(path) => AppMsg::Hover(path),
                 ColumnOutput::Deselected { index } => AppMsg::ColumnDeselected { index },
+                #[cfg(feature = "console")]
+                ColumnOutput::Renamed { old_path, new_name } => {
+                    AppMsg::ColumnRenamed { old_path, new_name }
+                }
             });
 
         #[cfg(feature = "terminal")]
@@ -584,6 +601,8 @@ impl SimpleComponent for App {
             action_forward: None,
             #[cfg(feature = "console")]
             action_trash: None,
+            #[cfg(feature = "console")]
+            action_rename: None,
             #[cfg(feature = "console")]
             action_copy: None,
             #[cfg(feature = "console")]
@@ -694,6 +713,8 @@ impl SimpleComponent for App {
             wire(&cut, || AppMsg::ActionCut);
             let paste = make_btn("edit-paste-symbolic", "Paste into this folder");
             wire(&paste, || AppMsg::ActionPaste);
+            let rename = make_btn("document-edit-symbolic", "Rename selection");
+            wire(&rename, || AppMsg::ActionRename);
 
             let clip_label = gtk::Label::new(None);
             clip_label.add_css_class("action-clip");
@@ -705,6 +726,7 @@ impl SimpleComponent for App {
             action_bar.append(&copy);
             action_bar.append(&cut);
             action_bar.append(&paste);
+            action_bar.append(&rename);
             action_bar.append(&trash);
             action_bar.append(&clip_label);
 
@@ -712,6 +734,7 @@ impl SimpleComponent for App {
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_trash = Some(trash);
+            model.action_rename = Some(rename);
             model.action_copy = Some(copy);
             model.action_cut = Some(cut);
             model.action_paste = Some(paste);
@@ -1084,6 +1107,30 @@ impl SimpleComponent for App {
                     // A cut dims its rows until paste/cancel; a copy leaves them as is.
                     self.broadcast_cut(if is_cut { sel } else { Vec::new() });
                     self.update_action_bar();
+                }
+            }
+
+            // Begin an inline rename: the focused column flips the selected row to
+            // an entry; it emits ColumnRenamed on commit.
+            #[cfg(feature = "console")]
+            AppMsg::ActionRename => {
+                if self.selection.borrow().len() == 1 {
+                    self.columns
+                        .send(self.nav.focused, ColumnInput::RenameSelected);
+                }
+            }
+
+            // A rename was committed → run a real `mv` (same directory, new name).
+            #[cfg(feature = "console")]
+            AppMsg::ColumnRenamed { old_path, new_name } => {
+                if let Some(parent) = old_path.parent() {
+                    let dest = parent.join(&new_name);
+                    let cmd = format!(
+                        "mv {} {}",
+                        shell_quote(&old_path.to_string_lossy()),
+                        shell_quote(&dest.to_string_lossy())
+                    );
+                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
 

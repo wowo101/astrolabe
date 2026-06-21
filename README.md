@@ -256,7 +256,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Actions don't barge the history open**: a button action runs quietly (the browser shows the
       result via file monitors) and only reveals the transcript if the command emits output — i.e.
       an error worth seeing. Typed commands still open it immediately; the slide is gentle (350ms).
-- [ ] **Rename** via **inline edit** in the column (next), and **drag & drop** between columns.
+- [x] **Rename** via **inline edit** in the column: the Rename button (or the selected row) flips the
+      name to an entry (name stem pre-selected); Enter commits as `mv`, Esc/focus-out cancels. The row
+      keeps a stable structure (a `GtkStack` swaps label↔entry) so the recycler isn't disturbed.
+- [ ] **Create folder** and **drag & drop** between columns (next).
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple

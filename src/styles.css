@@ -37,6 +37,13 @@
     opacity: 0.4;
 }
 
+/* Inline rename entry — compact so it sits within the row height. */
+.rename-entry {
+    min-height: 0;
+    padding: 0 4px;
+    margin: -2px 0;
+}
+
 /* Cross-modal hover highlight on a row (set on the child box, not the row node). */
 .column listview .hover-hl {
     background-color: alpha(currentColor, 0.08);

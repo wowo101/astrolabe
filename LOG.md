@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Phase 6: inline rename
+
+Rename edits the name in place. The fiddly part is GtkListView recycling: `bind` navigates the row's
+children by position, so the edit widget can't be inserted/removed at rename time without corrupting
+that. Solution: the name slot is a **`GtkStack`** (label "view" + entry "edit") that's *always* part
+of the row — Rename just flips the visible child, so the structure is stable for the recycler. The
+Rename button sends `RenameSelected` to the focused column; the column scrolls the row into view,
+fills the entry (name stem pre-selected), and focuses it. Enter emits `Renamed{old,new}` (the app
+runs `mv` via `RunCommand{reveal:false}`, P8); Esc/focus-out flips back with no change. The committed
+mv is reflected by the file monitor like every other action.
+
+---
+
 ## 2026-06-21 — Action feel: quiet history, cut dimming, empty-click deselect
 
 Three pieces of use-feedback on the action bar:

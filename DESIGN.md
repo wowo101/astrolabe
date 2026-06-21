@@ -175,8 +175,9 @@ navigate keeps the *destination* in the same currency as everything else — the
 (P4) — instead of a modal folder picker. Paste targets the deepest dir; a move clears the held set,
 a copy keeps it. (Drag & drop will be the direct-manipulation twin of the same operation.)
 
-*Status:* **in progress** — bar with `< >` history navigation, **Trash**, and **Copy/Cut/Paste**
-(mark-then-paste). Inline **rename** and **drag & drop** are next; then the QoL actions.
+*Status:* **in progress** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
+(mark-then-paste), and inline **rename** (a `GtkStack` swaps the row's label for an entry, so the
+list recycler is undisturbed; Enter → `mv`). **Create folder** and **drag & drop** are next; then QoL.
 
 ---
 
