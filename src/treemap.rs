@@ -51,6 +51,10 @@ struct Rect {
     h: f64,
 }
 
+/// A squarified layout: each node's index paired with its rect. Shared (Rc) so
+/// drawing and hit-testing reuse one computation.
+type Layout = Rc<Vec<(usize, Rect)>>;
+
 impl Rect {
     fn contains(&self, px: f64, py: f64) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
@@ -92,6 +96,9 @@ mod imp {
         pub(super) message: RefCell<Option<String>>,
         /// Radius of the map's bottom corners (matches the window's rounding).
         pub(super) corner_radius: Cell<f64>,
+        /// Cached squarified layout for the current nodes at a given size — shared
+        /// by drawing and hit-testing, recomputed only when nodes or size change.
+        pub(super) layout_cache: RefCell<Option<(f64, f64, Layout)>>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
     }
@@ -135,9 +142,11 @@ mod imp {
             } else if let Some(msg) = self.message.borrow().as_deref() {
                 render_message(snapshot, msg, w, h);
             } else {
+                let layout = obj.layout(w, h);
                 render_static(
                     snapshot,
                     &self.nodes.borrow(),
+                    &layout,
                     self.hover.borrow().as_deref(),
                     &self.selection.borrow(),
                     self.overlay.borrow().as_deref(),
@@ -167,11 +176,37 @@ impl MapArea {
     fn set_nodes(&self, nodes: Vec<Node>) {
         *self.imp().nodes.borrow_mut() = nodes;
         *self.imp().message.borrow_mut() = None; // cells supersede any message
+        *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
         self.queue_draw();
     }
 
     fn nodes_snapshot(&self) -> Vec<Node> {
         self.imp().nodes.borrow().clone()
+    }
+
+    /// Squarified layout for the current nodes at `w`×`h`, memoised — drawing and
+    /// hit-testing share it instead of each re-running the layout per event.
+    fn layout(&self, w: f64, h: f64) -> Layout {
+        if let Some((cw, ch, layout)) = self.imp().layout_cache.borrow().as_ref() {
+            if *cw == w && *ch == h {
+                return layout.clone();
+            }
+        }
+        let layout = Rc::new(node_layout(&self.imp().nodes.borrow(), children_rect(w, h)));
+        *self.imp().layout_cache.borrow_mut() = Some((w, h, layout.clone()));
+        layout
+    }
+
+    /// Index of the cell at widget point (`x`, `y`), via the cached layout.
+    fn cell_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (w, h) = (self.width() as f64, self.height() as f64);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        self.layout(w, h)
+            .iter()
+            .find(|(_, r)| r.contains(x, y))
+            .map(|(i, _)| *i)
     }
 
     /// Show a whole-pane message (e.g. "Computing…") instead of cells.
@@ -306,16 +341,9 @@ impl Treemap {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
                 motion.connect_motion(move |_, x, y| {
-                    let rect = Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w: area_ref.width() as f64,
-                        h: area_ref.height() as f64,
-                    };
-                    let new = {
-                        let nodes = area_ref.imp().nodes.borrow();
-                        child_at(&nodes, rect, x, y).map(|i| nodes[i].path.clone())
-                    };
+                    let new = area_ref
+                        .cell_at(x, y)
+                        .map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
                     if area_ref.set_hover(new.clone()) {
                         on_hover(new);
                     }
@@ -339,16 +367,15 @@ impl Treemap {
             let on_activate = on_activate.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
-                let rect = Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: area_ref.width() as f64,
-                    h: area_ref.height() as f64,
-                };
-                let nodes = area_ref.imp().nodes.borrow();
-                match child_at(&nodes, rect, x, y) {
+                match area_ref.cell_at(x, y) {
                     // A child rectangle → drill into it.
-                    Some(i) => on_activate(nodes[i].path.clone(), nodes[i].is_dir),
+                    Some(i) => {
+                        let (path, is_dir) = {
+                            let nodes = area_ref.imp().nodes.borrow();
+                            (nodes[i].path.clone(), nodes[i].is_dir)
+                        };
+                        on_activate(path, is_dir);
+                    }
                     // The frame (gaps) → go up a level.
                     None => {
                         if let Some(dir) = current.borrow().clone() {
@@ -609,9 +636,11 @@ fn cells_texture(
 }
 
 /// Static (no transition) draw: the settled level fills the children area.
+#[allow(clippy::too_many_arguments)] // a draw fn with genuinely many inputs
 fn render_static(
     snapshot: &gtk::Snapshot,
     nodes: &[Node],
+    layout: &[(usize, Rect)],
     hover: Option<&Path>,
     selection: &HashSet<PathBuf>,
     overlay: Option<&str>,
@@ -627,19 +656,19 @@ fn render_static(
     }
 
     set_cell_font(&cr);
-    let inner = children_rect(w, h);
     let has_selection = !selection.is_empty();
-    for (i, r) in node_layout(nodes, inner) {
-        let node = &nodes[i];
-        let selected = selection.contains(&node.path);
-        draw_cell(
-            &cr,
-            node,
-            r,
-            hover == Some(node.path.as_path()),
-            selected,
-            has_selection && !selected,
-        );
+    for (i, r) in layout {
+        let node = &nodes[*i];
+        let state = if selection.contains(&node.path) {
+            CellState::Selected
+        } else if hover == Some(node.path.as_path()) {
+            CellState::Hovered
+        } else if has_selection {
+            CellState::Dimmed
+        } else {
+            CellState::Normal
+        };
+        draw_cell(&cr, node, *r, state);
     }
 
     // Selection summary overlay ("N items · size") in a pill near the bottom.
@@ -692,41 +721,54 @@ fn centered_dim_text(cr: &cairo::Context, msg: &str, w: f64, h: f64) {
 fn render_transition(snapshot: &gtk::Snapshot, a: &Anim) {
     let s = if a.zoom_in { a.t } else { 1.0 - a.t };
     let (inner, focal) = (a.inner, a.focal);
-    let kx = focal.w / inner.w;
-    let ky = focal.h / inner.h;
     let bounds = graphene::Rect::new(0.0, 0.0, a.w as f32, a.h as f32);
 
-    // Context: camera lerp(identity → focal-fills-viewport). At s=0 it's the
-    // untouched parent; at s=1 the focal cell has expanded to fill (siblings
-    // pushed beyond the edges). Fades out as the subject grows.
+    // Context (parent level): camera lerp(identity → focal-fills-viewport); fades
+    // out. Subject (child's children): the inverse camera — compressed into the
+    // focal cell at s=0, filling at s=1; fades in. Both share the camera so they
+    // stay registered at the focal cell.
     if let Some(tex) = &a.context_tex {
-        let sx = (1.0 - s) + s / kx;
-        let sy = (1.0 - s) + s / ky;
-        let tx = s * (inner.x - focal.x / kx);
-        let ty = s * (inner.y - focal.y / ky);
-        snapshot.save();
-        snapshot.translate(&graphene::Point::new(tx as f32, ty as f32));
-        snapshot.scale(sx as f32, sy as f32);
-        snapshot.push_opacity(1.0 - s);
-        snapshot.append_texture(tex, &bounds);
-        snapshot.pop();
-        snapshot.restore();
+        draw_layer(snapshot, tex, &bounds, layer_transform(s, inner, focal, false), 1.0 - s);
     }
-
-    // Subject: the inverse camera — at s=0 the child's full layout is compressed
-    // into the focal cell; at s=1 it fills the viewport. Fades in.
     if let Some(tex) = &a.subject_tex {
-        let sx = (1.0 - s) * kx + s;
-        let sy = (1.0 - s) * ky + s;
-        let tx = (1.0 - s) * (focal.x - kx * inner.x);
-        let ty = (1.0 - s) * (focal.y - ky * inner.y);
-        snapshot.save();
-        snapshot.translate(&graphene::Point::new(tx as f32, ty as f32));
-        snapshot.scale(sx as f32, sy as f32);
-        snapshot.push_opacity(s);
-        snapshot.append_texture(tex, &bounds);
-        snapshot.pop();
-        snapshot.restore();
+        draw_layer(snapshot, tex, &bounds, layer_transform(s, inner, focal, true), s);
+    }
+}
+
+/// Composite one cached layer texture under a (scale, translate) affine + opacity.
+fn draw_layer(
+    snapshot: &gtk::Snapshot,
+    tex: &gdk::Texture,
+    bounds: &graphene::Rect,
+    (sx, sy, tx, ty): (f64, f64, f64, f64),
+    opacity: f64,
+) {
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(tx as f32, ty as f32));
+    snapshot.scale(sx as f32, sy as f32);
+    snapshot.push_opacity(opacity);
+    snapshot.append_texture(tex, bounds);
+    snapshot.pop();
+    snapshot.restore();
+}
+
+/// The per-frame affine for one camera layer, `s` = subject-expansion (1 = full,
+/// 0 = collapsed into the focal cell). `subject` selects the child layer (grows
+/// from the focal cell) vs. the context layer (zooms so the focal cell fills).
+fn layer_transform(s: f64, inner: Rect, focal: Rect, subject: bool) -> (f64, f64, f64, f64) {
+    let kx = focal.w / inner.w;
+    let ky = focal.h / inner.h;
+    let (sx, tx) = camera_axis(s, kx, inner.x, focal.x, subject);
+    let (sy, ty) = camera_axis(s, ky, inner.y, focal.y, subject);
+    (sx, sy, tx, ty)
+}
+
+/// One axis of the camera affine → (scale, translate).
+fn camera_axis(s: f64, k: f64, inner_o: f64, focal_o: f64, subject: bool) -> (f64, f64) {
+    if subject {
+        ((1.0 - s) * k + s, (1.0 - s) * (focal_o - k * inner_o))
+    } else {
+        ((1.0 - s) + s / k, s * (inner_o - focal_o / k))
     }
 }
 
@@ -838,47 +880,55 @@ fn children_rect(w: f64, h: f64) -> Rect {
     }
 }
 
-fn child_at(nodes: &[Node], outer: Rect, x: f64, y: f64) -> Option<usize> {
-    let inner = children_rect(outer.w, outer.h);
-    node_layout(nodes, inner)
-        .into_iter()
-        .find(|(_, r)| r.contains(x, y))
-        .map(|(i, _)| i)
-}
-
 fn set_cell_font(cr: &cairo::Context) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(11.0);
 }
 
+/// How a cell renders, resolved once per cell from hover + multi-selection.
+#[derive(Clone, Copy, PartialEq)]
+enum CellState {
+    Normal,
+    Hovered,
+    /// In the active multi-selection (highlighted with an accent ring).
+    Selected,
+    /// Not in the active multi-selection (receded so the set stands out).
+    Dimmed,
+}
+
 /// Draw one cell (fill + border + name/size label) into `r`. Used for the static
 /// (settled) map; animation layers are built from GSK color nodes (text-free).
-/// `selected`/`dimmed` render a multi-selection: the set pops, the rest recedes.
-fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, hovered: bool, selected: bool, dimmed: bool) {
+fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
     let (mut red, mut green, mut blue) = color_for(node);
-    if dimmed {
-        // Recede the cells that aren't in the selection.
-        red *= 0.4;
-        green *= 0.4;
-        blue *= 0.4;
-    }
-    if hovered || selected {
-        red = (red + 0.16).min(1.0);
-        green = (green + 0.16).min(1.0);
-        blue = (blue + 0.16).min(1.0);
+    match state {
+        CellState::Dimmed => {
+            red *= 0.4;
+            green *= 0.4;
+            blue *= 0.4;
+        }
+        CellState::Hovered | CellState::Selected => {
+            red = (red + 0.16).min(1.0);
+            green = (green + 0.16).min(1.0);
+            blue = (blue + 0.16).min(1.0);
+        }
+        CellState::Normal => {}
     }
     cr.rectangle(r.x, r.y, r.w, r.h);
     cr.set_source_rgb(red, green, blue);
     let _ = cr.fill_preserve();
-    if selected {
-        cr.set_source_rgba(0.36, 0.60, 1.0, 0.95); // accent ring marks the set
-        cr.set_line_width(2.0);
-    } else if hovered {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
-        cr.set_line_width(2.0);
-    } else {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-        cr.set_line_width(1.0);
+    match state {
+        CellState::Selected => {
+            cr.set_source_rgba(0.36, 0.60, 1.0, 0.95); // accent ring marks the set
+            cr.set_line_width(2.0);
+        }
+        CellState::Hovered => {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
+            cr.set_line_width(2.0);
+        }
+        CellState::Normal | CellState::Dimmed => {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+            cr.set_line_width(1.0);
+        }
     }
     let _ = cr.stroke();
 

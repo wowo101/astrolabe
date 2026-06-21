@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Deferred cleanups (clean slate before actions)
+
+Behavior-neutral refactors deferred from the review, done now:
+
+- **`node_layout` cached.** The squarify was re-run on every draw *and* every pointer-motion
+  (`child_at`). Now `MapArea::layout(w,h)` memoises the `(usize, Rect)` list (an `Rc`), keyed by
+  size; `set_nodes` invalidates it. Drawing and a new `cell_at` hit-test share one computation, so
+  hover/selection redraws no longer re-squarify. `child_at` is gone.
+- **`CellState` enum.** `draw_cell`'s `hovered`/`selected`/`dimmed` bool soup is one
+  `enum { Normal, Hovered, Selected, Dimmed }`, resolved once per cell in `render_static`; precedence
+  (selected > hovered > dimmed) lives in one place, ready for future states (drop-target, search-hit).
+- **Camera-math deduped.** The two near-mirror context/subject affine blocks in `render_transition`
+  are one `layer_transform`/`camera_axis` pair + a `draw_layer` compositing helper; the per-layer
+  opacity is the only remaining difference.
+
+No functional change; build/clippy/tests green across all feature combos.
+
+---
+
 ## 2026-06-21 — Address the code review (pre-actions)
 
 Fixed the review findings worth doing before the actions work:
