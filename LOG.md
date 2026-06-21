@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — View-toggle state legibility
+
+Feedback: an *inactive* (dark/flat) toggle read like a *pressed* (active) one — the default
+checked-overlay is too subtle in the dark theme. Made state unambiguous: an **active** toggle is
+**accent-coloured** ("lit") at full opacity, an **inactive** one is **dimmed** (0.55). So "on" is a
+positive colour signal rather than a shade difference. Moved the terminal **catch-up** button out of
+the toggle group (it's an action, not a toggle, so the dimming shouldn't touch it).
+
+---
+
 ## 2026-06-21 — Crash fix (drag payload), header view group, Ctrl-copy cursor
 
 - **Crash on multi-item drag.** My NUL-joined drag payload panicked at the source: GTK string content

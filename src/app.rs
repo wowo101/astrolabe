@@ -531,6 +531,7 @@ impl SimpleComponent for App {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_valign: gtk::Align::Center,
                         add_css_class: "linked",
+                        add_css_class: "view-toggles",
                     },
                 },
 
@@ -953,7 +954,9 @@ impl SimpleComponent for App {
             catch_up.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::CatchUp);
             });
-            widgets.view_controls.append(&catch_up);
+            // Catch-up is an action, not a view toggle — keep it out of the
+            // toggle group (so the active/inactive dimming doesn't apply to it).
+            widgets.header_bar.pack_end(&catch_up);
             paned.set_position(440);
             widgets.outer.append(&paned);
         }
