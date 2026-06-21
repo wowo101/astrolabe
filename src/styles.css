@@ -3,6 +3,14 @@
     border-right: 1px solid alpha(currentColor, 0.12);
 }
 
+/* The columns pane uses the view background, so empty space past the last column
+   (when the columns don't fill the width) reads as column area rather than bare
+   window chrome — the last column's right border is the separator. (The terminal
+   build overrides this with the terminal background at runtime.) */
+.columns-pane {
+    background-color: @view_bg_color;
+}
+
 /* Horizontal inset for the lists, plus padding above the first row.
    (The pane background is set at runtime to match the terminal.) */
 .column listview {

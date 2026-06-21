@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Empty space past the columns reads as column area
+
+When the open columns don't fill the window width, the leftover space showed the *window* (chrome)
+background, while the columns' lists use the libadwaita *view* background — so it read as "bare
+chrome". Gave `.columns-pane` (the scroller) `background-color: @view_bg_color`, so the uncovered
+area matches the list background; the last column's existing `border-right` is the separator. One
+line; the terminal build's runtime override (which already sets `.columns-pane` to the terminal
+background) still wins there.
+
+---
+
 ## 2026-06-21 — Fix first-click-no-preview: GtkStack won't switch to an invisible child
 
 The `SE_SELDEBUG` trace exonerated the column: the first click on `mise.toml` *does* emit
