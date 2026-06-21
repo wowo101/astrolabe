@@ -285,9 +285,13 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
 - [ ] **Second browser view** for search results / "objects captured by an action": a simple
       **striped list**, **closeable/toggleable** (not a full Miller column).
-- [ ] **Console autocompletion** for file/folder names and command parameters; **syntax
-      highlighting** in the input — general where it applies (shell command structure, not just
-      regex; e.g. the `for … do echo … done` example reads nicely highlighted).
+- [x] **Console autocompletion** (`complete.rs`): **Tab** completes the token under the cursor —
+      **command names** (PATH executables + built-ins) in command position, **paths** (relative to the
+      directory, `~`/hidden-aware) elsewhere. One match fills in; several fill the common prefix and
+      show a click-to-pick popup below the cursor. (Per-command **flags/sub-commands** are deferred to
+      an optional `carapace`-if-present layer — they need per-command knowledge.)
+- [ ] **History autosuggestion** (fish-style ghost text from the directory's past commands) and
+      **syntax highlighting** in the input (shell structure, via GtkSourceView) — next.
 - [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
 
 ## Key references

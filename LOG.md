@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Console autocompletion (paths + command names)
+
+Tier-1 completion, the cheap high-value slice we scoped (paths + command names now; flags later via an
+optional carapace layer). Pure logic in **`complete.rs`** (tested): `token_at` finds the word under the
+cursor + whether it's command position; `candidates` returns command names (PATH executables +
+`cd`/`export`/`unset`, scanned once and cached) in command position, else filesystem entries relative
+to the directory (`~` and hidden-aware, dirs keep `/`); `common_prefix` for the Tab fill. The UI lives
+in `console.rs`: Tab on the input → one match fills in (trailing space), several fill the common prefix
+and open a non-autohide popover (so you can keep typing to narrow) listing basenames, click to pick;
+Esc dismisses. The completion resolves relative paths against the console's current dir (now an `Rc`
+so the key handler can read it). Next: history autosuggestion, then input syntax highlighting.
+
+---
+
 ## 2026-06-21 — Revert custom toggle styling → standard component (HIG)
 
 The accent/dim styling was *worse*. Pulled it out and went back to the **standard** GtkToggleButton in
