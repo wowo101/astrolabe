@@ -172,8 +172,16 @@ until paste or cancel, so the pending move is visible where it will happen.)
 
 **Copy/move is mark-then-paste, not a dialog.** Holding a set (Copy/Cut) and dropping it where you
 navigate keeps the *destination* in the same currency as everything else — the current directory
-(P4) — instead of a modal folder picker. Paste targets the deepest dir; a move clears the held set,
-a copy keeps it. (Drag & drop will be the direct-manipulation twin of the same operation.)
+(P4) — instead of a modal folder picker. Paste targets the deepest dir (or, from a right-click menu,
+the right-clicked column's dir); a move clears the held set **only once it succeeds**, a copy keeps
+it. The held set has a **single source of truth** (`hold_clipboard`/`clear_clipboard`), so the
+derived "is something held" flag and the cut dimming can't drift. **Drag & drop is the
+direct-manipulation twin** — drop to move, hold **Ctrl** to copy (GDK's native copy modifier, so the
+cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it).
+
+**Open is double-click; rename is a slow single click.** Double-click (or Enter) opens a file with
+its default handler — the OS owns "what opens this." Renaming a selected file is a *delayed* single
+click that a double-click cancels (the Finder model), so the two don't collide.
 
 *Status:* **in progress** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
 (mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list

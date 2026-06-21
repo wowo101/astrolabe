@@ -15,6 +15,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(feature = "console")]
+use std::time::Duration;
 
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender};
 use relm4::gtk::{self, gio, pango, prelude::*};
@@ -70,6 +72,9 @@ pub struct Column {
     /// Shared flag: whether a copy/move set is held (gates the menu's Paste).
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     clipboard_held: Rc<Cell<bool>>,
+    /// Pending "single-click on a selected file → rename" timer, cancelled if a
+    /// double-click (open) arrives first.
+    rename_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
 }
 
 #[derive(Debug)]
@@ -147,8 +152,10 @@ pub enum ColumnOutput {
         copy: bool,
     },
     /// A context-menu item was chosen — the app runs the corresponding action.
+    /// `dir` is this column's directory, so the dir-scoped items (New Folder /
+    /// Paste) act on the right-clicked column rather than the deepest one.
     #[cfg(feature = "console")]
-    Menu(MenuAction),
+    Menu { action: MenuAction, dir: PathBuf },
     /// A right-click targeted this row for the menu — set it as the action target
     /// (without navigating into it, the way a left-click selection would).
     #[cfg(feature = "console")]
@@ -219,6 +226,7 @@ impl FactoryComponent for Column {
             cut: Rc::new(RefCell::new(HashSet::new())),
             pending_rename: Rc::new(RefCell::new(None)),
             clipboard_held: init.clipboard_held,
+            rename_timer: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -237,6 +245,8 @@ impl FactoryComponent for Column {
         let setup_index = self.index.clone();
         #[cfg(feature = "console")]
         let setup_dir = self.dir.clone();
+        #[cfg(feature = "console")]
+        let setup_timer = self.rename_timer.clone();
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -356,6 +366,8 @@ impl FactoryComponent for Column {
                 let sender = setup_sender.clone();
                 let selection = setup_selection.clone();
                 let index = setup_index.clone();
+                #[cfg(feature = "console")]
+                let timer = setup_timer.clone();
                 let row_ref = row.clone();
                 let click = gtk::GestureClick::new();
                 click.set_button(gtk::gdk::BUTTON_PRIMARY);
@@ -391,15 +403,28 @@ impl FactoryComponent for Column {
                         pass();
                         return;
                     };
-                    // Collapsing only makes sense onto a directory; an
-                    // already-selected *file*, re-clicked, enters inline rename.
+                    // Collapsing only makes sense onto a directory. An
+                    // already-selected *file*, single-clicked, enters inline rename
+                    // — but only after a short delay so a double-click (open) wins.
+                    // We don't claim the event, so the ListView still sees the
+                    // double-click and emits `activate`.
                     if info.file_type() != gio::FileType::Directory {
                         #[cfg(feature = "console")]
                         {
-                            gesture.set_state(gtk::EventSequenceState::Claimed);
-                            sender.input(ColumnInput::RenameSelected);
+                            if let Some(id) = timer.borrow_mut().take() {
+                                id.remove();
+                            }
+                            let timer2 = timer.clone();
+                            let sender2 = sender.clone();
+                            let id = gtk::glib::timeout_add_local_once(
+                                Duration::from_millis(400),
+                                move || {
+                                    timer2.borrow_mut().take();
+                                    sender2.input(ColumnInput::RenameSelected);
+                                },
+                            );
+                            *timer.borrow_mut() = Some(id);
                         }
-                        #[cfg(not(feature = "console"))]
                         pass();
                         return;
                     }
@@ -469,7 +494,7 @@ impl FactoryComponent for Column {
                     let _ = sender.output(ColumnOutput::Dropped {
                         srcs: split_paths(&joined),
                         dest,
-                        copy: alt_held(target),
+                        copy: copy_modifier_held(target),
                     });
                     true
                 });
@@ -578,6 +603,28 @@ impl FactoryComponent for Column {
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());
 
+        // Double-click / Enter on a file → open it with the default handler. Also
+        // cancels a pending single-click rename (this turned out to be a double-click).
+        {
+            let selection = self.selection.clone();
+            let timer = self.rename_timer.clone();
+            widgets.list_view.connect_activate(move |_, pos| {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+                if let Some(info) = selection.item(pos).and_downcast::<gio::FileInfo>() {
+                    if info.file_type() != gio::FileType::Directory {
+                        if let Some(file) = crate::util::file_of(&info) {
+                            let _ = gio::AppInfo::launch_default_for_uri(
+                                &file.uri(),
+                                gio::AppLaunchContext::NONE,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
         // Click the empty space below the rows → deselect this column (and let the
         // app collapse its children). A click that lands on a row is left untouched.
         {
@@ -607,11 +654,7 @@ impl FactoryComponent for Column {
                 // Empty space: cancel any in-progress inline rename (a click here
                 // doesn't move focus, so the entry's focus-out cancel won't fire).
                 for (_, b) in rows.borrow().iter() {
-                    if let Some(stack) = b
-                        .first_child()
-                        .and_then(|icon| icon.next_sibling())
-                        .and_downcast::<gtk::Stack>()
-                    {
+                    if let Some(stack) = name_stack(b) {
                         stack.set_visible_child_name("view");
                     }
                 }
@@ -643,7 +686,7 @@ impl FactoryComponent for Column {
                 let _ = sender.output(ColumnOutput::Dropped {
                     srcs: split_paths(&joined),
                     dest: col_dir.clone(),
-                    copy: alt_held(target),
+                    copy: copy_modifier_held(target),
                 });
                 true
             });
@@ -663,6 +706,7 @@ impl FactoryComponent for Column {
             let desired = self.desired.clone();
             let held = self.clipboard_held.clone();
             let index = self.index.clone();
+            let col_dir = self.dir.clone();
             let sender = sender.clone();
             let list_view = widgets.list_view.clone();
             let click = gtk::GestureClick::new();
@@ -692,7 +736,7 @@ impl FactoryComponent for Column {
                         });
                     }
                 }
-                let menu = build_context_menu(on_path.is_some(), held.get(), &sender);
+                let menu = build_context_menu(on_path.is_some(), held.get(), &col_dir, &sender);
                 menu.set_parent(&list_view);
                 menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 menu.popup();
@@ -919,6 +963,7 @@ impl FactoryComponent for Column {
 fn build_context_menu(
     on_row: bool,
     can_paste: bool,
+    dir: &std::path::Path,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
     let pop = gtk::Popover::new();
@@ -932,8 +977,12 @@ fn build_context_menu(
             lbl.set_xalign(0.0);
         }
         let s = sender.clone();
+        let dir = dir.to_path_buf();
         b.connect_clicked(move |btn| {
-            let _ = s.output(ColumnOutput::Menu(action));
+            let _ = s.output(ColumnOutput::Menu {
+                action,
+                dir: dir.clone(),
+            });
             if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()
             {
                 p.popdown();
@@ -956,14 +1005,18 @@ fn build_context_menu(
     pop
 }
 
+/// The name slot (label↔entry stack) of a row — the second child, after the icon.
+/// Centralised so a row-layout change only updates here.
+fn name_stack(row: &gtk::Box) -> Option<gtk::Stack> {
+    row.first_child()
+        .and_then(|icon| icon.next_sibling())
+        .and_downcast::<gtk::Stack>()
+}
+
 /// Flip a row's name slot to its edit entry, focused, with the name stem
 /// pre-selected (so a quick retype replaces the name but keeps the extension).
 fn begin_edit(row: &gtk::Box) {
-    let Some(stack) = row
-        .first_child()
-        .and_then(|icon| icon.next_sibling())
-        .and_downcast::<gtk::Stack>()
-    else {
+    let Some(stack) = name_stack(row) else {
         return;
     };
     let (Some(label), Some(entry)) = (
@@ -1019,40 +1072,45 @@ fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
         .and_then(|file| file.path())
 }
 
-/// Drag payload codec: newline-joined paths (no path contains a newline in
-/// practice for our use, and GTK string content is the simplest cross-row carrier).
+/// Drag payload codec: NUL-joined paths (NUL is the one byte a path can't
+/// contain, so multi-item drags survive any filename; GTK string content is the
+/// simplest cross-row carrier).
 #[cfg(feature = "console")]
 fn join_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\0")
 }
 
 #[cfg(feature = "console")]
 fn split_paths(joined: &str) -> Vec<PathBuf> {
     joined
-        .split('\n')
+        .split('\0')
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect()
 }
 
-/// Whether Alt is held during a drop (→ copy instead of move).
+/// The drag action a drop should use: copy while **Ctrl** is held, else move.
+/// Returned from the drop target's enter/motion so the cursor matches (Ctrl is
+/// GDK's native copy modifier — it shows the "+" cursor; Alt isn't a DnD modifier
+/// and is commonly grabbed by the compositor).
 #[cfg(feature = "console")]
-fn alt_held(target: &gtk::DropTarget) -> bool {
+fn copy_modifier_held(target: &gtk::DropTarget) -> bool {
     target
         .current_event()
-        .map(|e| e.modifier_state().contains(gtk::gdk::ModifierType::ALT_MASK))
+        .map(|e| {
+            e.modifier_state()
+                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+        })
         .unwrap_or(false)
 }
 
-/// The drag action a drop should use: copy while Alt is held, else move. Returned
-/// from the drop target's enter/motion so the *cursor* matches (Alt shows "+").
 #[cfg(feature = "console")]
 fn drop_action(target: &gtk::DropTarget) -> gtk::gdk::DragAction {
-    if alt_held(target) {
+    if copy_modifier_held(target) {
         gtk::gdk::DragAction::COPY
     } else {
         gtk::gdk::DragAction::MOVE

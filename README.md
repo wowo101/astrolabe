@@ -260,17 +260,20 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Actions don't barge the history open**: a button action runs quietly (the browser shows the
       result via file monitors) and only reveals the transcript if the command emits output — i.e.
       an error worth seeing. Typed commands still open it immediately; the slide is gentle (350ms).
-- [x] **Rename** via **inline edit** in the column: the Rename button, **clicking an already-selected
-      file**, or the context menu flips the name to an entry (name stem pre-selected); Enter commits as
-      `mv`, Esc/focus-out cancels. The row keeps a stable structure (a `GtkStack` swaps label↔entry) so
-      the recycler isn't disturbed.
+- [x] **Rename** via **inline edit** in the column: the Rename button, a **slow single click on an
+      already-selected file**, or the context menu flips the name to an entry (name stem pre-selected);
+      Enter commits as `mv`, Esc / click-away cancels. The row keeps a stable structure (a `GtkStack`
+      swaps label↔entry) so the recycler isn't disturbed.
 - [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
       which drops straight into inline rename once its row appears (via the monitor) — so you create
       and name in one gesture.
 - [x] **Drag & drop**: drag a row (or the whole multi-selection it's in) onto a directory row
       (highlighted) to move it in, or onto a column's empty space to move into that directory. Runs as
-      `mv` (P8), or **`cp -r` while holding Alt** (copy); sources already in the destination are
-      skipped.
+      `mv` (P8), or **`cp -r` while holding Ctrl** (copy — GDK's native copy modifier, so the cursor
+      shows the "+"); sources already in the destination are skipped.
+- [x] **Open files**: double-click (or Enter) opens a file with its default handler
+      (`AppInfo::launch_default_for_uri`). A *slow* single click on a selected file renames instead
+      (a 400 ms delay lets a double-click win).
 - [x] **Context menu** (right-click): Copy / Cut / Rename / Move-to-Trash on the clicked row, plus
       **Paste** (when a set is held) and **New Folder** — each routed through the same action as the
       bar. Right-click targets the row without navigating into it.

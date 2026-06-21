@@ -5,6 +5,39 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Code-review fixes + double-click-open (no debt)
+
+Acted on the independent code review (and added a global CLAUDE.md rule to always do so). All findings
+fixed rather than deferred:
+
+- **#1 Paste lost the cut set on a failed move.** The command pipeline now awaits the subprocess exit
+  (`wait_check_future`) and `CommandDone { success }` carries it. A move-paste no longer clears the
+  clipboard eagerly; it sets `clear_clipboard_on_success`, and `CommandDone` clears only on success
+  (a failed move keeps the held set, dimmed).
+- **#2 Multi-drag** payload switched from newline- to **NUL**-joined (the one byte a path can't hold).
+- **#3 Context-menu New Folder / Paste** now act on the **right-clicked column's** directory: the
+  `Menu` output carries the column's `dir`, and `ActionNewFolder(Option)` / `ActionPaste(Option)` take
+  an explicit target (bar = `None` = deepest; menu = `Some(dir)`).
+- **#4–#6 De-duplication:** `quote_paths`, `unique_path`, and (column) `name_stack` helpers; `cp -r`/
+  `mv` building funnels through `paste_into`; create-folder through `create_folder_in`.
+- **#7 Clipboard single-sourced:** `hold_clipboard` / `clear_clipboard` are the only mutators (they
+  set `clipboard` + `clip_mode` + the derived `clipboard_held` + cut dimming together), so they can't
+  drift.
+- **#8 Transcripts capped** at 128 dirs (LRU; the current dir is always MRU, never evicted).
+
+Two feedback items folded in:
+
+- **Drag copy modifier Alt → Ctrl.** Alt isn't a GDK DnD modifier (and niri grabs Alt+drag), so the
+  "+" never showed. Ctrl is GDK's native copy modifier — cursor feedback now works; read via the drop
+  target's `current_event` and returned from enter/motion.
+- **Double-click opens files** with the default handler (`AppInfo::launch_default_for_uri`). This
+  collided with "click selected → rename" (a double-click is two clicks on a selected item), so rename
+  is now a *delayed* single click (400 ms) that a double-click cancels — the Finder model.
+
+Process note: earlier this session several commits landed directly on `main`; resuming branch-first.
+
+---
+
 ## 2026-06-21 — Phase 6: compress; drag/rename polish; image-preview diagnosis
 
 - **Compress** (last bar action + context menu): zips the selection into `archive.zip` in *its* dir

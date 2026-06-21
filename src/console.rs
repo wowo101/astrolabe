@@ -34,9 +34,15 @@ pub struct Console {
     scroller: gtk::ScrolledWindow,
     /// Per-directory transcripts — navigating switches which one is shown.
     transcripts: RefCell<HashMap<PathBuf, Transcript>>,
+    /// Least-recently-shown directory order (front = LRU), to cap memory.
+    order: RefCell<Vec<PathBuf>>,
     /// The directory whose transcript is currently shown.
     current: RefCell<Option<PathBuf>>,
 }
+
+/// Cap on retained per-directory transcripts (the least-recently-shown beyond
+/// this are dropped — their scrollback is forgotten, memory stays bounded).
+const MAX_TRANSCRIPTS: usize = 128;
 
 impl Console {
     /// `breadcrumb` is the app's path bar, embedded as the seam bar between the
@@ -135,6 +141,7 @@ impl Console {
             revealer,
             scroller,
             transcripts: RefCell::new(HashMap::new()),
+            order: RefCell::new(Vec::new()),
             current: RefCell::new(None),
         }
     }
@@ -147,10 +154,22 @@ impl Console {
         }
         {
             let mut transcripts = self.transcripts.borrow_mut();
-            let transcript = transcripts
+            transcripts
                 .entry(dir.to_path_buf())
                 .or_insert_with(make_transcript);
-            self.scroller.set_child(Some(&transcript.container));
+            let container = transcripts[dir].container.clone();
+            self.scroller.set_child(Some(&container));
+
+            // LRU bookkeeping: this dir is now most-recently-shown (back); evict
+            // the least-recently-shown beyond the cap. The current dir is at the
+            // back, so it's never the one dropped.
+            let mut order = self.order.borrow_mut();
+            order.retain(|p| p != dir);
+            order.push(dir.to_path_buf());
+            while order.len() > MAX_TRANSCRIPTS {
+                let evicted = order.remove(0);
+                transcripts.remove(&evicted);
+            }
         }
         *self.current.borrow_mut() = Some(dir.to_path_buf());
     }

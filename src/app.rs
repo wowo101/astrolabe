@@ -82,6 +82,10 @@ pub struct App {
     clipboard: RefCell<Vec<PathBuf>>,
     #[cfg(feature = "console")]
     clip_mode: Cell<ClipMode>,
+    /// Set when a *move*-paste is dispatched: the held set is cleared only when
+    /// that command finishes successfully (a failed move keeps it).
+    #[cfg(feature = "console")]
+    clear_clipboard_on_success: Cell<bool>,
     /// Action-bar buttons; sensitivity tracks history position and selection.
     #[cfg(feature = "console")]
     action_back: Option<gtk::Button>,
@@ -187,15 +191,17 @@ pub enum AppMsg {
     ActionCopy,
     #[cfg(feature = "console")]
     ActionCut,
-    /// Action bar: drop the held set into the current directory (paste step).
+    /// Action bar / menu: drop the held set into a directory (the paste step).
+    /// `None` = the current (deepest) dir; `Some` = a specific column's dir.
     #[cfg(feature = "console")]
-    ActionPaste,
+    ActionPaste(Option<PathBuf>),
     /// Action bar: begin an inline rename of the selected item.
     #[cfg(feature = "console")]
     ActionRename,
-    /// Action bar: create a new folder in the current directory and rename it.
+    /// Action bar / menu: create a new folder and rename it. `None` = the current
+    /// (deepest) dir; `Some` = a specific column's dir (from a right-click).
     #[cfg(feature = "console")]
-    ActionNewFolder,
+    ActionNewFolder(Option<PathBuf>),
     /// Action bar: zip the selection into an archive in the current directory.
     #[cfg(feature = "console")]
     ActionCompress,
@@ -225,9 +231,9 @@ pub enum AppMsg {
     /// A chunk of the running command's output (streamed live).
     #[cfg(feature = "console")]
     CommandOutput { output: String },
-    /// The running command's output stream reached EOF.
+    /// The running command finished; `success` is its exit status (0 = ok).
     #[cfg(feature = "console")]
-    CommandDone,
+    CommandDone { success: bool },
     /// Show/hide the treemap insight view (replaces the columns area).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     ToggleTreemap(bool),
@@ -433,6 +439,69 @@ impl App {
             self.columns.send(i, ColumnInput::SetCut(paths.clone()));
         }
     }
+
+    /// Hold a set for copy/move — the single place clipboard state is set, so the
+    /// derived `clipboard_held` flag and the cut dimming can't drift. A cut dims
+    /// its rows until paste/cancel; a copy leaves them as is.
+    #[cfg(feature = "console")]
+    fn hold_clipboard(&self, paths: Vec<PathBuf>, mode: ClipMode) {
+        self.clip_mode.set(mode);
+        let dim = if mode == ClipMode::Move {
+            paths.clone()
+        } else {
+            Vec::new()
+        };
+        *self.clipboard.borrow_mut() = paths;
+        self.broadcast_cut(dim);
+        self.update_action_bar();
+    }
+
+    /// Release the held set (paste-success or cancel) — the single clear path.
+    #[cfg(feature = "console")]
+    fn clear_clipboard(&self) {
+        self.clipboard.borrow_mut().clear();
+        self.broadcast_cut(Vec::new());
+        self.update_action_bar();
+    }
+
+    /// `mkdir` a free folder name in `dir`, then enter inline rename on it once its
+    /// row appears (in the column showing `dir`, if any).
+    #[cfg(feature = "console")]
+    fn create_folder_in(&self, dir: &Path, sender: &ComponentSender<Self>) {
+        let new_path = unique_path(dir, "untitled folder", "");
+        let cmd = format!("mkdir {}", shell_quote(&new_path.to_string_lossy()));
+        sender.input(AppMsg::RunCommand { cmd, reveal: false });
+        let col = self
+            .nav
+            .path
+            .iter()
+            .position(|p| p == dir)
+            .or_else(|| self.columns.len().checked_sub(1));
+        if let Some(col) = col {
+            self.columns.send(col, ColumnInput::RenamePath(new_path));
+        }
+    }
+
+    /// Paste the held set into `dest` as a real `cp -r`/`mv` (P8). A move clears the
+    /// clipboard only on success (deferred to `CommandDone`).
+    #[cfg(feature = "console")]
+    fn paste_into(&self, dest: &Path, sender: &ComponentSender<Self>) {
+        let held = self.clipboard.borrow().clone();
+        if held.is_empty() {
+            return;
+        }
+        let mode = self.clip_mode.get();
+        let verb = if mode == ClipMode::Move { "mv" } else { "cp -r" };
+        let cmd = format!(
+            "{verb} {} {}",
+            quote_paths(&held),
+            shell_quote(&dest.to_string_lossy())
+        );
+        if mode == ClipMode::Move {
+            self.clear_clipboard_on_success.set(true);
+        }
+        sender.input(AppMsg::RunCommand { cmd, reveal: false });
+    }
 }
 
 #[relm4::component(pub)]
@@ -552,7 +621,7 @@ impl SimpleComponent for App {
                     AppMsg::ColumnContextTarget { index, path }
                 }
                 #[cfg(feature = "console")]
-                ColumnOutput::Menu(action) => {
+                ColumnOutput::Menu { action, dir } => {
                     use crate::column::MenuAction::*;
                     match action {
                         Copy => AppMsg::ActionCopy,
@@ -560,8 +629,9 @@ impl SimpleComponent for App {
                         Rename => AppMsg::ActionRename,
                         Trash => AppMsg::ActionTrash,
                         Compress => AppMsg::ActionCompress,
-                        Paste => AppMsg::ActionPaste,
-                        NewFolder => AppMsg::ActionNewFolder,
+                        // Dir-scoped: act on the right-clicked column's directory.
+                        Paste => AppMsg::ActionPaste(Some(dir)),
+                        NewFolder => AppMsg::ActionNewFolder(Some(dir)),
                     }
                 }
             });
@@ -642,6 +712,8 @@ impl SimpleComponent for App {
             clipboard: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
             clip_mode: Cell::new(ClipMode::Copy),
+            #[cfg(feature = "console")]
+            clear_clipboard_on_success: Cell::new(false),
             #[cfg(feature = "console")]
             action_back: None,
             #[cfg(feature = "console")]
@@ -760,13 +832,13 @@ impl SimpleComponent for App {
             wire(&trash, || AppMsg::ActionTrash);
             let new_folder = make_btn("folder-new-symbolic", "New folder here");
             new_folder.set_sensitive(true); // acts on the current dir, not a selection
-            wire(&new_folder, || AppMsg::ActionNewFolder);
+            wire(&new_folder, || AppMsg::ActionNewFolder(None));
             let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
             wire(&copy, || AppMsg::ActionCopy);
             let cut = make_btn("edit-cut-symbolic", "Cut selection (move on paste)");
             wire(&cut, || AppMsg::ActionCut);
             let paste = make_btn("edit-paste-symbolic", "Paste into this folder");
-            wire(&paste, || AppMsg::ActionPaste);
+            wire(&paste, || AppMsg::ActionPaste(None));
             let rename = make_btn("document-edit-symbolic", "Rename selection");
             wire(&rename, || AppMsg::ActionRename);
             let compress = make_btn("package-x-generic-symbolic", "Compress selection to a .zip");
@@ -1143,12 +1215,8 @@ impl SimpleComponent for App {
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
                 if !targets.is_empty() {
-                    let args: Vec<String> = targets
-                        .iter()
-                        .map(|p| shell_quote(&p.to_string_lossy()))
-                        .collect();
                     sender.input(AppMsg::RunCommand {
-                        cmd: format!("gio trash {}", args.join(" ")),
+                        cmd: format!("gio trash {}", quote_paths(&targets)),
                         reveal: false,
                     });
                 }
@@ -1160,13 +1228,12 @@ impl SimpleComponent for App {
             AppMsg::ActionCopy | AppMsg::ActionCut => {
                 let sel = self.selection.borrow().clone();
                 if !sel.is_empty() {
-                    let is_cut = matches!(msg, AppMsg::ActionCut);
-                    self.clip_mode
-                        .set(if is_cut { ClipMode::Move } else { ClipMode::Copy });
-                    *self.clipboard.borrow_mut() = sel.clone();
-                    // A cut dims its rows until paste/cancel; a copy leaves them as is.
-                    self.broadcast_cut(if is_cut { sel } else { Vec::new() });
-                    self.update_action_bar();
+                    let mode = if matches!(msg, AppMsg::ActionCut) {
+                        ClipMode::Move
+                    } else {
+                        ClipMode::Copy
+                    };
+                    self.hold_clipboard(sel, mode);
                 }
             }
 
@@ -1188,27 +1255,17 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Create a folder in the current directory (a real `mkdir`), then enter
-            // an inline rename on it as soon as its row appears (via the monitor).
+            // Create a folder (a real `mkdir`), then enter an inline rename on it as
+            // soon as its row appears (via the monitor). Target dir is the given one
+            // (a right-clicked column) or the current/deepest directory.
             #[cfg(feature = "console")]
-            AppMsg::ActionNewFolder => {
-                let dir = self
-                    .nav
-                    .deepest()
-                    .unwrap_or_else(|| self.nav.root().to_path_buf());
-                let mut name = String::from("untitled folder");
-                let mut n = 2;
-                while dir.join(&name).exists() {
-                    name = format!("untitled folder {n}");
-                    n += 1;
-                }
-                let new_path = dir.join(&name);
-                let cmd = format!("mkdir {}", shell_quote(&new_path.to_string_lossy()));
-                sender.input(AppMsg::RunCommand { cmd, reveal: false });
-                // The deepest column shows this directory's contents.
-                if let Some(last) = self.columns.len().checked_sub(1) {
-                    self.columns.send(last, ColumnInput::RenamePath(new_path));
-                }
+            AppMsg::ActionNewFolder(target) => {
+                let dir = target.unwrap_or_else(|| {
+                    self.nav
+                        .deepest()
+                        .unwrap_or_else(|| self.nav.root().to_path_buf())
+                });
+                self.create_folder_in(&dir, &sender);
             }
 
             // Zip the selection into an archive in its own directory (the column
@@ -1226,13 +1283,11 @@ impl SimpleComponent for App {
                     .collect();
                 let parent = self.nav.path.get(self.nav.focused).cloned();
                 if let (false, Some(parent)) = (items.is_empty(), parent) {
-                    let mut name = String::from("archive.zip");
-                    let mut n = 2;
-                    while parent.join(&name).exists() {
-                        name = format!("archive {n}.zip");
-                        n += 1;
-                    }
-                    let archive_path = parent.join(&name);
+                    let archive_path = unique_path(&parent, "archive", ".zip");
+                    let name = archive_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
                     // `bsdtar` (libarchive) is a reliable, always-present external
                     // compressor on Arch; `-a` infers the zip format from the .zip
                     // suffix and it recurses directories.
@@ -1253,30 +1308,25 @@ impl SimpleComponent for App {
             AppMsg::ColumnRenamed { old_path, new_name } => {
                 if let Some(parent) = old_path.parent() {
                     let dest = parent.join(&new_name);
-                    let cmd = format!(
-                        "mv {} {}",
-                        shell_quote(&old_path.to_string_lossy()),
-                        shell_quote(&dest.to_string_lossy())
-                    );
+                    let cmd = format!("mv {} {}", shell_quote(&old_path.to_string_lossy()), shell_quote(&dest.to_string_lossy()));
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
 
-            // A drag-and-drop → move (or copy, with Alt) the sources into the
+            // A drag-and-drop → move (or copy, with Ctrl) the sources into the
             // destination directory. Sources already in `dest` are skipped (a
             // copy onto its own dir, or a no-op move, would just error).
             #[cfg(feature = "console")]
             AppMsg::ColumnDropped { srcs, dest, copy } => {
-                let args: Vec<String> = srcs
-                    .iter()
+                let movable: Vec<PathBuf> = srcs
+                    .into_iter()
                     .filter(|s| s.parent() != Some(dest.as_path()))
-                    .map(|s| shell_quote(&s.to_string_lossy()))
                     .collect();
-                if !args.is_empty() {
+                if !movable.is_empty() {
                     let verb = if copy { "cp -r" } else { "mv" };
                     let cmd = format!(
                         "{verb} {} {}",
-                        args.join(" "),
+                        quote_paths(&movable),
                         shell_quote(&dest.to_string_lossy())
                     );
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
@@ -1287,9 +1337,8 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::ClipboardCancel => {
                 if !self.clipboard.borrow().is_empty() {
-                    self.clipboard.borrow_mut().clear();
-                    self.broadcast_cut(Vec::new());
-                    self.update_action_bar();
+                    self.clear_clipboard_on_success.set(false);
+                    self.clear_clipboard();
                 }
             }
 
@@ -1313,31 +1362,15 @@ impl SimpleComponent for App {
                 self.show_map_pane();
             }
 
-            // Drop the held set into the current directory, as a real `cp -r`/`mv`
-            // command (P8). A move empties the clipboard (the sources are gone); a
-            // copy keeps it, so the set can be pasted into several places.
+            // Drop the held set into a directory (the given one, or the current/
+            // deepest), as a real `cp -r`/`mv` (P8). A move empties the clipboard
+            // *on success* (deferred to CommandDone, so a failed move keeps the held
+            // set); a copy keeps it, so the set can be pasted into several places.
             #[cfg(feature = "console")]
-            AppMsg::ActionPaste => {
-                let held = self.clipboard.borrow().clone();
-                if !held.is_empty() {
-                    if let Some(dest) = self.nav.deepest() {
-                        let mode = self.clip_mode.get();
-                        let mut args: Vec<String> = held
-                            .iter()
-                            .map(|p| shell_quote(&p.to_string_lossy()))
-                            .collect();
-                        args.push(shell_quote(&dest.to_string_lossy()));
-                        let cmd = match mode {
-                            ClipMode::Copy => format!("cp -r {}", args.join(" ")),
-                            ClipMode::Move => format!("mv {}", args.join(" ")),
-                        };
-                        if mode == ClipMode::Move {
-                            self.clipboard.borrow_mut().clear();
-                            self.broadcast_cut(Vec::new()); // un-dim the moved rows
-                            self.update_action_bar();
-                        }
-                        sender.input(AppMsg::RunCommand { cmd, reveal: false });
-                    }
+            AppMsg::ActionPaste(target) => {
+                let dest = target.or_else(|| self.nav.deepest());
+                if let Some(dest) = dest {
+                    self.paste_into(&dest, &sender);
                 }
             }
 
@@ -1430,7 +1463,6 @@ impl SimpleComponent for App {
                         Some(stdout) => {
                             let input = sender.input_sender().clone();
                             glib::spawn_future_local(async move {
-                                let _proc = proc; // keep the subprocess alive while reading
                                 loop {
                                     match stdout
                                         .read_bytes_future(4096, glib::Priority::DEFAULT)
@@ -1445,7 +1477,10 @@ impl SimpleComponent for App {
                                         _ => break, // EOF or read error
                                     }
                                 }
-                                let _ = input.send(AppMsg::CommandDone);
+                                // stdout EOF ≠ process exit; await the status so we
+                                // know whether the command actually succeeded.
+                                let success = proc.wait_check_future().await.is_ok();
+                                let _ = input.send(AppMsg::CommandDone { success });
                             });
                         }
                         None => self.console.finish_output(),
@@ -1463,8 +1498,12 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::CommandDone => {
+            AppMsg::CommandDone { success } => {
                 self.console.finish_output();
+                // A move-paste releases its held set only once the move succeeded.
+                if self.clear_clipboard_on_success.replace(false) && success {
+                    self.clear_clipboard();
+                }
             }
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
@@ -1525,6 +1564,30 @@ impl SimpleComponent for App {
 #[cfg(feature = "console")]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Shell-quote each path and join with spaces — the argument list for an action
+/// command (trash / paste / drop).
+#[cfg(feature = "console")]
+fn quote_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|p| shell_quote(&p.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A free path in `dir` for a new item named `stem`+`ext` — `stem.ext`, then
+/// `stem 2.ext`, `stem 3.ext`, … skipping anything that already exists.
+#[cfg(feature = "console")]
+fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut name = format!("{stem}{ext}");
+    let mut n = 2;
+    while dir.join(&name).exists() {
+        name = format!("{stem} {n}{ext}");
+        n += 1;
+    }
+    dir.join(name)
 }
 
 #[cfg(feature = "console")]
