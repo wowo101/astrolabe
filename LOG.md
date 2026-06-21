@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Address the code review (pre-actions)
+
+Fixed the review findings worth doing before the actions work:
+
+- **No redundant subtree walks** (#2): a `computing: Option<PathBuf>` flag tracks the dir being
+  sized; a re-entrant `show` for that same dir now returns early instead of bumping the generation
+  and spawning a second whole-subtree walk. The flag is set in `show_computing`, cleared by the
+  matching-generation completion and by `show_ready`.
+- **No stuck "Computing…"** (#3): the worker-completion future populates the cache (idempotent, even
+  if superseded), then — for the owning generation — clears the flag and renders; a failed walk falls
+  through to "Empty" instead of leaving the pane wedged.
+- **Selection cancels the zoom timeline** (#5): `Treemap::set_selection` now `pause()`s the
+  `adw::TimedAnimation` in addition to the `MapArea` dropping the `Anim`, so a multi-select during a
+  zoom doesn't leave the animation ticking.
+- **Dedup** (#7): the "Empty"/"Computing…" centred-text is one `centered_dim_text` helper.
+
+Not changed, with reasons: **#1** (multi-select highlight hidden behind "Computing…") is unreachable
+in practice — you only multi-select within a directory you're already viewing, whose sizes are
+cached, so it never enters the computing state. **#4** (stale selection leak) is already prevented by
+`show_map_pane`/`show_preview_pane` clearing the selection on every pane switch. Deferred as
+low-risk, behavior-neutral cleanup (no bug): caching `node_layout` (squarify is microseconds for
+typical dirs), the `CellState` enum, and the camera-math dedup.
+
+---
+
 ## 2026-06-21 — Selection-echo one-shot fix; opacity; review; actions plan captured
 
 **Bug: "row highlights but no preview" (intermittent).** The column's `cause` flag (which swallows

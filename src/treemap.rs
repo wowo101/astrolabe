@@ -238,6 +238,9 @@ pub struct Treemap {
     /// Bumped on every `show`; a background sizing job whose generation no longer
     /// matches has been superseded and its result is discarded.
     generation: Rc<Cell<u64>>,
+    /// The directory currently being sized off-thread — so a re-entrant `show`
+    /// for the same dir doesn't spawn a second walk of the whole subtree.
+    computing: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Treemap {
@@ -390,6 +393,7 @@ impl Treemap {
             animation,
             sizes: Rc::new(RefCell::new(HashMap::new())),
             generation: Rc::new(Cell::new(0)),
+            computing: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -401,6 +405,11 @@ impl Treemap {
     /// Highlight a multi-selection set (the rest dims) with an overlay label;
     /// pass an empty set to clear.
     pub fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
+        // A selection is a settled-state highlight: stop the zoom timeline too
+        // (the MapArea drops the Anim, but the adw animation keeps ticking otherwise).
+        if !paths.is_empty() {
+            self.animation.pause();
+        }
         self.area.set_selection(paths, overlay);
     }
 
@@ -409,6 +418,12 @@ impl Treemap {
     /// single-level move). Otherwise show "Computing…" and walk the missing sizes
     /// **off the main thread**, rendering once they arrive.
     pub fn show(&self, dir: &Path) {
+        // Already walking exactly this dir: a re-entrant `show` (a single drill
+        // fires several) would otherwise bump the generation and re-walk the whole
+        // subtree. Let the in-flight job finish and render.
+        if self.computing.borrow().as_deref() == Some(dir) {
+            return;
+        }
         // Invalidate any in-flight sizing job (we're showing something new).
         self.generation.set(self.generation.get() + 1);
 
@@ -422,6 +437,7 @@ impl Treemap {
     /// Render `dir` with its (fully-sized) `children`, animating a single-level
     /// parent/child move from the previously-framed dir.
     fn show_ready(&self, dir: &Path, children: Vec<Node>) {
+        *self.computing.borrow_mut() = None; // settled render, nothing in flight here
         let old_dir = self.current.borrow().clone();
         let old_nodes = self.area.nodes_snapshot();
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
@@ -473,6 +489,7 @@ impl Treemap {
         let gen = self.generation.get();
         let dir = dir.to_path_buf();
         *self.current.borrow_mut() = Some(dir.clone());
+        *self.computing.borrow_mut() = Some(dir.clone());
         write_header(&self.header, &dir, None);
         self.area.clear_anim();
         self.area.set_message(Some("Computing…".into()));
@@ -489,17 +506,27 @@ impl Treemap {
         let area = self.area.clone();
         let header = self.header.clone();
         let generation = self.generation.clone();
+        let computing = self.computing.clone();
         glib::spawn_future_local(async move {
-            let Ok(out) = handle.await else { return };
-            sizes.borrow_mut().extend(out);
-            // Discard if a newer `show` superseded us.
+            // Populate the cache even if we've been superseded (idempotent, and it
+            // spares the next visit a re-walk).
+            if let Ok(out) = handle.await {
+                sizes.borrow_mut().extend(out);
+            }
+            // A newer `show` now owns the computing flag and the render.
             if generation.get() != gen {
                 return;
             }
-            if let Ok(children) = build_children(&dir, &sizes.borrow()) {
-                let total: u64 = children.iter().map(|n| n.size as u64).sum();
-                write_header(&header, &dir, Some(total));
-                area.set_nodes(children); // clears the "Computing…" message
+            *computing.borrow_mut() = None;
+            match build_children(&dir, &sizes.borrow()) {
+                Ok(children) => {
+                    let total: u64 = children.iter().map(|n| n.size as u64).sum();
+                    write_header(&header, &dir, Some(total));
+                    area.set_nodes(children); // clears the "Computing…" message
+                }
+                // Worker failed (sizes still missing): unwedge to "Empty" rather
+                // than leaving the pane stuck on "Computing…".
+                Err(_) => area.set_nodes(Vec::new()),
             }
         });
     }
@@ -595,14 +622,7 @@ fn render_static(
 
     // Nothing to map: an empty directory (or one whose content is all zero-byte).
     if nodes.is_empty() {
-        cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(13.0);
-        cr.set_source_rgba(0.9, 0.9, 0.9, 0.4);
-        let msg = "Empty";
-        if let Ok(ext) = cr.text_extents(msg) {
-            cr.move_to((w - ext.width()) / 2.0, h / 2.0);
-            let _ = cr.show_text(msg);
-        }
+        centered_dim_text(&cr, "Empty", w, h);
         return;
     }
 
@@ -651,6 +671,11 @@ fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
 /// A dim, centred whole-pane message (e.g. "Computing…").
 fn render_message(snapshot: &gtk::Snapshot, msg: &str, w: f64, h: f64) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+    centered_dim_text(&cr, msg, w, h);
+}
+
+/// Dim text centred in the pane — the "Empty" / "Computing…" placeholder look.
+fn centered_dim_text(cr: &cairo::Context, msg: &str, w: f64, h: f64) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(13.0);
     cr.set_source_rgba(0.9, 0.9, 0.9, 0.4);
