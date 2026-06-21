@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Fix first-click-no-preview: GtkStack won't switch to an invisible child
+
+The `SE_SELDEBUG` trace exonerated the column: the first click on `mise.toml` *does* emit
+`Selected(is_dir=false)` (cause=User). The bug was in the bottom pane. The preview widget starts
+`visible=false` (its model flag, until the first `Show`), and **`GtkStack` silently refuses to make
+an invisible child its visible-child** — so `show_preview_pane()`'s `set_visible_child_name("preview")`
+was dropped on the *first* file selection; the first `Show` then made it visible, so every later
+selection worked (and a sibling-then-back masked it). Fix: in the treemap build the stack owns
+visibility via page-switching, so force the preview widget `visible(true)` when adding it to the
+stack (no `Hide` is ever sent in that build, so it stays visible). Removed the `SE_SELDEBUG` probe.
+
+---
+
 ## 2026-06-21 — History animates open; selection debug probe
 
 - **History expands, not snaps.** The transcript is wrapped in a `gtk::Revealer` (SlideDown, 200ms);

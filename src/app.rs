@@ -500,11 +500,16 @@ impl SimpleComponent for App {
             model.treemap.widget.set_visible(true);
             bottom.add_named(&model.treemap.widget, Some("map"));
             // The preview is built as a fixed-width column (its other home); in
-            // the bottom pane it must fill the available space instead.
+            // the bottom pane it must fill the available space instead. Force it
+            // visible: the stack owns which page shows (via the page switch), and
+            // GtkStack won't switch its visible-child to an *invisible* widget —
+            // which silently dropped the first file selection's switch-to-preview
+            // (the preview starts visible=false until its first Show).
             let preview_widget = model.preview.widget();
             preview_widget.set_width_request(-1);
             preview_widget.set_hexpand(true);
             preview_widget.set_vexpand(true);
+            preview_widget.set_visible(true);
             bottom.add_named(preview_widget, Some("preview"));
             bottom.set_visible_child_name("map");
             split.set_end_child(Some(&bottom));
