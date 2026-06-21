@@ -522,20 +522,15 @@ impl SimpleComponent for App {
 
                 #[name = "header_bar"]
                 adw::HeaderBar {
+                    // One linked group of icon toggles for the view, ordered to
+                    // mirror the window top→bottom (console, treemap) then the
+                    // content option (show hidden). Populated at runtime so the
+                    // toggles can be feature-gated.
+                    #[name = "view_controls"]
                     pack_end = &gtk::Box {
                         set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 6,
                         set_valign: gtk::Align::Center,
-
-                        gtk::Label {
-                            set_label: "Show hidden",
-                        },
-                        gtk::Switch {
-                            set_active: true,
-                            connect_active_notify[sender] => move |switch| {
-                                sender.input(AppMsg::SetShowHidden(switch.is_active()));
-                            },
-                        },
+                        add_css_class: "linked",
                     },
                 },
 
@@ -796,7 +791,7 @@ impl SimpleComponent for App {
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
             });
-            widgets.header_bar.pack_end(&toggle);
+            widgets.view_controls.append(&toggle); // top pane → leftmost
             // History closed by default — the command line stays, scrollback hidden.
             model.console.set_history_visible(false);
             model.history_toggle = Some(toggle);
@@ -920,7 +915,7 @@ impl SimpleComponent for App {
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::ToggleTreemap(b.is_active()));
             });
-            widgets.header_bar.pack_end(&toggle);
+            widgets.view_controls.append(&toggle); // bottom pane → after console
             // On by default — fires ToggleTreemap(true) to size + load it.
             toggle.set_active(true);
         }
@@ -958,9 +953,23 @@ impl SimpleComponent for App {
             catch_up.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::CatchUp);
             });
-            widgets.header_bar.pack_end(&catch_up);
+            widgets.view_controls.append(&catch_up);
             paned.set_position(440);
             widgets.outer.append(&paned);
+        }
+
+        // Show-hidden as an eye toggle — the content option, rightmost in the
+        // linked group (after the pane toggles).
+        {
+            let toggle = gtk::ToggleButton::new();
+            toggle.set_icon_name("view-reveal-symbolic");
+            toggle.set_tooltip_text(Some("Show hidden files"));
+            toggle.set_active(true);
+            let input = sender.input_sender().clone();
+            toggle.connect_toggled(move |b| {
+                let _ = input.send(AppMsg::SetShowHidden(b.is_active()));
+            });
+            widgets.view_controls.append(&toggle);
         }
 
         // Keyboard navigation, scoped to the columns area so it never intercepts

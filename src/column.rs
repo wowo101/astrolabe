@@ -477,7 +477,7 @@ impl FactoryComponent for Column {
                 let row_dst = row.clone();
                 let sender = setup_sender.clone();
                 let col_dir = setup_dir.clone();
-                drop.connect_drop(move |target, value, _, _| {
+                drop.connect_drop(move |_, value, _, _| {
                     let Ok(joined) = value.get::<String>() else {
                         return false;
                     };
@@ -494,16 +494,16 @@ impl FactoryComponent for Column {
                     let _ = sender.output(ColumnOutput::Dropped {
                         srcs: split_paths(&joined),
                         dest,
-                        copy: copy_modifier_held(target),
+                        copy: copy_modifier_held(),
                     });
                     true
                 });
                 // Default to move; Alt switches to copy (drives the cursor too).
-                drop.connect_motion(move |target, _, _| drop_action(target));
+                drop.connect_motion(move |_, _, _| drop_action());
                 // Highlight a directory row while a drag hovers it.
                 let rows_hl = setup_rows.clone();
                 let row_hl = row.clone();
-                drop.connect_enter(move |target, _, _| {
+                drop.connect_enter(move |_, _, _| {
                     let is_dir = rows_hl
                         .borrow()
                         .iter()
@@ -513,7 +513,7 @@ impl FactoryComponent for Column {
                     if is_dir {
                         row_hl.add_css_class("drop-target");
                     }
-                    drop_action(target)
+                    drop_action()
                 });
                 let row_hl2 = row.clone();
                 drop.connect_leave(move |_| {
@@ -679,19 +679,19 @@ impl FactoryComponent for Column {
             );
             let sender = sender.clone();
             let col_dir = self.dir.clone();
-            drop.connect_drop(move |target, value, _, _| {
+            drop.connect_drop(move |_, value, _, _| {
                 let Ok(joined) = value.get::<String>() else {
                     return false;
                 };
                 let _ = sender.output(ColumnOutput::Dropped {
                     srcs: split_paths(&joined),
                     dest: col_dir.clone(),
-                    copy: copy_modifier_held(target),
+                    copy: copy_modifier_held(),
                 });
                 true
             });
-            drop.connect_motion(move |target, _, _| drop_action(target));
-            drop.connect_enter(move |target, _, _| drop_action(target));
+            drop.connect_motion(move |_, _, _| drop_action());
+            drop.connect_enter(move |_, _, _| drop_action());
             widgets.list_view.add_controller(drop);
         }
 
@@ -1072,45 +1072,52 @@ fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
         .and_then(|file| file.path())
 }
 
-/// Drag payload codec: NUL-joined paths (NUL is the one byte a path can't
-/// contain, so multi-item drags survive any filename; GTK string content is the
-/// simplest cross-row carrier).
+/// Drag payload codec: paths joined by the Unit Separator (U+001F). It can't be
+/// NUL — GTK string content is a C string, so an embedded NUL panics
+/// (`GStrInteriorNulError`) — but U+001F is a control char that never occurs in
+/// real paths, so multi-item drags survive any realistic filename.
+#[cfg(feature = "console")]
+const PATH_SEP: char = '\u{1f}';
+
 #[cfg(feature = "console")]
 fn join_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect::<Vec<_>>()
-        .join("\0")
+        .join(&PATH_SEP.to_string())
 }
 
 #[cfg(feature = "console")]
 fn split_paths(joined: &str) -> Vec<PathBuf> {
     joined
-        .split('\0')
+        .split(PATH_SEP)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect()
 }
 
-/// The drag action a drop should use: copy while **Ctrl** is held, else move.
-/// Returned from the drop target's enter/motion so the cursor matches (Ctrl is
-/// GDK's native copy modifier — it shows the "+" cursor; Alt isn't a DnD modifier
-/// and is commonly grabbed by the compositor).
+/// Whether **Ctrl** is held — read from the live keyboard state (the seat), since
+/// a DnD motion event's `current_event()` doesn't reliably carry the modifier.
+/// Ctrl is GDK's native copy modifier (shows the "+" cursor); Alt isn't a DnD
+/// modifier and is commonly grabbed by the compositor.
 #[cfg(feature = "console")]
-fn copy_modifier_held(target: &gtk::DropTarget) -> bool {
-    target
-        .current_event()
-        .map(|e| {
-            e.modifier_state()
+fn copy_modifier_held() -> bool {
+    gtk::gdk::Display::default()
+        .and_then(|d| d.default_seat())
+        .and_then(|s| s.keyboard())
+        .map(|kb| {
+            kb.modifier_state()
                 .contains(gtk::gdk::ModifierType::CONTROL_MASK)
         })
         .unwrap_or(false)
 }
 
+/// The drag action a drop should use: copy while Ctrl is held, else move.
+/// Returned from the drop target's enter/motion so the cursor matches.
 #[cfg(feature = "console")]
-fn drop_action(target: &gtk::DropTarget) -> gtk::gdk::DragAction {
-    if copy_modifier_held(target) {
+fn drop_action() -> gtk::gdk::DragAction {
+    if copy_modifier_held() {
         gtk::gdk::DragAction::COPY
     } else {
         gtk::gdk::DragAction::MOVE

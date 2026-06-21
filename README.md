@@ -247,7 +247,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       continuous with the title bar — it governs everything below, starting with navigation), with
       **`< >` back/forward navigation** at the leftmost. Back/forward walk a per-session history of
       visited locations (a new visit truncates the forward branch, browser-style); buttons
-      enable/disable with the history position. (View toggles moved to the right of the header bar.)
+      enable/disable with the history position. The **view toggles** are a linked icon group on the
+      right of the header bar, ordered to mirror the window top→bottom: console · treemap · show-hidden
+      (an eye toggle).
 - [x] **Trash** (the first core action): moves the selection to the trash via a real `gio trash`
       command routed through the normal execution path — so it streams, is recorded in the
       directory's history, and honours its context (P3). No confirmation (trash is reversible).

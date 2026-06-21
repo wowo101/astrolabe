@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Crash fix (drag payload), header view group, Ctrl-copy cursor
+
+- **Crash on multi-item drag.** My NUL-joined drag payload panicked at the source: GTK string content
+  is a C string, so an embedded NUL is `GStrInteriorNulError` — and it aborted in `connect_prepare`,
+  i.e. on drag *start*, for any 2+ selection. Switched the separator to **U+001F (Unit Separator)** —
+  a control char that survives a C string and never appears in real paths. (So the review's "use a
+  byte a path can't contain" was right in spirit but NUL is unusable in this carrier.)
+- **Ctrl-copy cursor didn't show.** A DnD motion's `current_event()` doesn't carry the keyboard
+  modifier, so `copy_modifier_held` always read false. Read the **live keyboard state from the seat**
+  (`Display::default_seat().keyboard().modifier_state()`) instead — drives the action *and* the "+"
+  cursor (returned from enter/motion).
+- **Header view controls** unified into one **linked group of icon toggles**, ordered to mirror the
+  window top→bottom: console (top pane) · treemap (bottom pane) · show-hidden (now an eye toggle, was
+  a labelled switch). Was a mix of toggle-buttons + a switch in layout-unrelated order.
+
+---
+
 ## 2026-06-21 — Code-review fixes + double-click-open (no debt)
 
 Acted on the independent code review (and added a global CLAUDE.md rule to always do so). All findings
