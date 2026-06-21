@@ -60,7 +60,9 @@ impl Console {
         // The revealer animates the transcript in/out (the command line stays).
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(200)
+            // A gentle slide (rather than a snap) so an action revealing the
+            // history to surface output doesn't startle.
+            .transition_duration(350)
             .reveal_child(false)
             .child(&scroller)
             .build();

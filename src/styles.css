@@ -32,6 +32,11 @@
     opacity: 0.6;
 }
 
+/* Rows held for a move (cut) are dimmed until paste or cancel. */
+.column listview .cut {
+    opacity: 0.4;
+}
+
 /* Cross-modal hover highlight on a row (set on the child box, not the row node). */
 .column listview .hover-hl {
     background-color: alpha(currentColor, 0.08);

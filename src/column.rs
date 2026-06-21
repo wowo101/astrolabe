@@ -12,6 +12,7 @@
 //! preview.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -55,6 +56,8 @@ pub struct Column {
     hover_rows: Rc<RefCell<Vec<(PathBuf, gtk::Box)>>>,
     /// Path highlighted by an external (map) hover, if any.
     hover: Rc<RefCell<Option<PathBuf>>>,
+    /// Paths "cut" (held for a move) — dimmed until pasted or cancelled.
+    cut: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 #[derive(Debug)]
@@ -73,6 +76,9 @@ pub enum ColumnInput {
     SelectChild(PathBuf),
     /// Highlight the row for this path on external (map) hover, or clear it.
     SetHover(Option<PathBuf>),
+    /// The set of paths "cut" for a move — dim these rows (empty clears it).
+    #[cfg(feature = "console")]
+    SetCut(Vec<PathBuf>),
 }
 
 /// Emitted when this column's selection changes.
@@ -96,6 +102,8 @@ pub enum ColumnOutput {
     },
     /// The pointer entered/left a row — its path (for cross-modal hover).
     Hovered(Option<PathBuf>),
+    /// The column's empty space was clicked — deselect and collapse its children.
+    Deselected { index: usize },
 }
 
 #[relm4::factory(pub)]
@@ -158,6 +166,7 @@ impl FactoryComponent for Column {
             cause: Rc::new(Cell::new(SelectionCause::User)),
             hover_rows: Rc::new(RefCell::new(Vec::new())),
             hover: Rc::new(RefCell::new(None)),
+            cut: Rc::new(RefCell::new(HashSet::new())),
         }
     }
 
@@ -289,6 +298,7 @@ impl FactoryComponent for Column {
 
         let bind_rows = self.hover_rows.clone();
         let bind_hover = self.hover.clone();
+        let bind_cut = self.cut.clone();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -331,6 +341,12 @@ impl FactoryComponent for Column {
                 } else {
                     row.remove_css_class("hover-hl");
                 }
+                // Dim if this path is held for a move (cut).
+                if bind_cut.borrow().contains(&path) {
+                    row.add_css_class("cut");
+                } else {
+                    row.remove_css_class("cut");
+                }
             }
         });
 
@@ -347,6 +363,44 @@ impl FactoryComponent for Column {
         widgets.list_view.set_factory(Some(&factory));
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());
+
+        // Click the empty space below the rows → deselect this column (and let the
+        // app collapse its children). A click that lands on a row is left untouched.
+        {
+            let selection = self.selection.clone();
+            let desired = self.desired.clone();
+            let cause = self.cause.clone();
+            let rows = self.hover_rows.clone();
+            let sender = sender.clone();
+            let index = self.index.clone();
+            let list_view = widgets.list_view.clone();
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_PRIMARY);
+            click.connect_pressed(move |_, _, x, y| {
+                // Did the click land on a row? Pick the widget under it and see if
+                // any of our row boxes is it (or an ancestor of it).
+                let on_row = list_view
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .map(|w| {
+                        rows.borrow().iter().any(|(_, b)| {
+                            b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b)
+                        })
+                    })
+                    .unwrap_or(false);
+                if on_row {
+                    return;
+                }
+                // Empty space: clear this column's selection (and the desired
+                // re-apply), then have the app collapse the columns to its right.
+                *desired.borrow_mut() = None;
+                cause.set(SelectionCause::User);
+                selection.unselect_all();
+                let _ = sender.output(ColumnOutput::Deselected {
+                    index: index.current_index(),
+                });
+            });
+            widgets.list_view.add_controller(click);
+        }
 
         // Selecting an entry drives navigation. We swallow the echo of our own
         // programmatic (terminal) selection so it doesn't loop back; everything
@@ -515,6 +569,19 @@ impl FactoryComponent for Column {
                         row.remove_css_class("hover-hl");
                     }
                 }
+            }
+            #[cfg(feature = "console")]
+            ColumnInput::SetCut(paths) => {
+                let set: HashSet<PathBuf> = paths.into_iter().collect();
+                // Update the currently-realized rows; future binds read `self.cut`.
+                for (p, row) in self.hover_rows.borrow().iter() {
+                    if set.contains(p) {
+                        row.add_css_class("cut");
+                    } else {
+                        row.remove_css_class("cut");
+                    }
+                }
+                *self.cut.borrow_mut() = set;
             }
         }
     }

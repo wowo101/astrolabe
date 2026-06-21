@@ -115,7 +115,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
 
 **Phase 1 — Core column navigator (MVP)**
-- [x] Horizontal column stack: select → truncate-right → append next column.
+- [x] Horizontal column stack: select → truncate-right → append next column. Clicking a column's
+      empty space deselects it and collapses the columns to its right.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
 - [x] Per-column header (folders / files / total size); hidden dotfiles dimmed, with a
@@ -250,7 +251,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
       live file monitors), which is also the answer to action↔UI sync in general.
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
-      the held set; a copy keeps it (paste into several places).
+      the held set; a copy keeps it (paste into several places). **Cut dims the held rows** until
+      paste or **Esc** (cancel).
+- [x] **Actions don't barge the history open**: a button action runs quietly (the browser shows the
+      result via file monitors) and only reveals the transcript if the command emits output — i.e.
+      an error worth seeing. Typed commands still open it immediately; the slide is gentle (350ms).
 - [ ] **Rename** via **inline edit** in the column (next), and **drag & drop** between columns.
 - [ ] **Quality-of-life**: **compress**, **"share via"**.
 - [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).

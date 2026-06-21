@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-21 — Action feel: quiet history, cut dimming, empty-click deselect
+
+Three pieces of use-feedback on the action bar:
+
+- **Actions shouldn't barge the history open.** Force-revealing the transcript on every button action
+  was startling, and not opening it would hide streamed output. Resolved by tying the reveal to
+  *output*, not to the act: typed commands open it immediately (`RunCommand{reveal:true}`), button
+  actions don't (`reveal:false`) — but the first output chunk reveals it (`CommandOutput` →
+  `reveal_history`). Since trash/cp/mv succeed silently and the browser already reflects the change
+  (P8 monitors), a successful action stays quiet; only output-worth-seeing (an error) pops the panel.
+  Also slowed the slide 200→350ms so the reveal is a gentle motion, not a snap.
+- **Cut should grey out the held rows** until paste/cancel (copy shouldn't). Columns gained a
+  `SetCut(paths)` input; the app broadcasts the move-set on Cut (and an empty set on Copy / paste /
+  Escape-cancel). Rows in the set get a dimmed `.cut` class (applied in `bind` for recycled rows and
+  pushed to realized rows immediately). Escape cancels a held set.
+- **Clicking empty space in a column deselects it** (convention). A click on the list view that
+  doesn't `pick` a row clears that column's selection + `desired` and emits `Deselected{index}`; the
+  app collapses the columns to its right (general nav — not console-gated). 
+
+---
+
 ## 2026-06-21 — Action bar lives on the title-bar chrome
 
 Feedback: the action buttons should be on standard chrome, continuous with the title bar — not a

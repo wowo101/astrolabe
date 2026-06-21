@@ -183,9 +183,16 @@ pub enum AppMsg {
     /// Action bar: drop the held set into the current directory (paste step).
     #[cfg(feature = "console")]
     ActionPaste,
-    /// A command was submitted in the console input.
+    /// Run a command. `reveal` opens the history immediately (typed commands);
+    /// actions pass `false` so they don't barge the history open — it reveals
+    /// itself only if the command produces output (see `CommandOutput`).
     #[cfg(feature = "console")]
-    RunCommand(String),
+    RunCommand { cmd: String, reveal: bool },
+    /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
+    #[cfg(feature = "console")]
+    ClipboardCancel,
+    /// A column's empty space was clicked — deselect it and collapse its children.
+    ColumnDeselected { index: usize },
     /// A chunk of the running command's output (streamed live).
     #[cfg(feature = "console")]
     CommandOutput { output: String },
@@ -369,6 +376,24 @@ impl App {
             }
         }
     }
+
+    /// Open the history layer and keep the header toggle in sync (idempotent).
+    #[cfg(feature = "console")]
+    fn reveal_history(&self) {
+        self.console.set_history_visible(true);
+        if let Some(toggle) = &self.history_toggle {
+            toggle.set_active(true);
+        }
+    }
+
+    /// Tell every column which paths are "cut" (held for a move) so they dim until
+    /// pasted or cancelled. An empty set clears the dimming.
+    #[cfg(feature = "console")]
+    fn broadcast_cut(&self, paths: Vec<PathBuf>) {
+        for i in 0..self.columns.len() {
+            self.columns.send(i, ColumnInput::SetCut(paths.clone()));
+        }
+    }
 }
 
 #[relm4::component(pub)]
@@ -474,6 +499,7 @@ impl SimpleComponent for App {
                     paths,
                 },
                 ColumnOutput::Hovered(path) => AppMsg::Hover(path),
+                ColumnOutput::Deselected { index } => AppMsg::ColumnDeselected { index },
             });
 
         #[cfg(feature = "terminal")]
@@ -506,7 +532,7 @@ impl SimpleComponent for App {
         let console = {
             let input = sender.input_sender().clone();
             crate::console::Console::new(&powerline.widget, move |cmd| {
-                let _ = input.send(AppMsg::RunCommand(cmd));
+                let _ = input.send(AppMsg::RunCommand { cmd, reveal: true });
             })
         };
 
@@ -791,6 +817,11 @@ impl SimpleComponent for App {
             let input = sender.input_sender().clone();
             keys.connect_key_pressed(move |_, keyval, _, _| {
                 use gtk::gdk::Key;
+                // Escape cancels a held copy/move set (clears the cut dimming).
+                #[cfg(feature = "console")]
+                if keyval == Key::Escape {
+                    let _ = input.send(AppMsg::ClipboardCancel);
+                }
                 let nav = match keyval {
                     Key::Down | Key::j => Some(Nav::Down),
                     Key::Up | Key::k => Some(Nav::Up),
@@ -1033,7 +1064,10 @@ impl SimpleComponent for App {
                         .iter()
                         .map(|p| shell_quote(&p.to_string_lossy()))
                         .collect();
-                    sender.input(AppMsg::RunCommand(format!("gio trash {}", args.join(" "))));
+                    sender.input(AppMsg::RunCommand {
+                        cmd: format!("gio trash {}", args.join(" ")),
+                        reveal: false,
+                    });
                 }
             }
 
@@ -1043,14 +1077,44 @@ impl SimpleComponent for App {
             AppMsg::ActionCopy | AppMsg::ActionCut => {
                 let sel = self.selection.borrow().clone();
                 if !sel.is_empty() {
-                    self.clip_mode.set(if matches!(msg, AppMsg::ActionCut) {
-                        ClipMode::Move
-                    } else {
-                        ClipMode::Copy
-                    });
-                    *self.clipboard.borrow_mut() = sel;
+                    let is_cut = matches!(msg, AppMsg::ActionCut);
+                    self.clip_mode
+                        .set(if is_cut { ClipMode::Move } else { ClipMode::Copy });
+                    *self.clipboard.borrow_mut() = sel.clone();
+                    // A cut dims its rows until paste/cancel; a copy leaves them as is.
+                    self.broadcast_cut(if is_cut { sel } else { Vec::new() });
                     self.update_action_bar();
                 }
+            }
+
+            // Cancel a held set (Escape): clear the clipboard and the cut dimming.
+            #[cfg(feature = "console")]
+            AppMsg::ClipboardCancel => {
+                if !self.clipboard.borrow().is_empty() {
+                    self.clipboard.borrow_mut().clear();
+                    self.broadcast_cut(Vec::new());
+                    self.update_action_bar();
+                }
+            }
+
+            // A column's empty space was clicked: drop everything to its right and
+            // clear the action target (the column itself stays, with no selection).
+            AppMsg::ColumnDeselected { index } => {
+                {
+                    let mut guard = self.columns.guard();
+                    while guard.len() > index + 1 {
+                        guard.pop_back();
+                    }
+                }
+                self.nav.path.truncate(index + 1);
+                self.nav.focused = index;
+                #[cfg(feature = "console")]
+                self.selection.borrow_mut().clear();
+                #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+                self.preview.emit(PreviewMsg::Hide);
+                self.rebuild_breadcrumb(&sender);
+                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                self.show_map_pane();
             }
 
             // Drop the held set into the current directory, as a real `cp -r`/`mv`
@@ -1073,20 +1137,21 @@ impl SimpleComponent for App {
                         };
                         if mode == ClipMode::Move {
                             self.clipboard.borrow_mut().clear();
+                            self.broadcast_cut(Vec::new()); // un-dim the moved rows
                             self.update_action_bar();
                         }
-                        sender.input(AppMsg::RunCommand(cmd));
+                        sender.input(AppMsg::RunCommand { cmd, reveal: false });
                     }
                 }
             }
 
             #[cfg(feature = "console")]
-            AppMsg::RunCommand(cmd) => {
-                // Sending a command opens the history layer if it was collapsed,
-                // so the output is visible (keep the header toggle in sync).
-                self.console.set_history_visible(true);
-                if let Some(toggle) = &self.history_toggle {
-                    toggle.set_active(true);
+            AppMsg::RunCommand { cmd, reveal } => {
+                // Typed commands open the history immediately; button actions don't
+                // (reveal=false) — they reveal it only when output appears, so a
+                // silent success never pops the panel (the browser shows the result).
+                if reveal {
+                    self.reveal_history();
                 }
                 self.console.append_command(&cmd);
                 let cwd = self
@@ -1195,6 +1260,9 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::CommandOutput { output } => {
+                // Output worth seeing (often an error from an action) reveals the
+                // history if it was closed — idempotent if already open.
+                self.reveal_history();
                 self.console.stream_output(&output);
             }
 
