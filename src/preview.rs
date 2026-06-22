@@ -25,6 +25,9 @@ pub struct Preview {
     source_buffer: sourceview5::Buffer,
     #[cfg(not(feature = "syntax"))]
     text_buffer: gtk::TextBuffer,
+    /// The text page's view, for scrolling to a grep hit's line.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    text_view: gtk::TextView,
     meta: gtk::Box,
 }
 
@@ -32,6 +35,9 @@ pub struct Preview {
 pub enum PreviewMsg {
     /// Show a preview of this file.
     Show(gio::File),
+    /// Show this file and scroll to + highlight `line` (a grep result).
+    #[cfg(feature = "console")]
+    ShowAt { file: gio::File, line: u32 },
     /// Show a summary for a multi-selection (a set to act on, not preview). Used
     /// by the non-treemap builds; the treemap build shows the set on the map.
     #[allow(dead_code)]
@@ -76,7 +82,7 @@ impl SimpleComponent for Preview {
         stack.add_named(&picture, Some("image"));
 
         #[cfg(feature = "syntax")]
-        let source_buffer = {
+        let (source_buffer, text_view) = {
             let buffer = sourceview5::Buffer::new(None);
             if let Some(scheme) = pick_scheme() {
                 buffer.set_style_scheme(Some(&scheme));
@@ -89,10 +95,10 @@ impl SimpleComponent for Preview {
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             set_text_margins(&view);
             stack.add_named(&view, Some("text"));
-            buffer
+            (buffer, view.upcast::<gtk::TextView>())
         };
         #[cfg(not(feature = "syntax"))]
-        let text_buffer = {
+        let (text_buffer, text_view) = {
             let view = gtk::TextView::builder()
                 .editable(false)
                 .cursor_visible(false)
@@ -102,7 +108,7 @@ impl SimpleComponent for Preview {
             set_text_margins(&view);
             let buffer = view.buffer();
             stack.add_named(&view, Some("text"));
-            buffer
+            (buffer, view.upcast::<gtk::TextView>())
         };
 
         let icon = gtk::Image::new();
@@ -139,6 +145,7 @@ impl SimpleComponent for Preview {
             source_buffer,
             #[cfg(not(feature = "syntax"))]
             text_buffer,
+            text_view,
             meta,
         };
         let widgets = view_output!();
@@ -152,6 +159,12 @@ impl SimpleComponent for Preview {
                 self.visible = true;
                 self.render(&file);
             }
+            #[cfg(feature = "console")]
+            PreviewMsg::ShowAt { file, line } => {
+                self.visible = true;
+                self.render(&file);
+                self.scroll_to_line(line);
+            }
             PreviewMsg::Summary { count, total_size } => {
                 self.visible = true;
                 self.show_summary(count, total_size);
@@ -161,6 +174,28 @@ impl SimpleComponent for Preview {
 }
 
 impl Preview {
+    /// Select the matched line and scroll it into view (deferred to idle so it
+    /// lands after the buffer + layout settle). 1-based line number (grep).
+    #[cfg(feature = "console")]
+    fn scroll_to_line(&self, line: u32) {
+        let buffer = self.text_view.buffer();
+        let line0 = line.saturating_sub(1) as i32;
+        let Some(start) = buffer.iter_at_line(line0) else {
+            return;
+        };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        buffer.select_range(&start, &end);
+        let view = self.text_view.clone();
+        relm4::gtk::glib::idle_add_local_once(move || {
+            if let Some(mut iter) = view.buffer().iter_at_line(line0) {
+                view.scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.3);
+            }
+        });
+    }
+
     fn render(&self, file: &gio::File) {
         let info = file
             .query_info(

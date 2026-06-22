@@ -28,9 +28,12 @@ pub struct Results {
 }
 
 impl Results {
-    /// `on_select` fires with a result's absolute path when a row is activated;
-    /// `on_close` fires when the pane's close button is clicked.
-    pub fn new(on_select: impl Fn(PathBuf) + 'static, on_close: impl Fn() + 'static) -> Self {
+    /// `on_select` fires with a result's absolute path and optional line (grep
+    /// hit) when a row is activated; `on_close` fires on the close button.
+    pub fn new(
+        on_select: impl Fn(PathBuf, Option<u32>) + 'static,
+        on_close: impl Fn() + 'static,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("results-pane");
 
@@ -63,7 +66,7 @@ impl Results {
             let rows = rows.clone();
             list.connect_row_activated(move |_, row| {
                 if let Some(r) = rows.borrow().get(row.index() as usize) {
-                    on_select(r.path.clone());
+                    on_select(r.path.clone(), r.line);
                 }
             });
         }

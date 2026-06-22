@@ -146,13 +146,12 @@ pub enum ClipMode {
     Move,
 }
 
-/// An in-flight search: the typed query (for the pane title), the directory it
-/// runs in (results are relative to it), and the accumulating output.
+/// An in-flight search: the typed query (for the pane title) and the directory it
+/// runs in (results resolve relative to it).
 #[cfg(feature = "console")]
 struct Search {
     query: String,
     base: PathBuf,
-    buf: String,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -253,15 +252,14 @@ pub enum AppMsg {
     /// The running command finished; `success` is its exit status (0 = ok).
     #[cfg(feature = "console")]
     CommandDone { success: bool },
-    /// A chunk of a *search* command's output (routed to the results pane).
+    /// A search command finished. `stdout` is parsed into the results pane;
+    /// `stderr` (errors) goes to the transcript, leaving the list to real hits.
     #[cfg(feature = "console")]
-    SearchOutput { chunk: String },
-    /// The search command finished — parse the accumulated output into the pane.
+    SearchDone { stdout: String, stderr: String },
+    /// A results row was activated — steer the browser to that path (and, for a
+    /// grep hit, scroll the preview to the matched line).
     #[cfg(feature = "console")]
-    SearchDone,
-    /// A results row was activated — steer the browser to that path.
-    #[cfg(feature = "console")]
-    ResultSelected(PathBuf),
+    ResultSelected { path: PathBuf, line: Option<u32> },
     /// Close the results pane.
     #[cfg(feature = "console")]
     CloseResults,
@@ -714,8 +712,8 @@ impl SimpleComponent for App {
             let select = sender.input_sender().clone();
             let close = sender.input_sender().clone();
             crate::results::Results::new(
-                move |path| {
-                    let _ = select.send(AppMsg::ResultSelected(path));
+                move |path, line| {
+                    let _ = select.send(AppMsg::ResultSelected { path, line });
                 },
                 move || {
                     let _ = close.send(AppMsg::CloseResults);
@@ -1516,7 +1514,6 @@ impl SimpleComponent for App {
                     self.search = Some(Search {
                         query: cmd.clone(),
                         base: cwd.clone(),
-                        buf: String::new(),
                     });
                     self.results.set_running(&cmd);
                     self.open_results();
@@ -1526,11 +1523,15 @@ impl SimpleComponent for App {
                 // The shell command actually run (glob is translated to `find`).
                 let run = search_cmd.unwrap_or_else(|| cmd.clone());
 
-                // Everything else runs once in the current dir; stdout (with
-                // stderr merged) is streamed **live** into the transcript chunk by
-                // chunk, so long-running commands show progress as it happens.
+                // A search keeps stdout (→ results) and stderr (→ transcript)
+                // separate; everything else merges stderr into the streamed output.
+                let stderr_flag = if is_search {
+                    gio::SubprocessFlags::STDERR_PIPE
+                } else {
+                    gio::SubprocessFlags::STDERR_MERGE
+                };
                 let launcher = gio::SubprocessLauncher::new(
-                    gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+                    gio::SubprocessFlags::STDOUT_PIPE | stderr_flag,
                 );
                 launcher.set_cwd(&cwd);
 
@@ -1568,41 +1569,40 @@ impl SimpleComponent for App {
                 }
                 argv.extend(["sh".into(), "-c".into(), std::ffi::OsString::from(&run)]);
                 let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| s.as_os_str()).collect();
-                match launcher.spawn(&argv) {
-                    Ok(proc) => match proc.stdout_pipe() {
-                        Some(stdout) => {
-                            let input = sender.input_sender().clone();
-                            glib::spawn_future_local(async move {
-                                loop {
-                                    match stdout
-                                        .read_bytes_future(4096, glib::Priority::DEFAULT)
-                                        .await
-                                    {
-                                        Ok(bytes) if !bytes.is_empty() => {
-                                            let output =
-                                                String::from_utf8_lossy(&bytes).into_owned();
-                                            let _ = input.send(if is_search {
-                                                AppMsg::SearchOutput { chunk: output }
-                                            } else {
-                                                AppMsg::CommandOutput { output }
-                                            });
-                                        }
-                                        _ => break, // EOF or read error
-                                    }
+                let proc = match launcher.spawn(&argv) {
+                    Ok(proc) => proc,
+                    Err(e) => {
+                        self.console.append_output(&format!("error: {e}"));
+                        return;
+                    }
+                };
+                let input = sender.input_sender().clone();
+                if is_search {
+                    // Read stdout (→ results) and stderr (→ transcript) to the end,
+                    // then report both. (Searches show on completion, not streamed.)
+                    glib::spawn_future_local(async move {
+                        let stdout = read_stream_to_string(proc.stdout_pipe()).await;
+                        let stderr = read_stream_to_string(proc.stderr_pipe()).await;
+                        let _ = input.send(AppMsg::SearchDone { stdout, stderr });
+                    });
+                } else if let Some(stdout) = proc.stdout_pipe() {
+                    // Non-search: stream stdout (stderr merged in) live to the transcript.
+                    glib::spawn_future_local(async move {
+                        loop {
+                            match stdout.read_bytes_future(4096, glib::Priority::DEFAULT).await {
+                                Ok(bytes) if !bytes.is_empty() => {
+                                    let output = String::from_utf8_lossy(&bytes).into_owned();
+                                    let _ = input.send(AppMsg::CommandOutput { output });
                                 }
-                                // stdout EOF ≠ process exit; await the status so we
-                                // know whether the command actually succeeded.
-                                let success = proc.wait_check_future().await.is_ok();
-                                let _ = input.send(if is_search {
-                                    AppMsg::SearchDone
-                                } else {
-                                    AppMsg::CommandDone { success }
-                                });
-                            });
+                                _ => break, // EOF or read error
+                            }
                         }
-                        None => self.console.finish_output(),
-                    },
-                    Err(e) => self.console.append_output(&format!("error: {e}")),
+                        // stdout EOF ≠ process exit; await the status for success.
+                        let success = proc.wait_check_future().await.is_ok();
+                        let _ = input.send(AppMsg::CommandDone { success });
+                    });
+                } else {
+                    self.console.finish_output();
                 }
             }
 
@@ -1623,30 +1623,30 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Accumulate a search command's output (routed to the pane, not the
-            // transcript).
+            // Search finished — stdout becomes the results list; stderr (errors,
+            // e.g. grep run in a bad directory) goes to the transcript so the list
+            // stays clean (empty on no matches).
             #[cfg(feature = "console")]
-            AppMsg::SearchOutput { chunk } => {
-                if let Some(search) = &mut self.search {
-                    search.buf.push_str(&chunk);
-                }
-            }
-
-            // Search finished — parse the output into the results pane.
-            #[cfg(feature = "console")]
-            AppMsg::SearchDone => {
+            AppMsg::SearchDone { stdout, stderr } => {
                 if let Some(search) = self.search.take() {
-                    let rows = crate::results::parse(&search.buf, &search.base);
+                    let rows = crate::results::parse(&stdout, &search.base);
                     self.results.set_rows(&search.query, &search.base, rows);
                     self.open_results();
                 }
-                // The command echo left an empty output block in the transcript.
-                self.console.finish_output();
+                if stderr.trim().is_empty() {
+                    // Drop the empty output block left under the command echo.
+                    self.console.finish_output();
+                } else {
+                    self.console.stream_output(&stderr);
+                    self.console.finish_output();
+                    self.reveal_history();
+                }
             }
 
-            // A results row was activated → steer the browser to that path.
+            // A results row was activated → steer the browser to that path (and, for
+            // a grep hit, scroll the preview to the matched line).
             #[cfg(feature = "console")]
-            AppMsg::ResultSelected(path) => {
+            AppMsg::ResultSelected { path, line } => {
                 if path.is_dir() {
                     self.go_to(&path, &sender);
                 } else if let Some(parent) = path.parent() {
@@ -1655,7 +1655,11 @@ impl SimpleComponent for App {
                         self.columns
                             .send(last, ColumnInput::SelectChild(path.clone()));
                     }
-                    self.preview.emit(PreviewMsg::Show(gio::File::for_path(&path)));
+                    let file = gio::File::for_path(&path);
+                    match line {
+                        Some(n) => self.preview.emit(PreviewMsg::ShowAt { file, line: n }),
+                        None => self.preview.emit(PreviewMsg::Show(file)),
+                    }
                     *self.selection.borrow_mut() = vec![path];
                     self.update_action_bar();
                     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
@@ -1739,6 +1743,23 @@ fn quote_paths(paths: &[PathBuf]) -> String {
         .map(|p| shell_quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Read a subprocess stream to the end as a (lossy-UTF-8) string.
+#[cfg(feature = "console")]
+async fn read_stream_to_string(stream: Option<gio::InputStream>) -> String {
+    let mut out = String::new();
+    if let Some(stream) = stream {
+        loop {
+            match stream.read_bytes_future(8192, glib::Priority::DEFAULT).await {
+                Ok(bytes) if !bytes.is_empty() => {
+                    out.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                _ => break,
+            }
+        }
+    }
+    out
 }
 
 /// If `cmd` is a recognised search, return the shell command to run for it

@@ -287,7 +287,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **striped list** between the console and the browser, **resizable** (a
       paned handle) and **closeable**; grep hits show `path:line  match`, find/glob show paths.
-      **Selecting a row steers the browser** to that file (its directory + selection + preview).
+      **stdout** becomes the list (empty on no matches); **stderr** (errors) goes to the transcript,
+      not the list. **Selecting a row steers the browser** to that file (directory + selection +
+      preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.
 - [x] **Console autocompletion** — **live as you type** (`complete.rs` logic, `completion.rs` UI):
       suggestions for the token under the cursor — **command names** (PATH executables + built-ins) in
       command position, **paths** (relative to the directory, `~`/hidden-aware) elsewhere. **One match**

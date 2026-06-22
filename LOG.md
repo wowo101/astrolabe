@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Results: errors → log, scroll preview to the hit
+
+Two refinements from use:
+
+- **stderr vs stdout.** A search ran `STDERR_MERGE`, so an error (e.g. grep in a bad dir) became a
+  bogus result row. Searches now use `STDERR_PIPE`: the future reads **stdout** (→ results) and
+  **stderr** (→ transcript, revealing the log) separately, so the list holds only real hits (empty on
+  no matches) and errors land in the log where expected. (Content-routing, not exit-code — `grep`
+  exits 1 on "no matches", which isn't an error.) Searches now resolve on completion via two reads
+  rather than streaming, so dropped the `SearchOutput` message.
+- **Scroll to the hit.** Clicking a grep result now opens the file *and* scrolls the preview to the
+  matched line and selects it — `ResultSelected` carries the line; `PreviewMsg::ShowAt` renders then
+  `scroll_to_line` (select the line + `scroll_to_iter`, deferred to idle). The preview now keeps its
+  text view to do this.
+
+---
+
 ## 2026-06-22 — Search → results view (last Phase-6 block)
 
 The results pane, the last block before first release. Routing decision (with the user): **auto-route
