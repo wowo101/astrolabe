@@ -17,8 +17,10 @@
 //! layout is *constant* — only a uniform affine transform and a global opacity
 //! change per frame. So we render each layer **once** into a cached `gsk`
 //! render node (via this widget's `snapshot`) and per frame only push a transform
-//! plus opacity around the cached node. Static (non-animating) frames render the
-//! cells directly with cairo. Driven by `adw::TimedAnimation`.
+//! plus opacity around the cached node. Static (non-animating) frames likewise
+//! cache the cell layer as a render node (`base_cache`) and, on hover, composite
+//! it and redraw only the one hovered cell — so hovering a large directory doesn't
+//! re-run cairo over every cell. Driven by `adw::TimedAnimation`.
 //!
 //! Directory sizes are cached so re-walking as you navigate stays cheap.
 
@@ -99,6 +101,12 @@ mod imp {
         /// Cached squarified layout for the current nodes at a given size — shared
         /// by drawing and hit-testing, recomputed only when nodes or size change.
         pub(super) layout_cache: RefCell<Option<(f64, f64, Layout)>>,
+        /// Cached render node for the static cell layer (everything *except* the
+        /// hover highlight), keyed by size. Re-rendering every cell with cairo per
+        /// frame is expensive for a directory of thousands; a hover changes only one
+        /// cell, so we composite this cached layer and redraw just the hovered cell
+        /// on top. Invalidated whenever nodes / selection / overlay / message change.
+        pub(super) base_cache: RefCell<Option<(f64, f64, gsk::RenderNode)>>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
     }
@@ -142,17 +150,43 @@ mod imp {
             } else if let Some(msg) = self.message.borrow().as_deref() {
                 render_message(snapshot, msg, w, h);
             } else {
+                let nodes = self.nodes.borrow();
                 let layout = obj.layout(w, h);
-                render_static(
-                    snapshot,
-                    &self.nodes.borrow(),
-                    &layout,
-                    self.hover.borrow().as_deref(),
-                    &self.selection.borrow(),
-                    self.overlay.borrow().as_deref(),
-                    w,
-                    h,
-                );
+                let selection = self.selection.borrow();
+                let overlay = self.overlay.borrow();
+
+                // Composite the cached static layer (rebuilt only when it changed),
+                // then draw just the hovered cell on top — so a hover doesn't repaint
+                // every cell (the cost that lagged the pointer on large directories).
+                let cached = self
+                    .base_cache
+                    .borrow()
+                    .as_ref()
+                    .filter(|(cw, ch, _)| *cw == w && *ch == h)
+                    .map(|(_, _, node)| node.clone());
+                let base = match cached {
+                    Some(node) => Some(node),
+                    None => {
+                        let snap = gtk::Snapshot::new();
+                        render_static(&snap, &nodes, &layout, &selection, overlay.as_deref(), w, h);
+                        let node = snap.to_node();
+                        if let Some(node) = &node {
+                            *self.base_cache.borrow_mut() = Some((w, h, node.clone()));
+                        }
+                        node
+                    }
+                };
+                if let Some(base) = &base {
+                    snapshot.append_node(base);
+                }
+
+                if let Some(hp) = self.hover.borrow().as_ref() {
+                    if !selection.contains(hp.as_path()) {
+                        if let Some((i, r)) = layout.iter().find(|(i, _)| nodes[*i].path == *hp) {
+                            draw_hover_cell(snapshot, &nodes[*i], *r);
+                        }
+                    }
+                }
             }
 
             if clipped {
@@ -177,6 +211,7 @@ impl MapArea {
         *self.imp().nodes.borrow_mut() = nodes;
         *self.imp().message.borrow_mut() = None; // cells supersede any message
         *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
+        *self.imp().base_cache.borrow_mut() = None; // and re-render the base layer
         self.queue_draw();
     }
 
@@ -212,6 +247,7 @@ impl MapArea {
     /// Show a whole-pane message (e.g. "Computing…") instead of cells.
     fn set_message(&self, msg: Option<String>) {
         *self.imp().message.borrow_mut() = msg;
+        *self.imp().base_cache.borrow_mut() = None;
         self.queue_draw();
     }
 
@@ -239,6 +275,7 @@ impl MapArea {
         }
         *self.imp().selection.borrow_mut() = paths.into_iter().collect();
         *self.imp().overlay.borrow_mut() = overlay;
+        *self.imp().base_cache.borrow_mut() = None; // selection/overlay are in the base
         self.queue_draw();
     }
 
@@ -637,11 +674,14 @@ fn cells_texture(
 
 /// Static (no transition) draw: the settled level fills the children area.
 #[allow(clippy::too_many_arguments)] // a draw fn with genuinely many inputs
+/// Render the static cell layer — every cell in its settled state (selected /
+/// dimmed / normal), plus the selection-summary overlay. The hover highlight is
+/// *not* here: it's drawn separately (see `draw_hover_cell`) so this layer can be
+/// cached and a hover needn't repaint every cell.
 fn render_static(
     snapshot: &gtk::Snapshot,
     nodes: &[Node],
     layout: &[(usize, Rect)],
-    hover: Option<&Path>,
     selection: &HashSet<PathBuf>,
     overlay: Option<&str>,
     w: f64,
@@ -661,8 +701,6 @@ fn render_static(
         let node = &nodes[*i];
         let state = if selection.contains(&node.path) {
             CellState::Selected
-        } else if hover == Some(node.path.as_path()) {
-            CellState::Hovered
         } else if has_selection {
             CellState::Dimmed
         } else {
@@ -675,6 +713,21 @@ fn render_static(
     if let Some(text) = overlay {
         draw_overlay(&cr, text, w, h);
     }
+}
+
+/// Draw a single cell in its hovered state, on top of the cached static layer.
+fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, r: Rect) {
+    // A little padding so the 2px hover border isn't clipped at the cell edge.
+    let pad = 2.0;
+    let bounds = graphene::Rect::new(
+        (r.x - pad) as f32,
+        (r.y - pad) as f32,
+        (r.w + 2.0 * pad) as f32,
+        (r.h + 2.0 * pad) as f32,
+    );
+    let cr = snapshot.append_cairo(&bounds);
+    set_cell_font(&cr);
+    draw_cell(&cr, node, r, CellState::Hovered);
 }
 
 /// A small dark pill with `text`, centred near the bottom of the map.

@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Hover highlight kept up: cache the treemap's static cell layer
+
+With scrolling fixed, *intentional* pointer movement revealed a different lag: the hover highlight
+(list **and** map) trailed the pointer, with a visible catch-up delay. Cause: the treemap's
+`render_static` re-rendered **every cell with CPU cairo on every frame** (`append_cairo` + a
+`draw_cell` loop with per-cell fill, stroke, clip, and text). A hover changes one cell's state but
+queued a full repaint of all of them — ~4.7k cairo cells for the example directory — which
+saturated the main thread, so the map redrew slowly and the (cheap) list CSS updates queued behind
+it. Both lagged for the one reason.
+
+Fix: **cache the static cell layer as a GSK render node** (`base_cache`, keyed by size, drawn
+without the hover) and, per frame, composite that cached node and redraw only the single hovered
+cell on top. The base is rebuilt only when something *in* it changes — nodes, selection, overlay,
+message — never on hover. Hovering is now one cached `append_node` + one `draw_cell`, independent
+of directory size. (General lesson, same as the load fix: per-frame work must scale with what
+*changed*, not with the whole dataset; a one-cell change shouldn't cost a full-map repaint.)
+
+---
+
 ## 2026-06-22 — Hover suppression: resume on movement, not a timer (Wayland scroll gaps)
 
 The scroll-jank fix (suppress hover while scrolling) still stuttered intermittently. Diagnosis

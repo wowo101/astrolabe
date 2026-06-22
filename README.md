@@ -190,7 +190,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       once**. A **zoomable single-level** map: the current directory (named in the header) + its
       children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
-      hover**: hovering a row in the browser highlights the matching map cell and vice-versa.
+      hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
+      cell layer is cached as a render node, so hover repaints only the one cell — no lag on large
+      directories).
 - [x] **Animated zoom** on single-level parent↔child moves: a **two-layer camera** (the child's
       children and the parent level share one camera mapping the child's cell ↔ the viewport) — the
       new level emerges from / collapses into the child's cell while the other level scales and

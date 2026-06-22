@@ -135,6 +135,10 @@ Because each layer's squarified layout is *constant* during the move (only an af
 change per frame), each is rasterised **once** to a GPU texture and re-composited per frame —
 native-feel motion (P1) without re-laying-out or re-rasterising. Labels are dropped during the
 morph (they'd distort under scale and aren't legible mid-flight); they return on the settled frame.
+The same discipline holds for settled frames: the cell layer is cached as a render node and a
+**hover repaints only the one hovered cell**, not all of them — *per-frame work scales with what
+changed, not with the dataset*. (A full-cell cairo repaint per hover lagged the pointer — and,
+by saturating the main thread, the list highlight with it — on directories of thousands.)
 
 *Status:* **implemented** — third pane, on by default, synced to the browser; the framed dir named
 in the header + squarified children (cached recursive `du`); drill on a child, go up via the header;
