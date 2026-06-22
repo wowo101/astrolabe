@@ -100,6 +100,27 @@ impl Console {
 
         // Growable multi-line input pinned at the bottom, with a `❯` prompt that
         // lines up with the transcript's command carets.
+        // With `syntax`, the input is a GtkSourceView highlighting shell command
+        // structure; otherwise a plain TextView. Either way we work through the
+        // `gtk::TextView` base below.
+        #[cfg(feature = "syntax")]
+        let input: gtk::TextView = {
+            use sourceview5::prelude::*;
+            let buffer = sourceview5::Buffer::new(None);
+            if let Some(lang) = sourceview5::LanguageManager::default().language("sh") {
+                buffer.set_language(Some(&lang));
+            }
+            if let Some(scheme) = crate::preview::pick_scheme() {
+                buffer.set_style_scheme(Some(&scheme));
+            }
+            buffer.set_highlight_syntax(true);
+            let view = sourceview5::View::with_buffer(&buffer);
+            view.set_wrap_mode(gtk::WrapMode::WordChar);
+            view.set_accepts_tab(false);
+            view.set_cursor_visible(true);
+            view.upcast::<gtk::TextView>()
+        };
+        #[cfg(not(feature = "syntax"))]
         let input = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)

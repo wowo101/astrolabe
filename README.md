@@ -295,7 +295,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **History autosuggestion** — the directory's past **typed** commands (not action-issued ones)
       flow through the **same** ghost/dropdown surface: a line you've run before that extends what
       you've typed is offered (most-recent-first), merged ahead of token completions.
-- [ ] **Syntax highlighting** in the input (shell structure, via GtkSourceView) — next.
+- [x] **Syntax highlighting** in the input: with `syntax`, the command line is a `GtkSourceView` with
+      the shell language + the app's dark scheme (plain `TextView` fallback otherwise). Ghost text is
+      forced to stay dim above the highlighting (top tag priority).
 - [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
 
 ## Key references

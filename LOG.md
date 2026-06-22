@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Input syntax highlighting (GtkSourceView)
+
+The console input is now a `GtkSourceView` with the **shell** language + the app's dark scheme (gated
+on `syntax`; plain `TextView` fallback, so `console`-without-`syntax` still builds). Reused the
+preview's scheme picker (`preview::pick_scheme`, now `pub(crate)`). Everything downstream keeps
+working through the `gtk::TextView` base — the completer takes the upcast view, the ghost tag is a
+buffer tag. One interaction: syntax highlighting adds its own tags, which could repaint the dim ghost
+text; fixed by bumping the ghost tag to top priority before applying it. Completes the
+autocomplete + syntax-highlighting feature set (live completion, history autosuggest, highlighting).
+
+---
+
 ## 2026-06-22 — History autosuggestion (same surface)
 
 Folded per-directory command history into the completion surface, as scoped. The `Completer` now

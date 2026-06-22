@@ -283,6 +283,10 @@ impl Completer {
             return;
         }
         let buffer = self.view.buffer();
+        // Keep the ghost dim *over* any syntax highlighting (which adds its own
+        // tags) by making ours the highest priority.
+        self.ghost_tag
+            .set_priority((buffer.tag_table().size() - 1).max(0));
         let mut at = buffer.iter_at_offset(buffer.cursor_position());
         let start = buffer.create_mark(None, &at, true); // left gravity: stays at start
         buffer.insert(&mut at, remainder); // `at` is now past the ghost

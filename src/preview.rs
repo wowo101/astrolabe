@@ -270,7 +270,7 @@ fn set_text_margins(view: &impl IsA<gtk::TextView>) {
 
 /// Pick a dark style scheme that matches the rest of the UI, with fallbacks.
 #[cfg(feature = "syntax")]
-fn pick_scheme() -> Option<sourceview5::StyleScheme> {
+pub(crate) fn pick_scheme() -> Option<sourceview5::StyleScheme> {
     let manager = sourceview5::StyleSchemeManager::default();
     ["Adwaita-dark", "classic-dark", "oblivion", "solarized-dark"]
         .into_iter()
