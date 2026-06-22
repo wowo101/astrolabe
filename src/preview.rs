@@ -172,7 +172,13 @@ impl SimpleComponent for Preview {
             scroll
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
-                    apply_content_inset(&meta, &text_view, &icon, &picture);
+                    // Defer out of the allocation pass this notify fires within —
+                    // mutating margins synchronously here re-enters layout.
+                    let (meta, text_view, icon, picture) =
+                        (meta.clone(), text_view.clone(), icon.clone(), picture.clone());
+                    gtk::glib::idle_add_local_once(move || {
+                        apply_content_inset(&meta, &text_view, &icon, &picture);
+                    });
                 });
         }
 
@@ -379,9 +385,25 @@ fn apply_content_inset(
 ) {
     let width = if meta.width() > 0 { meta.width() } else { WIDTH };
     let panel = meta.measure(gtk::Orientation::Vertical, width).1;
-    text_view.set_top_margin(PAD + panel);
-    icon.set_margin_top(panel + PAD * 2);
-    picture.set_margin_top(panel + PAD);
+
+    // Set the text view's top margin only when the view is *realized*: changing it
+    // while unrealized leaves the text layout unvalidated and trips GTK's
+    // `gtk_text_view_validate_onscreen` assertion (a hard abort). The first preview
+    // applies once the view maps (the resize hook below fires post-realization).
+    //
+    // Set each margin only when it actually changes: a top-margin change can add a
+    // vertical scrollbar → the viewport width changes → the resize hook fires again,
+    // so an unconditional set would feed back into an endless re-apply loop.
+    let top = PAD + panel;
+    if text_view.is_realized() && text_view.top_margin() != top {
+        text_view.set_top_margin(top);
+    }
+    if icon.margin_top() != panel + PAD * 2 {
+        icon.set_margin_top(panel + PAD * 2);
+    }
+    if picture.margin_top() != panel + PAD {
+        picture.set_margin_top(panel + PAD);
+    }
 }
 
 fn set_text_margins(view: &impl IsA<gtk::TextView>) {

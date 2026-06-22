@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Fix: preview crash (GtkTextView validate_onscreen abort)
+
+Running the app and selecting a text file aborted hard:
+`Gtk:ERROR ... gtk_text_view_validate_onscreen: assertion failed: (priv->onscreen_validated)`.
+
+Cause: the floating-panel inset (batch 2) made the preview text view's `top_margin` *dynamic*
+(`apply_content_inset` set it from an idle / the resize hook). Setting `top_margin` on a
+`GtkTextView` while it is **not yet realized** leaves its line layout unvalidated and trips GTK's
+`validate_onscreen` assertion. (The original code only set the margin once at construction — before
+realization is fine; *re-setting* it later, pre-realization, is not.) A second, coupled bug:
+setting `top_margin` can add a vertical scrollbar → the viewport width changes → the `page-size`
+resize hook fires → it set the margin again → an endless re-apply loop (observed ~60×/frame).
+
+Fix: set the text view's `top_margin` only when it's **realized**, and only when the value
+actually **changes** (idempotent — breaks the feedback loop); the resize hook now defers to idle so
+it can't mutate margins re-entrantly inside the allocation pass it fires within. The first preview
+gets tucked when the page-size hook fires post-realization. Verified: the inset applies exactly
+once (`8 → 116`), no loop, no abort, across repeated runs.
+
+**Process lesson (the reason this shipped):** my "smoke test" was `timeout 5 cargo run …`, but a
+fresh `cargo run` *recompiles* this GTK crate for longer than 5 s, so the timeout was killing the
+**compile** — the binary never launched and the window never opened. Every "smoke clean" this
+session only proved "compiles + tests pass," never real rendering. Correct method, now used:
+`cargo build` first (no timeout), then run the **prebuilt** binary under a timeout, and grep for
+`Bail out!`/`assertion`/`ERROR` (not just `panic`/`CRITICAL`). Recorded so it isn't repeated.
+
+---
+
 ## 2026-06-22 — Code-review batch 8: icon fallback (no stale recycled icon)
 
 Since we dropped `standard::icon` from `DIR_ATTRS` and derive the row icon from `fast-content-type`,
