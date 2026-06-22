@@ -40,8 +40,10 @@ porting Pantheon's Vala/GTK3.
   (Note: `GtkColumnView` is a *table* widget — wrong tool here.)
 - Each list is backed by **`GtkDirectoryList`** → async enumeration + live updates via file
   monitor, for free. `GtkListView` virtualizes rows; big directories (thousands of files) load
-  fast because we enumerate only cheap attributes (`fast-content-type`, not `icon`/`content-type`,
-  which sniff every file) and coalesce the async load's per-burst work to avoid an O(n²).
+  and scroll smoothly because we enumerate only cheap attributes (`fast-content-type`, not
+  `icon`/`content-type`, which sniff every file), coalesce the async load's per-burst work to
+  avoid an O(n²), and suppress the cross-modal hover sync while scrolling (a still pointer with
+  rows sliding under it isn't a hover).
 - `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
   appends the next column (for a directory) or a **preview pane** (for a file).
 - Container is a horizontally-scrolling `GtkScrolledWindow` with **fixed/min column width +
@@ -157,7 +159,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] Breadcrumb path bar at the columns/terminal seam: clickable segments built from `NavState`,
       so it updates from clicks / `hjkl` / terminal `cd`; clicking a crumb navigates and cd's the
       shell. (Below the columns when there's no terminal.) Each segment shows its **full path** as a
-      tooltip and offers **Copy Path** on right-click (any depth — the deepest is the current dir).
+      tooltip and **copies that path on right-click** (any depth — the deepest is the current dir),
+      confirmed by a transient "Copied" flash.
 - [ ] Slim + transient prompt: drop the path from the live shell prompt (breadcrumb is the path)
       while a transient prompt bakes it into scrollback so history keeps per-command context.
       Opt-in; injects Starship config.

@@ -15,7 +15,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-#[cfg(feature = "console")]
 use std::time::Duration;
 
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender};
@@ -75,6 +74,12 @@ pub struct Column {
     /// Pending "single-click on a selected file → rename" timer, cancelled if a
     /// double-click (open) arrives first.
     rename_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+    /// True while the list is actively scrolling (debounced off shortly after the
+    /// last scroll step). Hover sync is a *pointer-intent* signal, but scrolling
+    /// drags rows under a still pointer and synthesizes a storm of enter/leave
+    /// crossings — emitting `Hovered` for each janks the scroll (map redraw + every
+    /// column's CSS churn per crossing), so we suppress them while this is set.
+    scrolling: Rc<Cell<bool>>,
 }
 
 #[derive(Debug)]
@@ -227,6 +232,7 @@ impl FactoryComponent for Column {
             pending_rename: Rc::new(RefCell::new(None)),
             clipboard_held: init.clipboard_held,
             rename_timer: Rc::new(RefCell::new(None)),
+            scrolling: Rc::new(Cell::new(false)),
         }
     }
 
@@ -241,6 +247,7 @@ impl FactoryComponent for Column {
 
         let setup_rows = self.hover_rows.clone();
         let setup_sender = sender.clone();
+        let setup_scrolling = self.scrolling.clone();
         let setup_selection = self.selection.clone();
         let setup_index = self.index.clone();
         #[cfg(feature = "console")]
@@ -337,8 +344,14 @@ impl FactoryComponent for Column {
             {
                 let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
+                let scrolling = setup_scrolling.clone();
                 let row = row.clone();
                 motion.connect_enter(move |_, _, _| {
+                    // Ignore crossings synthesized by rows sliding under the pointer
+                    // during a scroll — they're not pointer intent.
+                    if scrolling.get() {
+                        return;
+                    }
                     let path = rows
                         .borrow()
                         .iter()
@@ -349,7 +362,11 @@ impl FactoryComponent for Column {
             }
             {
                 let sender = setup_sender.clone();
+                let scrolling = setup_scrolling.clone();
                 motion.connect_leave(move |_| {
+                    if scrolling.get() {
+                        return;
+                    }
                     let _ = sender.output(ColumnOutput::Hovered(None));
                 });
             }
@@ -602,6 +619,31 @@ impl FactoryComponent for Column {
         widgets.list_view.set_factory(Some(&factory));
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());
+
+        // Track scrolling so the per-row hover sync can ignore the enter/leave storm
+        // it produces (see `scrolling`). The vertical adjustment changes for every
+        // scroll step (including kinetic momentum); we set the flag and debounce it
+        // off shortly after the last step. Entering a scroll clears any stale hover.
+        if let Some(vadj) = widgets.list_view.vadjustment() {
+            let scrolling = self.scrolling.clone();
+            let sender = sender.clone();
+            let timer: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::new(RefCell::new(None));
+            vadj.connect_value_changed(move |_| {
+                if !scrolling.replace(true) {
+                    let _ = sender.output(ColumnOutput::Hovered(None));
+                }
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+                let scrolling = scrolling.clone();
+                let timer_inner = timer.clone();
+                let id = gtk::glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                    scrolling.set(false);
+                    timer_inner.borrow_mut().take();
+                });
+                *timer.borrow_mut() = Some(id);
+            });
+        }
 
         // Double-click / Enter on a file → open it with the default handler. Also
         // cancels a pending single-click rename (this turned out to be a double-click).

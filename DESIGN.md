@@ -237,10 +237,15 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
   derive the row icon at bind time (visible rows only). Equally, the async load fires
   `items-changed` in bursts, so any O(n) per-signal work (header recount, reselect) is
   **coalesced into one idle pass** to keep loading O(n), not O(n²). Scale is a first-class
-  case, not an afterthought: a directory of thousands must open instantly.
+  case, not an afterthought: a directory of thousands must open instantly. **Cross-modal hover
+  is pointer *intent*** — a row sliding under a still pointer during a scroll isn't intent, so the
+  hover sync is suppressed while a column scrolls (a debounced flag off the vertical adjustment);
+  otherwise the synthesized enter/leave storm repaints the map and churns every column's CSS
+  dozens of times a second and janks the scroll.
 - **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
-  full path as a tooltip, and offers **Copy Path** on right-click — the generic primitive
-  (any depth) of which "copy the current path" is the deepest-segment case.
+  full path as a tooltip, and **copies that path on right-click** (directly — no menu for a
+  one-item action), confirmed by a transient tooltip-styled "Copied" flash. It's the generic
+  primitive (any depth) of which "copy the current path" is the deepest-segment case.
 - **Command surface (`console`)**: a fixed-height region above the browser — transcript
   (P5), the breadcrumb as the seam bar, a `❯` input pinned at the seam. Commands run via
   `gio::Subprocess` in the current dir; `cd` is intercepted (P4); FS changes flow back into

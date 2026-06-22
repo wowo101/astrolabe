@@ -201,6 +201,19 @@
     opacity: 0.4;
 }
 
+/* Transient "Copied" confirmation on a breadcrumb right-click — styled to read
+   like a tooltip (small, dark, rounded) rather than a popover/menu. */
+.copied-toast > contents {
+    padding: 3px 8px;
+    border-radius: 5px;
+    background-color: alpha(#000, 0.85);
+    color: #fff;
+    font-size: 0.85em;
+    box-shadow: none;
+    min-width: 0;
+    min-height: 0;
+}
+
 /* Powerline: Nerd Font for the glyphs; the angled cap matches the group ground. */
 .powerline {
     font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", monospace;

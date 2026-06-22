@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Smooth scrolling on large lists; copy-on-right-click with a "Copied" flash
+
+*Scroll jank was the hover sync, not rendering.* With loading fixed, scrolling a big list was
+still janky. The cause: each row has an `EventControllerMotion` that emits `Hovered` on
+enter/leave for the cross-modal highlight — but **scrolling drags rows under a stationary
+pointer**, and GTK synthesizes a crossing (enter/leave) for every row that passes under it. At
+scroll speed that's a storm of `Hovered` events, each round-tripping to the app to `queue_draw`
+the whole treemap *and* broadcast a `SetHover` CSS toggle to every column. So the highlight
+machinery ran dozens of times per second mid-scroll. The intuition ("synced highlighting walking
+a large tree") was right.
+
+Fix at the root, generically: **hover is a pointer-*intent* signal, and a row sliding under a
+still pointer isn't intent.** A column now tracks a debounced `scrolling` flag (set on every
+vertical-adjustment change — which covers kinetic momentum too — and cleared 120 ms after the
+last step); the motion handlers bail while it's set, and entering a scroll clears any stale
+highlight once. No storm, no per-crossing redraws. Chosen over the alternative of *capping*
+highlighting to the N largest treemap cells: that would have cut the per-event cost but left the
+event storm (and the message/CSS churn) in place — a bandaid on a symptom rather than the cause.
+
+*Copy-on-right-click.* The earlier "right-click → menu → Copy Path" was one click too many for a
+one-item menu. Right-click now copies the segment's path **directly**; the tooltip advertises it
+("…path… / Right-click to copy"); and a small **tooltip-styled "Copied" popover** flashes at the
+pointer and fades after 900 ms (autohide off — it's a passive confirmation, not a menu, so it
+neither grabs input nor dismisses on click).
+
+---
+
 ## 2026-06-22 — Large directories load fast; copy a path from the breadcrumb
 
 Loading and scrolling a big directory (reported on ~4735 files in a Rust `target/.../deps`)

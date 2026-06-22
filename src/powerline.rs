@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use relm4::gtk::{self, gio, glib, prelude::*};
 
@@ -233,9 +234,11 @@ fn make_segment(
     let button = gtk::Button::builder().label(name).build();
     button.add_css_class("flat");
     button.add_css_class("breadcrumb-segment");
-    // The full path on hover — both useful in itself and a hint that the segment
-    // carries a copyable path.
-    button.set_tooltip_text(Some(&dir.to_string_lossy()));
+    // The full path on hover, plus a hint at the copy gesture.
+    button.set_tooltip_text(Some(&format!(
+        "{}\nRight-click to copy",
+        dir.to_string_lossy()
+    )));
     {
         let on_navigate = on_navigate.clone();
         let p = dir.to_path_buf();
@@ -254,9 +257,10 @@ fn make_segment(
         }
         button.add_controller(motion);
     }
-    // Right-click → copy this segment's absolute path. Generic over depth: the
-    // deepest segment is the current directory, so this is also "copy the path I'm
-    // looking at" without a dedicated current-path-only control.
+    // Right-click → copy this segment's absolute path straight to the clipboard
+    // (no intermediate menu). Generic over depth: the deepest segment is the
+    // current directory, so this is also "copy the path I'm looking at" without a
+    // dedicated current-path-only control.
     {
         let p = dir.to_path_buf();
         let click = gtk::GestureClick::new();
@@ -265,41 +269,32 @@ fn make_segment(
             let Some(button) = gesture.widget().and_downcast::<gtk::Button>() else {
                 return;
             };
-            copy_path_popover(&button, &p, x, y);
+            copy_path(&button, &p, x, y);
         });
         button.add_controller(click);
     }
     button
 }
 
-/// A one-item "Copy Path" popover anchored at the click point on a segment.
-fn copy_path_popover(anchor: &gtk::Button, path: &Path, x: f64, y: f64) {
-    let pop = gtk::Popover::new();
-    pop.add_css_class("menu");
-    pop.set_has_arrow(false);
-    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    menu.add_css_class("context-menu");
-    let copy = gtk::Button::with_label("Copy Path");
-    copy.add_css_class("flat");
-    if let Some(lbl) = copy.child().and_downcast::<gtk::Label>() {
-        lbl.set_xalign(0.0);
-    }
-    {
-        let path = path.to_string_lossy().into_owned();
-        let pop = pop.clone();
-        copy.connect_clicked(move |c| {
-            c.clipboard().set_text(&path);
-            pop.popdown();
-        });
-    }
-    menu.append(&copy);
-    pop.set_child(Some(&menu));
-    pop.set_parent(anchor);
-    // The segment is rebuilt on navigation/resize, so don't leave the popover
-    // parented to it — unparent once it closes.
-    pop.connect_closed(|p| p.unparent());
-    pop.popup();
+/// Copy a segment's path and flash a tooltip-styled "Copied" confirmation that
+/// fades on its own.
+fn copy_path(anchor: &gtk::Button, path: &Path, x: f64, y: f64) {
+    anchor.clipboard().set_text(&path.to_string_lossy());
+
+    let toast = gtk::Popover::new();
+    toast.add_css_class("copied-toast");
+    // A passive confirmation, not a menu: don't grab input or dismiss on click —
+    // it just appears at the pointer and pops down after a moment.
+    toast.set_autohide(false);
+    toast.set_has_arrow(false);
+    toast.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    toast.set_child(Some(&gtk::Label::new(Some("Copied"))));
+    toast.set_parent(anchor);
+    // The segment is rebuilt on navigation/resize, so unparent once it closes.
+    toast.connect_closed(|t| t.unparent());
+    toast.popup();
+    let toast = toast.clone();
+    glib::timeout_add_local_once(Duration::from_millis(900), move || toast.popdown());
 }
 
 fn breadcrumb_sep() -> gtk::Label {
