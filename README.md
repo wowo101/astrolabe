@@ -55,7 +55,8 @@ columns are a pure function of that path. Predictable, and fully keyboard-drivea
 (hjkl/arrows) as well as mouse-driven.
 
 **Preview:** files show a preview column — text via `GtkSourceView`, images via
-`GdkTexture`/thumbnails, plus metadata.
+`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); the content
+scrolls underneath it while it stays put.
 
 **Terminal:** a pane behind a `TerminalBackend` trait.
 - **MVP backend: VTE4** (`vte4`) — mature, proven in Rust+GTK4.
@@ -100,8 +101,8 @@ glycin; without the loaders `Texture::from_file` fails and the preview shows a g
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
   file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
   (`desired` + `SelectionCause`).
-- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon +
-  metadata footer.
+- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
+  with a metadata panel floating over the top of the scrolling content.
 - `src/terminal.rs` — `TerminalBackend` trait + the VTE implementation (`terminal` feature).
 - `src/ghostty.rs` — reads the user's Ghostty config/theme (`syntax`/`terminal` look).
 - `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`).

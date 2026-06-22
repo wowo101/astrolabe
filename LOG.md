@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Preview metadata floats over the scrolling content
+
+The metadata panel sat in a vertical box *above* the text scroller, so the file scrolled in a
+boxed region below it. Made the panel **float over the content** instead: the content stack now
+fills the pane (a `GtkOverlay`), and the metadata panel is an overlay child pinned to the top,
+**95% opaque**, so the text scrolls faintly *underneath* it while the panel stays put — a bit of
+polish, and it reclaims the vertical space the panel used to occupy.
+
+For the file not to start hidden behind the panel, the text view's **top inset tracks the panel's
+height** (`sync_content_inset`, called whenever the metadata is rebuilt — it measures the panel's
+natural height for the current width). So the first line sits just below the panel at rest, then
+slides behind it as you scroll. The icon page's top margin tracks it the same way. The old
+separator is gone — the panel carries its own bottom rule.
+
+---
+
 ## 2026-06-22 — View toggles one step smaller
 
 The three header view toggles (history · treemap · show-hidden) read a touch heavy at the

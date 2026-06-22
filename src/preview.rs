@@ -53,10 +53,11 @@ impl SimpleComponent for Preview {
     type Output = ();
 
     view! {
-        // A fixed metadata header over the content stack; the *text* page scrolls
-        // in its own scroller (so scroll-to-line works natively), images scale to
-        // fit. (Previously one outer scroller wrapped everything, which meant
-        // scroll_to_mark couldn't move the text view.)
+        // The content stack fills the pane; the metadata panel *floats* over its
+        // top (a `GtkOverlay`), 95% opaque, so the file's text scrolls underneath
+        // it while the panel stays put. The text page scrolls in its own scroller
+        // (so scroll-to-line works natively) with a top inset equal to the panel's
+        // height, so the file starts just below it.
         #[root]
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
@@ -136,14 +137,20 @@ impl SimpleComponent for Preview {
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
+            // Float across the top of the content, not down the whole pane.
+            .valign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .build();
         meta.add_css_class("preview-meta");
 
-        // Fixed metadata header, then the content stack fills the rest (its text
-        // page scrolls internally).
-        root.append(&meta);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&stack);
+        // The stack fills the pane; the metadata panel floats over its top so the
+        // content scrolls underneath the (95%-opaque) panel.
+        let overlay = gtk::Overlay::new();
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&stack));
+        overlay.add_overlay(&meta);
+        root.append(&overlay);
 
         let model = Preview {
             visible: false,
@@ -281,7 +288,18 @@ impl Preview {
             &crate::util::format_size(total_size),
         );
         self.icon.set_icon_name(Some("edit-select-all-symbolic"));
+        self.sync_content_inset();
         self.stack.set_visible_child_name("none");
+    }
+
+    /// Keep the content tucked below the floating metadata panel: the text page's
+    /// top inset (and the icon page's top margin) track the panel's current height,
+    /// so the file starts just under it but scrolls behind it.
+    fn sync_content_inset(&self) {
+        let width = self.meta.width().max(WIDTH);
+        let panel = self.meta.measure(gtk::Orientation::Vertical, width).1;
+        self.text_view.set_top_margin(PAD + panel);
+        self.icon.set_margin_top(panel + PAD * 2);
     }
 
     fn show_meta(&self, file: &gio::File, info: Option<&gio::FileInfo>) {
@@ -315,6 +333,7 @@ impl Preview {
                 }
             }
         }
+        self.sync_content_inset();
     }
 }
 
