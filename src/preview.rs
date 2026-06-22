@@ -13,6 +13,13 @@ use sourceview5::prelude::*;
 /// a directory listing.
 const WIDTH: i32 = 480;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
+/// Don't decode images past this size into a preview texture — generous for real
+/// photos, but caps a hostile/accidental huge file (a local DoS: decoding a
+/// multi-GB "image" would block the main thread / exhaust memory). Pixel bombs
+/// (a tiny file that decodes to a gigapixel surface) aren't caught by a byte cap,
+/// but on GTK ≥ 4.20 image decoding runs in glycin's sandboxed, memory-limited
+/// loader, which is the backstop for those.
+const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;
 
@@ -259,7 +266,8 @@ impl Preview {
 
         self.show_meta(file, info.as_ref());
 
-        if content_type.starts_with("image/") {
+        let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
+        if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
                 self.picture.set_paintable(Some(&texture));
                 self.stack.set_visible_child_name("image");

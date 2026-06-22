@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 7: input hardening (caps + clipboard sanitize)
+
+Three local-DoS / safety findings from the security angle. Threat model is a hostile or accidental
+input the user browses, not a remote attacker:
+
+- **Image decode cap.** `Texture::from_file` decoded any browsed image on the main thread; a
+  multi-GB file froze/OOM'd it (the text path was already capped at 256 KB, the image path wasn't).
+  Skip decoding past `MAX_IMAGE_BYTES` (64 MB) → show the icon. Pixel bombs (tiny file, gigapixel
+  surface) aren't caught by a byte cap, but GTK ≥ 4.20 decodes in glycin's sandboxed, memory-limited
+  loader, which is the backstop there.
+- **Search result cap.** The results pane is a non-virtualising `GtkListBox`; a match-everything
+  search would build a widget per hit → freeze + OOM. Cap materialised rows at 5000 and show
+  `N of M results` (stored rows stay aligned with built widgets, so activation indices are correct).
+- **Clipboard sanitize.** A directory name may legally contain a newline; copying its path verbatim
+  and pasting into a terminal would execute the trailing segment. `copy_path` now strips control
+  characters — they never belong in a real path, so the clipboard content is safe to paste anywhere.
+
+---
+
 ## 2026-06-22 — Code-review batch 6: incremental column header
 
 The coalescing fix had bounded the header recount to ~once per load-settle, but it was still a full

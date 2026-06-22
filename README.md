@@ -142,8 +142,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
       by the app controller, so it needs explicit wiring.)
 - [x] File preview as the rightmost column *in* the scrolling stack (double a column's width —
-      a preview wants more room to read): image (`GdkTexture`), text (UTF-8, capped), else a
-      generic icon — with an always-visible metadata header (name/type/size/created/modified) on
+      a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
+      to the icon), text (UTF-8, capped), else a generic icon — with a metadata header on
       top. Width is robustly capped (scroller with hscroll Never + wrapping content).
       Text is syntax-highlighted via GtkSourceView with a dark scheme + line numbers
       (`syntax` feature; MD/JSON/etc.).
@@ -301,7 +301,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **striped list** between the console and the browser, **resizable** (a
       paned handle) and **closeable**; grep hits show `path:line  match`, find/glob show paths.
-      **stdout** becomes the list (empty on no matches); **stderr** (errors) goes to the transcript,
+      The list is capped (first 5000 rows, with a `N of M results` note) so a match-everything
+      search can't freeze the UI building rows. **stdout** becomes the list (empty on no matches);
+      **stderr** (errors) goes to the transcript,
       not the list, and the pane stays closed. The command + a `N results` summary are recorded in the
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
       command runs. **Selecting a row steers the browser** to that file (directory + selection +

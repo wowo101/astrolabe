@@ -279,7 +279,17 @@ fn make_segment(
 /// Copy a segment's path and flash a tooltip-styled "Copied" confirmation that
 /// fades on its own.
 fn copy_path(anchor: &gtk::Button, path: &Path, x: f64, y: f64) {
-    anchor.clipboard().set_text(&path.to_string_lossy());
+    // Strip control characters before putting the path on the clipboard. A
+    // directory name may legally contain a newline (any byte but NUL and '/'); if
+    // such a path were pasted into a terminal, the embedded newline would execute
+    // the trailing segment as a command. These chars never belong in real paths, so
+    // dropping them makes the clipboard content safe to paste anywhere.
+    let text: String = path
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    anchor.clipboard().set_text(&text);
 
     let toast = gtk::Popover::new();
     toast.add_css_class("copied-toast");

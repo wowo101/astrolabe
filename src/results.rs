@@ -9,6 +9,11 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, pango, prelude::*};
 
+/// Cap on rows materialised into the (non-virtualising) `GtkListBox`. A search can
+/// match millions of files; building a widget per row would freeze the UI and
+/// exhaust memory. We show the first `MAX_ROWS` and report the true total.
+const MAX_ROWS: usize = 5000;
+
 /// One result: a file, an optional line number (grep), and the matched text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
@@ -81,15 +86,19 @@ impl Results {
     }
 
     /// Replace the contents with `rows` (paths relative to `base` for display).
-    pub fn set_rows(&self, query: &str, base: &Path, rows: Vec<ResultRow>) {
+    /// At most `MAX_ROWS` are materialised; the title reports the true total.
+    pub fn set_rows(&self, query: &str, base: &Path, mut rows: Vec<ResultRow>) {
         self.clear();
         *self.base.borrow_mut() = base.to_path_buf();
-        let n = rows.len();
-        self.title.set_text(&format!(
-            "{n} result{} — {}",
-            if n == 1 { "" } else { "s" },
-            query.trim()
-        ));
+        let total = rows.len();
+        let shown = total.min(MAX_ROWS);
+        let count = if total > shown {
+            format!("{shown} of {total} results")
+        } else {
+            format!("{total} result{}", if total == 1 { "" } else { "s" })
+        };
+        self.title.set_text(&format!("{count} — {}", query.trim()));
+        rows.truncate(shown); // keep the stored rows aligned with the built widgets
         for r in &rows {
             self.list.append(&self.make_row(r, base));
         }
