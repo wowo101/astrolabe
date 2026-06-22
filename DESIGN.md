@@ -243,13 +243,23 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
   **coalesced into one idle pass** to keep loading O(n), not O(n²). Scale is a first-class
   case, not an afterthought: a directory of thousands must open instantly. **Cross-modal hover
   is pointer *intent*** — a row sliding under a still pointer during a scroll isn't intent, so the
-  hover sync is suppressed while a column scrolls (set on every vertical-adjustment change);
-  otherwise the synthesized enter/leave storm repaints the map and churns every column's CSS
-  dozens of times a second and janks the scroll. Suppression is lifted by *genuine pointer
-  movement*, **not a timer**: on Wayland, scroll events arrive with gaps, and a timer expires
-  inside them and re-arms the highlighter mid-scroll (whose redraw stalls the next frame → the
-  scroll stutters and stalls in a loop). A motion controller on the scroller — whose coordinates
-  change on a real move but not when content scrolls under the pointer — is the correct signal.
+  hover sync is suppressed *while the pointer is over a scrolling column*; otherwise the
+  synthesized enter/leave storm repaints the map and churns every column's CSS dozens of times a
+  second and janks the scroll. Two refinements make this precise rather than a heuristic: (1) the
+  storm only occurs *under* the pointer, so suppression is gated on the pointer being inside the
+  scroller — a *programmatic* scroll (keyboard nav, breadcrumb/terminal/map-driven selection) with
+  the pointer elsewhere moves the adjustment but is not a user scroll, so it neither suppresses
+  hover nor clears the highlight. (2) Suppression is lifted by *genuine pointer movement*, **not a
+  timer**: on Wayland scroll events arrive with gaps, and a timer expires inside them and re-arms
+  the highlighter mid-scroll (whose redraw stalls the next frame → the scroll stutters in a loop);
+  a motion controller on the scroller — whose coordinates change on a real move but not when
+  content scrolls under the pointer — is the correct signal.
+- **Revealing a column is an explicit act of *descent*, not a side effect of width.** When
+  navigation opens a column (drill-in or a breadcrumb/`cd` jump) the deepest column is scrolled
+  into view; collapsing, deselecting, or any unrelated width change leaves the horizontal scroll
+  where the user left it. (Earlier this was a `notify::upper` hook that snapped to the right edge
+  on *every* width change — so collapsing a column yanked the view right. Tying the reveal to the
+  navigation intent, not the geometry, is the right altitude.)
 - **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
   full path as a tooltip, and **copies that path on right-click** (directly — no menu for a
   one-item action), confirmed by a transient tooltip-styled "Copied" flash. It's the generic

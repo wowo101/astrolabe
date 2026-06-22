@@ -119,6 +119,10 @@ pub struct App {
     /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
     #[cfg(feature = "console")]
     action_clip_label: Option<gtk::Label>,
+    /// The columns scroller's horizontal adjustment, so navigation can explicitly
+    /// reveal the deepest column (rather than auto-snapping to the right edge on any
+    /// width change). `None` until laid out.
+    columns_hadj: Option<gtk::Adjustment>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     /// Shared with every column: whether a copy/move set is held (the context
@@ -329,6 +333,8 @@ impl App {
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
 
+        self.reveal_deepest_column();
+
         // Landing on a directory selects nothing in its (new, deepest) column, so
         // the action bar has no target until the user picks one.
         #[cfg(feature = "console")]
@@ -339,6 +345,15 @@ impl App {
         // Navigation always lands on a directory → show the map.
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
         self.show_map_pane();
+    }
+
+    /// Explicitly scroll the columns so the deepest (rightmost) column is visible.
+    /// Called only on *descent* (navigation / drilling into a directory), so
+    /// collapsing or deselecting leaves the horizontal scroll where it was.
+    fn reveal_deepest_column(&self) {
+        if let Some(adj) = &self.columns_hadj {
+            crate::util::scroll_to_end(adj);
+        }
     }
 
     /// Frame the current directory in the treemap (one level, zoomable).
@@ -810,6 +825,7 @@ impl SimpleComponent for App {
             action_paste: None,
             #[cfg(feature = "console")]
             action_clip_label: None,
+            columns_hadj: None,
             show_hidden: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
@@ -843,17 +859,11 @@ impl SimpleComponent for App {
         #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
         widgets.stack_box.append(model.preview.widget());
 
-        // When content grows (a new column or the preview), reveal the right
-        // edge — deferred to idle so it runs *after* the new widget is allocated.
-        // Doing it synchronously in the notify races the layout, which left the
-        // preview scrolled just out of view on first show (needed a 2nd click).
-        widgets
-            .columns_scroller
-            .hadjustment()
-            .connect_notify_local(Some("upper"), |adj, _| {
-                let adj = adj.clone();
-                glib::idle_add_local_once(move || adj.set_value(adj.upper()));
-            });
+        // Keep the columns scroller's horizontal adjustment so navigation can
+        // explicitly reveal the deepest column on descent (see
+        // `reveal_deepest_column`) — rather than the old `notify::upper` hack that
+        // snapped to the right edge on *every* width change (including collapse).
+        model.columns_hadj = Some(widgets.columns_scroller.hadjustment());
 
         // Without a terminal/console, the powerline sits below the columns.
         #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
@@ -1167,6 +1177,9 @@ impl SimpleComponent for App {
                         if let Some(path) = child {
                             self.nav.path.push(path);
                         }
+                        // A new column appeared to the right — reveal it. (Collapse
+                        // and file-select don't, so the scroll stays put.)
+                        self.reveal_deepest_column();
                     }
                 }
 

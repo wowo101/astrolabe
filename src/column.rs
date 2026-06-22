@@ -640,10 +640,21 @@ impl FactoryComponent for Column {
         // ScrolledWindow (whose local coordinates change when the pointer moves but
         // NOT when content scrolls under it) clears the flag. A row sliding under a
         // still pointer is never intent, however long the scroll pauses.
+        //
+        // The crossing storm only happens when the scroll is *under the pointer*, so
+        // we gate suppression on the pointer being inside the scroller. That way a
+        // programmatic scroll (keyboard nav, breadcrumb/terminal/map-driven
+        // selection) with the pointer elsewhere doesn't suppress hover or clear the
+        // cross-modal highlight — the adjustment moves, but it isn't a user scroll.
+        let pointer_inside = Rc::new(Cell::new(false));
         if let Some(vadj) = widgets.list_view.vadjustment() {
             let scrolling = self.scrolling.clone();
             let sender = sender.clone();
+            let inside = pointer_inside.clone();
             vadj.connect_value_changed(move |_| {
+                if !inside.get() {
+                    return;
+                }
                 if !scrolling.replace(true) {
                     let _ = sender.output(ColumnOutput::Hovered(None));
                 }
@@ -653,6 +664,14 @@ impl FactoryComponent for Column {
             let scrolling = self.scrolling.clone();
             let last = Cell::new((f64::NAN, f64::NAN));
             let motion = gtk::EventControllerMotion::new();
+            {
+                let inside = pointer_inside.clone();
+                motion.connect_enter(move |_, _, _| inside.set(true));
+            }
+            {
+                let inside = pointer_inside.clone();
+                motion.connect_leave(move |_| inside.set(false));
+            }
             motion.connect_motion(move |_, x, y| {
                 let (lx, ly) = last.get();
                 // Ignore sub-pixel jitter; any real move ends scroll suppression.

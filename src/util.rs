@@ -1,6 +1,6 @@
 //! Small shared helpers (pure where possible, so they're unit-testable).
 
-use relm4::gtk::{gio, prelude::*};
+use relm4::gtk::{self, gio, prelude::*};
 
 /// Attributes requested for directory listings. Kept in one place so the column
 /// view and anything reading those items agree on what's available.
@@ -28,6 +28,15 @@ pub fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
 pub fn icon_for(info: &gio::FileInfo) -> Option<gio::Icon> {
     info.attribute_string("standard::fast-content-type")
         .map(|ct| gio::content_type_get_icon(&ct))
+}
+
+/// Scroll an adjustment to its far end (reveal the rightmost column / the current
+/// breadcrumb segment). Deferred to idle so it runs *after* the new content is
+/// allocated and `upper` has settled — doing it synchronously races the layout
+/// (which once left freshly-added content scrolled just out of view).
+pub fn scroll_to_end(adj: &gtk::Adjustment) {
+    let adj = adj.clone();
+    gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
 }
 
 /// Human-readable byte size (e.g. `1.5 MB`).

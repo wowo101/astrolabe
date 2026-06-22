@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 1: explicit column reveal + pointer-gated hover suppression
+
+A multi-agent review (focus: performance/stability, maintainability, security) flagged that two
+recent fixes were the right behavior at the wrong altitude. Fixed both at depth:
+
+*Reveal is descent, not geometry.* The `notify::upper` hook force-scrolled the columns to the
+right edge on **every** width change — including column *removal* — so collapsing yanked the view
+right; the earlier idempotent-reselect fix only dodged its symptom. Replaced it with an explicit
+`reveal_deepest_column()` called only from the descent paths (`go_to`, and the drill-into-a-new-
+directory branch of `ColumnSelected`). Collapse / deselect / file-select no longer touch the
+horizontal scroll. The idle-deferred "scroll to `upper`" body (which waits out the layout race)
+is now `util::scroll_to_end`, shared with the breadcrumb's reveal (which keeps its `notify::upper`
+trigger — a breadcrumb *should* track to the current segment), killing a byte-for-byte duplicate.
+
+*Hover suppression is for scrolling under the pointer.* The suppression flag was set on **any**
+vertical-adjustment change, so a programmatic `scroll_to` (keyboard nav, or a breadcrumb / terminal
+`cd` / map-driven selection) flipped the column into "scrolling" and emitted `Hovered(None)` —
+clearing the cross-modal highlight and suppressing hover until the mouse next moved, even though
+the user never scrolled. Gated suppression on the pointer being *inside* the scroller (tracked via
+the existing motion controller's enter/leave): the crossing storm only happens under the pointer,
+so a scroll with the pointer elsewhere is correctly ignored. The Wayland-gap fix (lift on motion,
+not a timer) is unchanged.
+
+---
+
 ## 2026-06-22 — Re-selecting the open directory is idempotent (no rebuild, no scroll jump)
 
 Bug: in a deep path, selecting a file then clicking the current directory's row in its parent (to
