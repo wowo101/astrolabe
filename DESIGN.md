@@ -198,7 +198,14 @@ text accepted with Tab; several → a dropdown at the fragment, ↑/↓ + Enter/
 directory's **past typed commands** through the same surface, and **highlights shell syntax**
 (GtkSourceView) — so the command modality feels like a real shell, not a bare text box. Per-command
 flag completion is deferred (it needs per-command knowledge — a future `carapace`-if-present layer).
-What's left of Phase 6: **share-via** and the **grep/glob → results view**.
+
+**Search results are a second, transient view that drives navigation.** A recognised search
+(`grep`/`rg`/`find`/`fd`/`glob`) is still just a command on the one surface — echoed and recorded —
+but its *output* is a set of paths, so it routes to a **results pane** (between the console and the
+browser) instead of the transcript. The pane is not a Miller column; it's a flat striped list whose
+job is to be a **launchpad**: selecting a hit steers the browser to that file (directory + selection +
+preview). This keeps the command line as the query interface (P4) while giving results the spatial
+follow-through the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
 
 ---
 

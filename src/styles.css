@@ -90,6 +90,27 @@
     padding: 12px;
 }
 
+/* Search results pane: a striped list between the console and the browser. */
+.results-pane {
+    border-bottom: 1px solid alpha(currentColor, 0.18);
+}
+.results-header {
+    padding: 2px 2px 2px 8px;
+    background-color: alpha(currentColor, 0.06);
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+    font-size: 0.85em;
+}
+.results-list {
+    background: transparent;
+}
+.results-list > row {
+    padding: 1px 8px;
+    min-height: 0;
+}
+.results-list > row:nth-child(even) {
+    background-color: alpha(currentColor, 0.05);
+}
+
 /* Action bar — the leftmost group in the header bar (on standard chrome,
    continuous with the title bar). It governs everything below (starting with
    navigation). Flat icon buttons; a thin rule groups nav vs. object actions. */

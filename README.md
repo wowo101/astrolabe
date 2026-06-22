@@ -282,9 +282,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [ ] **Quality-of-life**: **"share via"** (postponed).
-- [ ] **Complex ops via the command line**: **grep**, **glob** — results feed a second view (below).
-- [ ] **Second browser view** for search results / "objects captured by an action": a simple
-      **striped list**, **closeable/toggleable** (not a full Miller column).
+- [x] **Search → results view** (`results.rs`): a recognised search on the command line —
+      `grep`/`rg`/`find`/`fd`, or a `glob <pattern>` convenience (→ `find . -name`) — runs as usual but
+      **routes its output to a results pane** instead of the transcript (the command is still echoed +
+      recorded). The pane is a **striped list** between the console and the browser, **resizable** (a
+      paned handle) and **closeable**; grep hits show `path:line  match`, find/glob show paths.
+      **Selecting a row steers the browser** to that file (its directory + selection + preview).
 - [x] **Console autocompletion** — **live as you type** (`complete.rs` logic, `completion.rs` UI):
       suggestions for the token under the cursor — **command names** (PATH executables + built-ins) in
       command position, **paths** (relative to the directory, `~`/hidden-aware) elsewhere. **One match**

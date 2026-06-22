@@ -57,6 +57,16 @@ pub struct App {
     /// Per-directory contexts (env overrides today; history later).
     #[cfg(feature = "console")]
     contexts: crate::context::Contexts,
+    /// Search results pane (between the console and the browser).
+    #[cfg(feature = "console")]
+    results: crate::results::Results,
+    /// Vertical split holding the results pane (top) over the browser (bottom),
+    /// so the pane is resizable; `None` until laid out.
+    #[cfg(feature = "console")]
+    results_split: Option<gtk::Paned>,
+    /// The in-flight search, if any (its output routes to the results pane).
+    #[cfg(feature = "console")]
+    search: Option<Search>,
     /// The header toggle for the history layer (so sending a command can open it).
     #[cfg(feature = "console")]
     history_toggle: Option<gtk::ToggleButton>,
@@ -134,6 +144,15 @@ pub struct App {
 pub enum ClipMode {
     Copy,
     Move,
+}
+
+/// An in-flight search: the typed query (for the pane title), the directory it
+/// runs in (results are relative to it), and the accumulating output.
+#[cfg(feature = "console")]
+struct Search {
+    query: String,
+    base: PathBuf,
+    buf: String,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -234,6 +253,18 @@ pub enum AppMsg {
     /// The running command finished; `success` is its exit status (0 = ok).
     #[cfg(feature = "console")]
     CommandDone { success: bool },
+    /// A chunk of a *search* command's output (routed to the results pane).
+    #[cfg(feature = "console")]
+    SearchOutput { chunk: String },
+    /// The search command finished — parse the accumulated output into the pane.
+    #[cfg(feature = "console")]
+    SearchDone,
+    /// A results row was activated — steer the browser to that path.
+    #[cfg(feature = "console")]
+    ResultSelected(PathBuf),
+    /// Close the results pane.
+    #[cfg(feature = "console")]
+    CloseResults,
     /// Show/hide the treemap insight view (replaces the columns area).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     ToggleTreemap(bool),
@@ -418,6 +449,17 @@ impl App {
                 l.set_visible(true);
             } else {
                 l.set_visible(false);
+            }
+        }
+    }
+
+    /// Reveal the results pane, giving it a reasonable height the first time.
+    #[cfg(feature = "console")]
+    fn open_results(&self) {
+        self.results.widget.set_visible(true);
+        if let Some(split) = &self.results_split {
+            if split.position() < 80 {
+                split.set_position(220);
             }
         }
     }
@@ -667,6 +709,20 @@ impl SimpleComponent for App {
             })
         };
 
+        #[cfg(feature = "console")]
+        let results = {
+            let select = sender.input_sender().clone();
+            let close = sender.input_sender().clone();
+            crate::results::Results::new(
+                move |path| {
+                    let _ = select.send(AppMsg::ResultSelected(path));
+                },
+                move || {
+                    let _ = close.send(AppMsg::CloseResults);
+                },
+            )
+        };
+
         #[cfg(all(feature = "treemap", not(feature = "terminal")))]
         let treemap = {
             let input = sender.input_sender().clone();
@@ -693,6 +749,12 @@ impl SimpleComponent for App {
             console,
             #[cfg(feature = "console")]
             contexts: crate::context::Contexts::new(),
+            #[cfg(feature = "console")]
+            results,
+            #[cfg(feature = "console")]
+            results_split: None,
+            #[cfg(feature = "console")]
+            search: None,
             #[cfg(feature = "console")]
             history_toggle: None,
             #[cfg(feature = "console")]
@@ -974,6 +1036,26 @@ impl SimpleComponent for App {
                 let _ = input.send(AppMsg::SetShowHidden(b.is_active()));
             });
             widgets.view_controls.append(&toggle);
+        }
+
+        // Results pane (search hits) above the browser, in a resizable vertical
+        // split; hidden until a search runs. Wraps whatever the main area is
+        // (the columns/treemap split, or the bare columns scroller).
+        #[cfg(feature = "console")]
+        if let Some(main) = widgets.outer.last_child() {
+            widgets.outer.remove(&main);
+            let split = gtk::Paned::new(gtk::Orientation::Vertical);
+            split.set_vexpand(true);
+            split.set_wide_handle(false);
+            split.set_resize_start_child(false);
+            split.set_shrink_start_child(false);
+            split.set_resize_end_child(true);
+            split.set_shrink_end_child(false);
+            model.results.widget.set_visible(false);
+            split.set_start_child(Some(&model.results.widget));
+            split.set_end_child(Some(&main));
+            widgets.outer.append(&split);
+            model.results_split = Some(split);
         }
 
         // Keyboard navigation, scoped to the columns area so it never intercepts
@@ -1389,13 +1471,9 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::RunCommand { cmd, reveal } => {
-                // Typed commands open the history immediately; button actions don't
-                // (reveal=false) — they reveal it only when output appears, so a
-                // silent success never pops the panel (the browser shows the result).
+                // Only typed commands feed autosuggestion (not action-issued
+                // gio trash / cp / mv …).
                 if reveal {
-                    self.reveal_history();
-                    // Only typed commands feed autosuggestion (not action-issued
-                    // gio trash / cp / mv …).
                     self.console.record_history(&cmd);
                 }
                 self.console.append_command(&cmd);
@@ -1427,6 +1505,26 @@ impl SimpleComponent for App {
                     self.contexts.apply(&cwd, op);
                     return;
                 }
+
+                // A recognised search (grep/rg/find/fd/glob) routes its output to
+                // the results pane, not the transcript. Otherwise typed commands
+                // open the history (so output is visible); button actions stay
+                // quiet until output appears (handled in CommandOutput).
+                let search_cmd = search_command(&cmd);
+                let is_search = search_cmd.is_some();
+                if is_search {
+                    self.search = Some(Search {
+                        query: cmd.clone(),
+                        base: cwd.clone(),
+                        buf: String::new(),
+                    });
+                    self.results.set_running(&cmd);
+                    self.open_results();
+                } else if reveal {
+                    self.reveal_history();
+                }
+                // The shell command actually run (glob is translated to `find`).
+                let run = search_cmd.unwrap_or_else(|| cmd.clone());
 
                 // Everything else runs once in the current dir; stdout (with
                 // stderr merged) is streamed **live** into the transcript chunk by
@@ -1468,11 +1566,7 @@ impl SimpleComponent for App {
                         }
                     }
                 }
-                argv.extend([
-                    "sh".into(),
-                    "-c".into(),
-                    std::ffi::OsString::from(&cmd),
-                ]);
+                argv.extend(["sh".into(), "-c".into(), std::ffi::OsString::from(&run)]);
                 let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| s.as_os_str()).collect();
                 match launcher.spawn(&argv) {
                     Ok(proc) => match proc.stdout_pipe() {
@@ -1487,8 +1581,11 @@ impl SimpleComponent for App {
                                         Ok(bytes) if !bytes.is_empty() => {
                                             let output =
                                                 String::from_utf8_lossy(&bytes).into_owned();
-                                            let _ =
-                                                input.send(AppMsg::CommandOutput { output });
+                                            let _ = input.send(if is_search {
+                                                AppMsg::SearchOutput { chunk: output }
+                                            } else {
+                                                AppMsg::CommandOutput { output }
+                                            });
                                         }
                                         _ => break, // EOF or read error
                                     }
@@ -1496,7 +1593,11 @@ impl SimpleComponent for App {
                                 // stdout EOF ≠ process exit; await the status so we
                                 // know whether the command actually succeeded.
                                 let success = proc.wait_check_future().await.is_ok();
-                                let _ = input.send(AppMsg::CommandDone { success });
+                                let _ = input.send(if is_search {
+                                    AppMsg::SearchDone
+                                } else {
+                                    AppMsg::CommandDone { success }
+                                });
                             });
                         }
                         None => self.console.finish_output(),
@@ -1520,6 +1621,53 @@ impl SimpleComponent for App {
                 if self.clear_clipboard_on_success.replace(false) && success {
                     self.clear_clipboard();
                 }
+            }
+
+            // Accumulate a search command's output (routed to the pane, not the
+            // transcript).
+            #[cfg(feature = "console")]
+            AppMsg::SearchOutput { chunk } => {
+                if let Some(search) = &mut self.search {
+                    search.buf.push_str(&chunk);
+                }
+            }
+
+            // Search finished — parse the output into the results pane.
+            #[cfg(feature = "console")]
+            AppMsg::SearchDone => {
+                if let Some(search) = self.search.take() {
+                    let rows = crate::results::parse(&search.buf, &search.base);
+                    self.results.set_rows(&search.query, &search.base, rows);
+                    self.open_results();
+                }
+                // The command echo left an empty output block in the transcript.
+                self.console.finish_output();
+            }
+
+            // A results row was activated → steer the browser to that path.
+            #[cfg(feature = "console")]
+            AppMsg::ResultSelected(path) => {
+                if path.is_dir() {
+                    self.go_to(&path, &sender);
+                } else if let Some(parent) = path.parent() {
+                    self.go_to(parent, &sender);
+                    if let Some(last) = self.columns.len().checked_sub(1) {
+                        self.columns
+                            .send(last, ColumnInput::SelectChild(path.clone()));
+                    }
+                    self.preview.emit(PreviewMsg::Show(gio::File::for_path(&path)));
+                    *self.selection.borrow_mut() = vec![path];
+                    self.update_action_bar();
+                    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                    self.show_preview_pane();
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::CloseResults => {
+                self.search = None;
+                self.results.clear();
+                self.results.widget.set_visible(false);
             }
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
@@ -1591,6 +1739,23 @@ fn quote_paths(paths: &[PathBuf]) -> String {
         .map(|p| shell_quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// If `cmd` is a recognised search, return the shell command to run for it
+/// (grep/rg/ag/find/fd as typed; `glob PAT` → `find . -name PAT`). Its output is
+/// routed to the results pane rather than the transcript.
+#[cfg(feature = "console")]
+fn search_command(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    let tool = trimmed.split_whitespace().next().unwrap_or("");
+    match tool {
+        "grep" | "rg" | "ag" | "find" | "fd" | "fdfind" => Some(trimmed.to_string()),
+        "glob" => {
+            let pat = trimmed[tool.len()..].trim();
+            (!pat.is_empty()).then(|| format!("find . -name {}", shell_quote(pat)))
+        }
+        _ => None,
+    }
 }
 
 /// A free path in `dir` for a new item named `stem`+`ext` — `stem.ext`, then

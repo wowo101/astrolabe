@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Search → results view (last Phase-6 block)
+
+The results pane, the last block before first release. Routing decision (with the user): **auto-route
+recognised search tools** (`grep`/`rg`/`ag`/`find`/`fd`, plus a `glob <pat>` → `find . -name` convenience)
+rather than a separate search field — the command line stays the one interface (P4/P5). The command is
+still **echoed + recorded** (history/autosuggest), but its **output routes to the pane**, not the
+transcript: detected in `RunCommand` by the first token; the spawn future emits `SearchOutput`/`SearchDone`
+instead of `CommandOutput`/`CommandDone`; output accumulates in `Search{query,base,buf}` and is parsed on
+done. New `results.rs`: pure `parse()` (grep `path:line:text` → row; else a bare path; resolved against
+the search dir — tested) + a `Results` widget (striped list, header with a close button). Laid out by
+**wrapping the browser area in a vertical Paned** (results on top, hidden until a search; resizable).
+**Selecting a row steers the browser** — `ResultSelected` does `go_to(parent)` + `SelectChild` + preview
+(or `go_to` for a directory). Closing clears it. New principle in DESIGN: search results are a *second,
+transient view of a set of paths* that drives navigation. This closes Phase 6 (share-via dropped).
+
+---
+
 ## 2026-06-22 — Code review of the console-input feature; acted on findings
 
 Ran the independent multi-agent review over the autocomplete + history + syntax work (`51b8c34..HEAD`).

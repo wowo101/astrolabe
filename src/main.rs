@@ -15,6 +15,8 @@ mod completion;
 mod console;
 #[cfg(feature = "console")]
 mod context;
+#[cfg(feature = "console")]
+mod results;
 mod powerline;
 mod preview;
 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
