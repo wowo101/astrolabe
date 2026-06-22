@@ -5,6 +5,42 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Large directories load fast; copy a path from the breadcrumb
+
+Loading and scrolling a big directory (reported on ~4735 files in a Rust `target/.../deps`)
+was extremely slow. Measured rather than guessed — two independent causes, both addressed
+generically:
+
+*The attributes we ask GIO to enumerate are a cost.* `GtkDirectoryList` requested
+`standard::icon` **and** `standard::content-type`, each of which forces GIO to compute the
+*sniffed* content type for every entry. Benchmarking `enumerate_children` on the offending
+directory: `name,type` = **16 ms**; `+icon` = **652 ms**; `+content-type` = **621 ms**;
+every other attribute ≈ 5 ms. `content-type` wasn't even read in the column (only the preview
+queries it, separately) — pure waste. Fix: request the cheap, name/extension-based
+`standard::fast-content-type` instead and **derive the icon at bind time** with
+`content_type_get_icon` (only for the handful of visible rows; a directory's fast type is
+`inode/directory`, which already maps to the folder icon — no special case). Also dropped the
+unused `is-symlink` and `owner::user`. Net enumerate: **~850 ms → ~70 ms (12×)**. The general
+rule, now a principle: *ask GIO only for what we render.*
+
+*An O(n²) hidden in a per-signal scan.* The async load delivers items in many bursts, firing
+`items-changed` repeatedly, and the handler recomputed the header (O(n) scan) and re-applied
+the desired selection (O(n) scan) **on every burst** — O(n²) overall, seconds of main-thread
+jank that also blocked scrolling. Fix: coalesce that work into a single `idle_add_local_once`
+guarded by a `Cell<bool>` flag (the same defer-to-idle pattern the completion code already
+uses). The idle is lower priority than the load I/O, so a burst schedules the work once and it
+runs after the burst settles — O(n) total. (The two fixes compound: 12× cheaper per item *and*
+n× fewer scans.)
+
+*Copy a path from the breadcrumb.* Typing out a deep path to run a command made the gap obvious.
+Rather than a current-path-only button, the generic primitive: **right-click any breadcrumb
+segment → "Copy Path"** copies *that* segment's absolute path — and since the deepest segment is
+the current directory, that covers "copy the path I'm looking at" while also letting you grab any
+ancestor. Each segment now also carries a **full-path tooltip** (useful on its own, and a hint
+that the path is grabbable). Reuses the existing `context-menu` popover styling.
+
+---
+
 ## 2026-06-22 — Batch: log record, autocomplete, results/preview (systematised)
 
 A grab-bag of feedback, grouped by root cause rather than patched case-by-case:

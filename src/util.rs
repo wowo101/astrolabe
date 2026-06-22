@@ -4,15 +4,30 @@ use relm4::gtk::{gio, prelude::*};
 
 /// Attributes requested for directory listings. Kept in one place so the column
 /// view and anything reading those items agree on what's available.
-pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::icon,\
-standard::type,standard::is-symlink,standard::is-hidden,standard::content-type,standard::size,\
-access::can-write,owner::user";
+///
+/// We deliberately request neither `standard::icon` nor `standard::content-type`:
+/// both force GIO to compute the *sniffed* content type for every entry during
+/// enumeration, which dominated the load time of large directories (~850 ms for
+/// ~4.7k files, vs ~70 ms without — a 12× difference). Instead we ask for the
+/// cheap name/extension-based `standard::fast-content-type` and derive the icon
+/// from it ourselves at bind time (only for the handful of visible rows).
+pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::type,\
+standard::is-hidden,standard::fast-content-type,standard::size,access::can-write";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it
 /// as the synthetic `"standard::file"` attribute on each `GFileInfo`.
 pub fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
     info.attribute_object("standard::file")
         .and_downcast::<gio::File>()
+}
+
+/// The themed icon for a listing item, derived from `standard::fast-content-type`
+/// (we don't request the expensive `standard::icon` — see `DIR_ATTRS`). A
+/// directory's fast type is `inode/directory`, which maps to the folder icon, so
+/// this needs no special case.
+pub fn icon_for(info: &gio::FileInfo) -> Option<gio::Icon> {
+    info.attribute_string("standard::fast-content-type")
+        .map(|ct| gio::content_type_get_icon(&ct))
 }
 
 /// Human-readable byte size (e.g. `1.5 MB`).

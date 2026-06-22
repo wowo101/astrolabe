@@ -540,7 +540,7 @@ impl FactoryComponent for Column {
             let lock = name_stack.next_sibling().and_downcast::<gtk::Image>().unwrap();
             let arrow = lock.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
-            if let Some(gicon) = info.icon() {
+            if let Some(gicon) = crate::util::icon_for(&info) {
                 icon.set_from_gicon(&gicon);
             }
             label.set_label(&info.display_name());
@@ -817,21 +817,39 @@ impl FactoryComponent for Column {
         }
 
         // The list loads asynchronously and updates live (file monitor); on every
-        // change, refresh the header and re-apply the desired selection.
+        // change, refresh the header and re-apply the desired selection. The async
+        // load delivers items in many bursts, firing this signal repeatedly — and
+        // both the header recount and the reselect scan are O(n), so doing them per
+        // burst is O(n²) (seconds of jank on a directory of thousands). Coalesce
+        // them into a single idle pass guarded by a flag: a burst schedules the
+        // work once, and the idle (lower priority than the load I/O) runs after the
+        // burst settles, so a big directory costs O(n) total, not O(n²).
         {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
-            self.selection
-                .connect_items_changed(move |selection, _, _, _| {
-                    update_header(selection, &header);
+            let selection = self.selection.clone();
+            let pending = Rc::new(Cell::new(false));
+            self.selection.connect_items_changed(move |_, _, _, _| {
+                if pending.replace(true) {
+                    return;
+                }
+                let header = header.clone();
+                let desired = desired.clone();
+                let cause = cause.clone();
+                let selection = selection.clone();
+                let pending = pending.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    pending.set(false);
+                    update_header(&selection, &header);
                     // A live re-apply (async load / file monitor) is programmatic,
                     // not a user navigation — swallow its echo, then revert so the
                     // next real click emits.
                     cause.set(SelectionCause::Programmatic);
-                    apply_desired(selection, &desired);
+                    apply_desired(&selection, &desired);
                     cause.set(SelectionCause::User);
                 });
+            });
         }
 
         update_header(&self.selection, &widgets.header);

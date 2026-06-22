@@ -231,7 +231,16 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
 
 - **Miller columns = a horizontal stack of `GtkListView`s** over `GtkDirectoryList`
   (async + live monitor). Backed by `NavState` (P2); selecting truncates-right then appends
-  the next column or the preview.
+  the next column or the preview. **Ask GIO only for what we render:** the enumerated
+  attribute set is a per-file cost, and `standard::icon`/`standard::content-type` each force
+  per-file content *sniffing* — so we request the cheap `standard::fast-content-type` and
+  derive the row icon at bind time (visible rows only). Equally, the async load fires
+  `items-changed` in bursts, so any O(n) per-signal work (header recount, reselect) is
+  **coalesced into one idle pass** to keep loading O(n), not O(n²). Scale is a first-class
+  case, not an afterthought: a directory of thousands must open instantly.
+- **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
+  full path as a tooltip, and offers **Copy Path** on right-click — the generic primitive
+  (any depth) of which "copy the current path" is the deepest-segment case.
 - **Command surface (`console`)**: a fixed-height region above the browser — transcript
   (P5), the breadcrumb as the seam bar, a `❯` input pinned at the seam. Commands run via
   `gio::Subprocess` in the current dir; `cd` is intercepted (P4); FS changes flow back into

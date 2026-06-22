@@ -233,6 +233,9 @@ fn make_segment(
     let button = gtk::Button::builder().label(name).build();
     button.add_css_class("flat");
     button.add_css_class("breadcrumb-segment");
+    // The full path on hover — both useful in itself and a hint that the segment
+    // carries a copyable path.
+    button.set_tooltip_text(Some(&dir.to_string_lossy()));
     {
         let on_navigate = on_navigate.clone();
         let p = dir.to_path_buf();
@@ -251,7 +254,52 @@ fn make_segment(
         }
         button.add_controller(motion);
     }
+    // Right-click → copy this segment's absolute path. Generic over depth: the
+    // deepest segment is the current directory, so this is also "copy the path I'm
+    // looking at" without a dedicated current-path-only control.
+    {
+        let p = dir.to_path_buf();
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        click.connect_pressed(move |gesture, _, x, y| {
+            let Some(button) = gesture.widget().and_downcast::<gtk::Button>() else {
+                return;
+            };
+            copy_path_popover(&button, &p, x, y);
+        });
+        button.add_controller(click);
+    }
     button
+}
+
+/// A one-item "Copy Path" popover anchored at the click point on a segment.
+fn copy_path_popover(anchor: &gtk::Button, path: &Path, x: f64, y: f64) {
+    let pop = gtk::Popover::new();
+    pop.add_css_class("menu");
+    pop.set_has_arrow(false);
+    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("context-menu");
+    let copy = gtk::Button::with_label("Copy Path");
+    copy.add_css_class("flat");
+    if let Some(lbl) = copy.child().and_downcast::<gtk::Label>() {
+        lbl.set_xalign(0.0);
+    }
+    {
+        let path = path.to_string_lossy().into_owned();
+        let pop = pop.clone();
+        copy.connect_clicked(move |c| {
+            c.clipboard().set_text(&path);
+            pop.popdown();
+        });
+    }
+    menu.append(&copy);
+    pop.set_child(Some(&menu));
+    pop.set_parent(anchor);
+    // The segment is rebuilt on navigation/resize, so don't leave the popover
+    // parented to it — unparent once it closes.
+    pop.connect_closed(|p| p.unparent());
+    pop.popup();
 }
 
 fn breadcrumb_sep() -> gtk::Label {
