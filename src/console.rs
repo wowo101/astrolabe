@@ -43,6 +43,9 @@ pub struct Console {
     /// Per-directory typed-command history, the source for autosuggestion (shared
     /// with the completer). Distinct from the transcript widgets.
     history: crate::completion::History,
+    /// The input's live completer — dismissed when the directory changes so a
+    /// suggestion (esp. a path ghost resolved against the old dir) doesn't linger.
+    completer: std::rc::Rc<crate::completion::Completer>,
 }
 
 /// Cap on retained typed commands per directory (for autosuggestion).
@@ -106,15 +109,7 @@ impl Console {
         #[cfg(feature = "syntax")]
         let input: gtk::TextView = {
             use sourceview5::prelude::*;
-            let buffer = sourceview5::Buffer::new(None);
-            if let Some(lang) = sourceview5::LanguageManager::default().language("sh") {
-                buffer.set_language(Some(&lang));
-            }
-            if let Some(scheme) = crate::preview::pick_scheme() {
-                buffer.set_style_scheme(Some(&scheme));
-            }
-            buffer.set_highlight_syntax(true);
-            let view = sourceview5::View::with_buffer(&buffer);
+            let view = sourceview5::View::with_buffer(&sh_buffer());
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             view.set_accepts_tab(false);
             view.set_cursor_visible(true);
@@ -202,6 +197,7 @@ impl Console {
             order: RefCell::new(Vec::new()),
             current,
             history,
+            completer,
         }
     }
 
@@ -232,6 +228,9 @@ impl Console {
         if self.current.borrow().as_deref() == Some(dir) {
             return;
         }
+        // The directory changed: drop any in-flight suggestion (a path ghost was
+        // resolved against the old directory).
+        self.completer.dismiss();
         {
             let mut transcripts = self.transcripts.borrow_mut();
             transcripts
@@ -370,14 +369,12 @@ fn entry_label(text: &str) -> gtk::Label {
         .build()
 }
 
-/// A transcript command entry (`❯ …`). With `syntax`, a read-only GtkSourceView
-/// so the recorded command is highlighted exactly like the input; otherwise a
-/// plain label.
+/// A `GtkSourceView` buffer set up for shell highlighting (language + the app's
+/// dark scheme). Shared by the input and the transcript command entries.
 #[cfg(feature = "syntax")]
-fn command_entry(command: &str) -> gtk::Widget {
+fn sh_buffer() -> sourceview5::Buffer {
     use sourceview5::prelude::*;
     let buffer = sourceview5::Buffer::new(None);
-    buffer.set_text(&format!("❯ {command}"));
     if let Some(lang) = sourceview5::LanguageManager::default().language("sh") {
         buffer.set_language(Some(&lang));
     }
@@ -385,6 +382,17 @@ fn command_entry(command: &str) -> gtk::Widget {
         buffer.set_style_scheme(Some(&scheme));
     }
     buffer.set_highlight_syntax(true);
+    buffer
+}
+
+/// A transcript command entry (`❯ …`). With `syntax`, a read-only GtkSourceView
+/// so the recorded command is highlighted exactly like the input; otherwise a
+/// plain label.
+#[cfg(feature = "syntax")]
+fn command_entry(command: &str) -> gtk::Widget {
+    use sourceview5::prelude::*;
+    let buffer = sh_buffer();
+    buffer.set_text(&format!("❯ {command}"));
     let view = sourceview5::View::with_buffer(&buffer);
     view.set_editable(false);
     view.set_cursor_visible(false);

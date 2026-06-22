@@ -290,8 +290,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       command position, **paths** (relative to the directory, `~`/hidden-aware) elsewhere. **One match**
       shows as **ghost text** accepted with **Tab**; **several** show in a **dropdown** at the token,
       navigated with **↑/↓** and accepted with **Enter/Tab** or a click; **Esc** dismisses. Completing
-      a directory chains into its contents. (Per-command **flags/sub-commands** are deferred to an
-      optional `carapace`-if-present layer.)
+      a directory chains into its contents; suggestions clear when you navigate to another directory.
+      (Per-command **flags/sub-commands** are deferred to an optional `carapace`-if-present layer.)
 - [x] **History autosuggestion** — the directory's past **typed** commands (not action-issued ones)
       flow through the **same** ghost/dropdown surface: a line you've run before that extends what
       you've typed is offered (most-recent-first), merged ahead of token completions.

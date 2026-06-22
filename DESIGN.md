@@ -191,8 +191,14 @@ or `cp -r` with Alt; multi-item via the selection — the direct-manipulation tw
 action is also reachable from a **right-click context menu** (object actions on the row, Paste when a
 set is held, New Folder always) that routes through the *same* `AppMsg::Action*` — one action path, three
 surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
-inline-rename the archive) rounds out the object actions. What's left of Phase 6: **share-via**, the
-**grep/glob → results view**, and **console autocompletion + syntax highlighting**.
+inline-rename the archive) rounds out the object actions.
+
+**The input is an assisted command line.** It completes **live as you type** (one match → dim ghost
+text accepted with Tab; several → a dropdown at the fragment, ↑/↓ + Enter/Tab/click), suggests this
+directory's **past typed commands** through the same surface, and **highlights shell syntax**
+(GtkSourceView) — so the command modality feels like a real shell, not a bare text box. Per-command
+flag completion is deferred (it needs per-command knowledge — a future `carapace`-if-present layer).
+What's left of Phase 6: **share-via** and the **grep/glob → results view**.
 
 ---
 

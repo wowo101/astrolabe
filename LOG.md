@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code review of the console-input feature; acted on findings
+
+Ran the independent multi-agent review over the autocomplete + history + syntax work (`51b8c34..HEAD`).
+Most flagged "correctness" candidates were **refuted** on inspection: the byte-offset slices
+(`c[token.text.len()..]`, `line[text.len()..]`) are safe because `starts_with` guarantees the offset
+is a char boundary; ghost text can't reach a submitted/recorded command because Enter `dismiss()`es
+(strips the ghost) before reading the buffer; `create_tag("ghost").expect()` is on a fresh buffer;
+`pick_scheme` is cfg-gated. Acted on the real ones:
+
+- **Stale ghost across navigation**: a path ghost is resolved against the shown directory, so it goes
+  wrong if you navigate elsewhere while it lingers. The Console now holds the `Completer` and
+  `dismiss()`es it in `set_dir` when the directory actually changes.
+- **Duplicated sh source-buffer setup** (input + `command_entry`): factored a `sh_buffer()` helper
+  (language + scheme + highlight).
+- **DESIGN.md** updated: added the "input is an assisted command line" principle (live completion +
+  history + highlighting) and marked autocomplete/syntax done in the Phase-6 status.
+
+Noted but not changed (acknowledged trade-offs): a `GtkSourceView` per transcript command line is
+heavier than a label (the price of highlighting); `history` and `transcripts` are parallel per-dir
+maps with different eviction (benign divergence).
+
+---
+
 ## 2026-06-22 — Completion fixes: re-entrancy crash, anchor, history highlighting
 
 Feedback + a runtime bug from the highlighted input:
