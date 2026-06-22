@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 8: icon fallback (no stale recycled icon)
+
+Since we dropped `standard::icon` from `DIR_ATTRS` and derive the row icon from `fast-content-type`,
+`icon_for` could return `None` if that attribute was ever absent — and `bind` only set the icon when
+`Some`, so a recycled `GtkListView` row would keep the *previous* item's icon. `icon_for` now always
+returns an icon (a generic `text-x-generic` fallback when the attribute is missing), and `bind` sets
+it unconditionally. Near-unreachable in practice (the fast type is essentially always present), but
+it removes a latent wrong-icon-on-recycle bug and the conditional set.
+
+---
+
 ## 2026-06-22 — Code-review batch 7: input hardening (caps + clipboard sanitize)
 
 Three local-DoS / safety findings from the security angle. Threat model is a hostile or accidental

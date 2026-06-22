@@ -563,9 +563,9 @@ impl FactoryComponent for Column {
             let lock = name_stack.next_sibling().and_downcast::<gtk::Image>().unwrap();
             let arrow = lock.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
-            if let Some(gicon) = crate::util::icon_for(&info) {
-                icon.set_from_gicon(&gicon);
-            }
+            // Always set (icon_for has a fallback) so a recycled row can't keep the
+            // previously-bound item's icon.
+            icon.set_from_gicon(&crate::util::icon_for(&info));
             label.set_label(&info.display_name());
             // A padlock when the current user can't write it (operations need sudo).
             let writable =

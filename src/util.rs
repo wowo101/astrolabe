@@ -24,10 +24,13 @@ pub fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
 /// The themed icon for a listing item, derived from `standard::fast-content-type`
 /// (we don't request the expensive `standard::icon` — see `DIR_ATTRS`). A
 /// directory's fast type is `inode/directory`, which maps to the folder icon, so
-/// this needs no special case.
-pub fn icon_for(info: &gio::FileInfo) -> Option<gio::Icon> {
+/// this needs no special case. Always returns an icon — a generic fallback when
+/// the attribute is somehow absent — so callers can set it unconditionally and a
+/// recycled row never keeps the previous item's icon.
+pub fn icon_for(info: &gio::FileInfo) -> gio::Icon {
     info.attribute_string("standard::fast-content-type")
         .map(|ct| gio::content_type_get_icon(&ct))
+        .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast())
 }
 
 /// Scroll an adjustment to its far end (reveal the rightmost column / the current
