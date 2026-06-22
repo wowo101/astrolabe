@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — View toggles one step smaller
+
+The three header view toggles (history · treemap · show-hidden) read a touch heavy at the
+default header-button size. Made them one step smaller — smaller symbolic icon (14px) and tighter
+padding, with min-size released so the button fits the content. Done via a single `view-toggles`
+class on the linked container (styled in CSS) rather than touching each of the three
+feature-gated `ToggleButton` call sites; they stay standard linked toggles, just smaller.
+
+---
+
 ## 2026-06-22 — Smooth scrolling on large lists; copy-on-right-click with a "Copied" flash
 
 *Scroll jank was the hover sync, not rendering.* With loading fixed, scrolling a big list was

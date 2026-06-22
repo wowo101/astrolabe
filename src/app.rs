@@ -591,6 +591,7 @@ impl SimpleComponent for App {
                         set_orientation: gtk::Orientation::Horizontal,
                         set_valign: gtk::Align::Center,
                         add_css_class: "linked",
+                        add_css_class: "view-toggles",
                     },
                 },
 
