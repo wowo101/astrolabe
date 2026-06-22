@@ -257,7 +257,11 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
   timer**: on Wayland scroll events arrive with gaps, and a timer expires inside them and re-arms
   the highlighter mid-scroll (whose redraw stalls the next frame → the scroll stutters in a loop);
   a motion controller on the scroller — whose coordinates change on a real move but not when
-  content scrolls under the pointer — is the correct signal.
+  content scrolls under the pointer — is the correct signal. And a hover is *targeted*, not
+  broadcast: an entry is a row in the column whose directory is its parent, so the highlight goes
+  to that one column (and the previously-hovered one is cleared) — not a `SetHover` walk of every
+  column's rows. (The treemap likewise resolves the hovered path to a node index once per change,
+  so the per-frame draw is an index lookup, not an O(n) path compare.)
 - **Revealing a column is an explicit act of *descent*, not a side effect of width.** When
   navigation opens a column (drill-in or a breadcrumb/`cd` jump) the deepest column is scrolled
   into view; collapsing, deselecting, or any unrelated width change leaves the horizontal scroll

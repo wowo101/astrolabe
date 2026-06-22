@@ -123,6 +123,10 @@ pub struct App {
     /// reveal the deepest column (rather than auto-snapping to the right edge on any
     /// width change). `None` until laid out.
     columns_hadj: Option<gtk::Adjustment>,
+    /// The column currently showing a cross-modal hover highlight, so a hover can
+    /// be sent to just the owning column (and the previous one cleared) instead of
+    /// broadcast to every column.
+    last_hover_col: Cell<Option<usize>>,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     /// Shared with every column: whether a copy/move set is held (the context
@@ -827,6 +831,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             action_clip_label: None,
             columns_hadj: None,
+            last_hover_col: Cell::new(None),
             show_hidden: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
@@ -1254,8 +1259,21 @@ impl SimpleComponent for App {
             AppMsg::Hover(path) => {
                 #[cfg(all(feature = "treemap", not(feature = "terminal")))]
                 self.treemap.set_hover(path.clone());
-                for i in 0..self.columns.len() {
-                    self.columns.send(i, ColumnInput::SetHover(path.clone()));
+                // A hovered entry is a row in the column whose directory is its
+                // parent. Highlight only that column (and clear the previously-
+                // highlighted one) instead of walking every column's rows.
+                let target = path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .and_then(|parent| self.nav.path.iter().position(|d| d == parent));
+                let prev = self.last_hover_col.replace(target);
+                if prev != target {
+                    if let Some(prev) = prev {
+                        self.columns.send(prev, ColumnInput::SetHover(None));
+                    }
+                }
+                if let Some(target) = target {
+                    self.columns.send(target, ColumnInput::SetHover(path.clone()));
                 }
             }
 

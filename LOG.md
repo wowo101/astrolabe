@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 5: hover efficiency (target the owning column + cache map index)
+
+Two per-event/per-frame costs the review's efficiency angle flagged on the hover path:
+
+*Targeted, not broadcast.* `AppMsg::Hover` sent `SetHover` to **every** column, each walking its
+visible rows toggling CSS — including columns that can't contain the path. A hovered entry is a row
+in the column whose directory is its *parent*, so we now resolve that one column (by matching
+`path.parent()` against `nav.path`) and send the highlight only there, clearing the previously-
+hovered column (tracked in `last_hover_col`). On genuine cross-row pointer travel this drops from
+O(columns × rows) CSS churn per crossing to one column's row-walk.
+
+*Index, not path, per frame.* The treemap's static-layer snapshot found the hovered cell with an
+O(n) `PathBuf` compare **every frame**. The hovered path is now resolved to its `nodes` index once
+(in `set_hover`, and re-resolved in `set_nodes`), so the per-frame draw looks the cell up by cheap
+index equality (`nodes.get(i)` guards a stale index). Same fix family as the base-layer cache: the
+per-frame draw scales with what changed, not with the directory size.
+
+---
+
 ## 2026-06-22 — Code-review batch 4: maintainability cleanups
 
 No behaviour change — paying down the smells the review's maintainability/altitude angles found:

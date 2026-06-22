@@ -90,6 +90,10 @@ mod imp {
         pub(super) nodes: RefCell<Vec<Node>>,
         /// Path highlighted by hover (map or browser).
         pub(super) hover: RefCell<Option<PathBuf>>,
+        /// The hovered path resolved to its index in `nodes`, recomputed only when
+        /// the hover or the nodes change — so the per-frame draw looks the hovered
+        /// cell up by cheap index equality, not an O(n) `PathBuf` compare per frame.
+        pub(super) hover_index: Cell<Option<usize>>,
         /// A multi-selection (P6): these cells are highlighted, the rest dimmed.
         pub(super) selection: RefCell<HashSet<PathBuf>>,
         /// Overlay label (e.g. "3 items · 12 MB") shown when a selection is active.
@@ -180,10 +184,15 @@ mod imp {
                     snapshot.append_node(base);
                 }
 
-                if let Some(hp) = self.hover.borrow().as_ref() {
-                    if !selection.contains(hp.as_path()) {
-                        if let Some((i, r)) = layout.iter().find(|(i, _)| nodes[*i].path == *hp) {
-                            draw_hover_cell(snapshot, &nodes[*i], *r);
+                // The hovered cell is looked up by its cached node index (resolved
+                // when the hover/nodes changed), so this is a cheap index compare
+                // per frame rather than an O(n) path compare.
+                if let Some(i) = self.hover_index.get() {
+                    if let Some(node) = nodes.get(i) {
+                        if !selection.contains(&node.path) {
+                            if let Some((_, r)) = layout.iter().find(|(j, _)| *j == i) {
+                                draw_hover_cell(snapshot, node, *r);
+                            }
                         }
                     }
                 }
@@ -219,7 +228,18 @@ impl MapArea {
         *self.imp().message.borrow_mut() = None; // cells supersede any message
         *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
         self.invalidate_base();
+        self.resolve_hover_index(); // the hovered path may map to a new index (or none)
         self.queue_draw();
+    }
+
+    /// Recompute the cached `nodes` index of the hovered path. Called whenever the
+    /// hover or the node set changes; keeps the per-frame draw an index lookup.
+    fn resolve_hover_index(&self) {
+        let imp = self.imp();
+        let index = imp.hover.borrow().as_ref().and_then(|hp| {
+            imp.nodes.borrow().iter().position(|n| n.path == *hp)
+        });
+        imp.hover_index.set(index);
     }
 
     fn nodes_snapshot(&self) -> Vec<Node> {
@@ -268,6 +288,7 @@ impl MapArea {
         let changed = *self.imp().hover.borrow() != path;
         if changed {
             *self.imp().hover.borrow_mut() = path;
+            self.resolve_hover_index(); // resolve once per change, not per frame
             self.queue_draw();
         }
         changed
