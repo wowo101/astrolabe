@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 2: preview insets (image occlusion + measure timing)
+
+The floating-metadata panel's content inset was set per-page, and the image page was missed: an
+image rendered with its top behind the 95%-opaque panel (the text and icon pages were tucked, the
+`picture` page wasn't). Extracted the inset to one `apply_content_inset(meta, text_view, icon,
+picture)` that tucks all three pages — the scrolling text slides *under* the panel (top margin =
+inset), the non-scrolling image and icon sit *below* it (same top margin, no occlusion).
+
+Two timing fixes for the inset (it must equal the panel's rendered height, which depends on the
+panel's allocated width via wrapping): the per-render sync now **defers the measure to idle**, so
+it runs after the layout pass when the panel's width is known (the first preview otherwise measured
+against a 0/fallback width); and a **resize hook** re-applies the inset when the pane width changes
+(via the text page scroller's viewport-width signal — the same width-change signal the breadcrumb
+uses), so a mid-preview resize that re-wraps the metadata no longer leaves the inset stale.
+
+---
+
 ## 2026-06-22 — Code-review batch 1: explicit column reveal + pointer-gated hover suppression
 
 A multi-agent review (focus: performance/stability, maintainability, security) flagged that two

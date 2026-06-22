@@ -55,8 +55,9 @@ columns are a pure function of that path. Predictable, and fully keyboard-drivea
 (hjkl/arrows) as well as mouse-driven.
 
 **Preview:** files show a preview column — text via `GtkSourceView`, images via
-`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); the content
-scrolls underneath it while it stays put.
+`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); scrolling text
+slides underneath it while it stays put, and the non-scrolling pages (image, icon) sit just below
+it. The inset tracks the panel's height (re-measured after layout and on pane resize).
 
 **Terminal:** a pane behind a `TerminalBackend` trait.
 - **MVP backend: VTE4** (`vte4`) — mature, proven in Rust+GTK4.

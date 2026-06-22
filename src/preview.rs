@@ -152,6 +152,23 @@ impl SimpleComponent for Preview {
         overlay.add_overlay(&meta);
         root.append(&overlay);
 
+        // Re-tuck the content under the panel when the pane width changes: a
+        // narrower pane wraps the metadata values onto more lines, so the panel
+        // grows and the inset must follow. The text page's scroller viewport width
+        // (its hadjustment page-size) tracks the pane width — the same width-change
+        // signal the breadcrumb uses to re-elide.
+        if let Some(scroll) = stack.child_by_name("text").and_downcast::<gtk::ScrolledWindow>() {
+            let meta = meta.clone();
+            let text_view = text_view.clone();
+            let icon = icon.clone();
+            let picture = picture.clone();
+            scroll
+                .hadjustment()
+                .connect_notify_local(Some("page-size"), move |_, _| {
+                    apply_content_inset(&meta, &text_view, &icon, &picture);
+                });
+        }
+
         let model = Preview {
             visible: false,
             stack,
@@ -292,14 +309,18 @@ impl Preview {
         self.stack.set_visible_child_name("none");
     }
 
-    /// Keep the content tucked below the floating metadata panel: the text page's
-    /// top inset (and the icon page's top margin) track the panel's current height,
-    /// so the file starts just under it but scrolls behind it.
+    /// Keep the content tucked below the floating metadata panel. Deferred to idle
+    /// so the panel is measured *after* this layout pass — its wrapped height
+    /// depends on its allocated width, which (on the first preview) is only known
+    /// once it's been allocated.
     fn sync_content_inset(&self) {
-        let width = self.meta.width().max(WIDTH);
-        let panel = self.meta.measure(gtk::Orientation::Vertical, width).1;
-        self.text_view.set_top_margin(PAD + panel);
-        self.icon.set_margin_top(panel + PAD * 2);
+        let meta = self.meta.clone();
+        let text_view = self.text_view.clone();
+        let icon = self.icon.clone();
+        let picture = self.picture.clone();
+        gtk::glib::idle_add_local_once(move || {
+            apply_content_inset(&meta, &text_view, &icon, &picture);
+        });
     }
 
     fn show_meta(&self, file: &gio::File, info: Option<&gio::FileInfo>) {
@@ -335,6 +356,24 @@ impl Preview {
         }
         self.sync_content_inset();
     }
+}
+
+/// Tuck every content page below the floating metadata panel by the panel's
+/// measured height. The text page scrolls *under* the panel (its top margin is the
+/// inset, so the first line sits just below the panel then slides behind it); the
+/// image and icon pages don't scroll, so the same top margin keeps them fully
+/// below the panel rather than occluded by it.
+fn apply_content_inset(
+    meta: &gtk::Box,
+    text_view: &gtk::TextView,
+    icon: &gtk::Image,
+    picture: &gtk::Picture,
+) {
+    let width = if meta.width() > 0 { meta.width() } else { WIDTH };
+    let panel = meta.measure(gtk::Orientation::Vertical, width).1;
+    text_view.set_top_margin(PAD + panel);
+    icon.set_margin_top(panel + PAD * 2);
+    picture.set_margin_top(panel + PAD);
 }
 
 fn set_text_margins(view: &impl IsA<gtk::TextView>) {
