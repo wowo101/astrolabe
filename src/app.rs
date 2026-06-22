@@ -1150,11 +1150,14 @@ impl SimpleComponent for App {
                 // selection, and just collapse anything deeper.
                 let child = if is_dir { file.path() } else { None };
                 let already_open = child.is_some() && self.nav.path.get(index + 1) == child.as_ref();
+                // Depth to keep — the clicked column plus, if its child stays open,
+                // that child. The column list and `nav.path` truncate to the same
+                // depth, so derive it once.
+                let depth = if already_open { index + 2 } else { index + 1 };
 
                 {
                     let mut guard = self.columns.guard();
-                    let keep = if already_open { index + 2 } else { index + 1 };
-                    while guard.len() > keep {
+                    while guard.len() > depth {
                         guard.pop_back();
                     }
                     if is_dir && !already_open {
@@ -1165,23 +1168,19 @@ impl SimpleComponent for App {
                         });
                     }
                 }
+                self.nav.path.truncate(depth);
 
-                // Keep the path in sync: drop columns to the right; a directory
-                // opens a new column (or keeps the open one), a file keeps its parent
-                // column as deepest.
+                // A directory opens a new column (or keeps the open one), a file
+                // keeps its parent column as deepest.
                 if already_open {
-                    self.nav.path.truncate(index + 2);
                     self.columns.send(index + 1, ColumnInput::Deselect);
-                } else {
-                    self.nav.path.truncate(index + 1);
-                    if is_dir {
-                        if let Some(path) = child {
-                            self.nav.path.push(path);
-                        }
-                        // A new column appeared to the right — reveal it. (Collapse
-                        // and file-select don't, so the scroll stays put.)
-                        self.reveal_deepest_column();
+                } else if is_dir {
+                    if let Some(path) = child {
+                        self.nav.path.push(path);
                     }
+                    // A new column appeared to the right — reveal it. (Collapse and
+                    // file-select don't, so the scroll stays put.)
+                    self.reveal_deepest_column();
                 }
 
                 // A file shows its preview; a directory opens a new column. In

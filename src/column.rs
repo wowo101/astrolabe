@@ -662,7 +662,7 @@ impl FactoryComponent for Column {
         }
         {
             let scrolling = self.scrolling.clone();
-            let last = Cell::new((f64::NAN, f64::NAN));
+            let last: Cell<Option<(f64, f64)>> = Cell::new(None);
             let motion = gtk::EventControllerMotion::new();
             {
                 let inside = pointer_inside.clone();
@@ -673,10 +673,14 @@ impl FactoryComponent for Column {
                 motion.connect_leave(move |_| inside.set(false));
             }
             motion.connect_motion(move |_, x, y| {
-                let (lx, ly) = last.get();
-                // Ignore sub-pixel jitter; any real move ends scroll suppression.
-                if !((x - lx).abs() < 0.5 && (y - ly).abs() < 0.5) {
-                    last.set((x, y));
+                // The first event, or a move of ≥0.5px, is genuine pointer movement
+                // and ends scroll suppression; sub-pixel jitter doesn't.
+                let moved = match last.get() {
+                    Some((lx, ly)) => (x - lx).abs() >= 0.5 || (y - ly).abs() >= 0.5,
+                    None => true,
+                };
+                if moved {
+                    last.set(Some((x, y)));
                     scrolling.set(false);
                 }
             });

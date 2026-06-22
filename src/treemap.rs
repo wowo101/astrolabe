@@ -207,11 +207,18 @@ impl MapArea {
         glib::Object::new()
     }
 
+    /// Drop the cached static-layer render node. Call from every mutation of state
+    /// the base layer draws (nodes / selection / overlay / message) so the cache
+    /// can't go stale; hover is *not* in the base, so it must not call this.
+    fn invalidate_base(&self) {
+        *self.imp().base_cache.borrow_mut() = None;
+    }
+
     fn set_nodes(&self, nodes: Vec<Node>) {
         *self.imp().nodes.borrow_mut() = nodes;
         *self.imp().message.borrow_mut() = None; // cells supersede any message
         *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
-        *self.imp().base_cache.borrow_mut() = None; // and re-render the base layer
+        self.invalidate_base();
         self.queue_draw();
     }
 
@@ -247,7 +254,7 @@ impl MapArea {
     /// Show a whole-pane message (e.g. "Computing…") instead of cells.
     fn set_message(&self, msg: Option<String>) {
         *self.imp().message.borrow_mut() = msg;
-        *self.imp().base_cache.borrow_mut() = None;
+        self.invalidate_base();
         self.queue_draw();
     }
 
@@ -275,7 +282,7 @@ impl MapArea {
         }
         *self.imp().selection.borrow_mut() = paths.into_iter().collect();
         *self.imp().overlay.borrow_mut() = overlay;
-        *self.imp().base_cache.borrow_mut() = None; // selection/overlay are in the base
+        self.invalidate_base(); // selection/overlay are in the base
         self.queue_draw();
     }
 
@@ -672,8 +679,6 @@ fn cells_texture(
     Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
 }
 
-/// Static (no transition) draw: the settled level fills the children area.
-#[allow(clippy::too_many_arguments)] // a draw fn with genuinely many inputs
 /// Render the static cell layer — every cell in its settled state (selected /
 /// dimmed / normal), plus the selection-summary overlay. The hover highlight is
 /// *not* here: it's drawn separately (see `draw_hover_cell`) so this layer can be

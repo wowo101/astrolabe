@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 4: maintainability cleanups
+
+No behaviour change — paying down the smells the review's maintainability/altitude angles found:
+
+- **Treemap cache owns its invalidation.** The three base-layer mutators each hand-cleared
+  `base_cache`; a future 4th would forget and ship a stale render node. Funnelled through one
+  `invalidate_base()` (documented: call it for nodes/selection/overlay/message, never for hover).
+- **`render_static` doc/attr.** Removed a stale one-line doc left above the new doc block, and a
+  now-dead `#[allow(clippy::too_many_arguments)]` (the fn dropped a param and is under the lint's
+  threshold — confirmed clippy-clean on the treemap build).
+- **Scroll-motion sentinel.** Replaced the NaN-initialised `(f64,f64)` "last position" + double-
+  negative compare with an explicit `Option<(f64,f64)>` (`None` = first event), so the first-move
+  semantics are stated, not riding on NaN-compare quirks a future simplifier could silently break.
+- **One depth in the reselect handler.** `ColumnSelected` computed the keep/truncate depth as
+  `index+2`/`index+1` in two places (column list vs `nav.path`); derived it once so they can't desync.
+
+---
+
 ## 2026-06-22 — Code-review batch 3: `--` end-of-options guard on action commands
 
 The security angle flagged a hardening gap: GUI actions build shell commands by interpolating
