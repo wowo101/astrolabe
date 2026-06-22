@@ -114,12 +114,6 @@ impl Completer {
         self.popover.is_visible() || self.ghost.borrow().is_some()
     }
 
-    /// Whether the multi-candidate dropdown is shown (Enter accepts it; a lone
-    /// ghost is Tab-only).
-    pub fn dropdown_visible(&self) -> bool {
-        self.popover.is_visible()
-    }
-
     /// Called on every buffer change. Defers the recompute to idle so we never
     /// edit the buffer *inside* the `changed` emission — doing so re-enters the
     /// GtkSourceView highlight engine and invalidates its iterators. Coalesced.
@@ -191,13 +185,16 @@ impl Completer {
             }
         }
 
-        // Then token completion: command names (command position) or paths.
+        // Then token completion: command names (command position) or paths. A
+        // directory-only command (cd, …) restricts path matches to directories.
         let cmds = self
             .commands
             .borrow_mut()
             .get_or_insert_with(|| Rc::new(complete::path_commands()))
             .clone();
-        for c in complete::candidates(&token, &cwd, &cmds)
+        let dirs_only = !token.command_position
+            && complete::wants_directory(text.split_whitespace().next().unwrap_or(""));
+        for c in complete::candidates(&token, &cwd, &cmds, dirs_only)
             .into_iter()
             .take(TOKEN_MAX)
         {
@@ -232,8 +229,8 @@ impl Completer {
         self.applying.set(false);
     }
 
-    /// Accept the current suggestion (Tab, or Enter on the dropdown). Returns
-    /// whether anything was accepted.
+    /// Accept a suggestion via **Tab**: the ghost, or the dropdown's selected row
+    /// (or its first if none selected). Returns whether anything was accepted.
     pub fn accept(self: &Rc<Self>) -> bool {
         if self.popover.is_visible() {
             let idx = self
@@ -251,7 +248,19 @@ impl Completer {
         }
     }
 
-    /// Move the dropdown selection (↑/↓), wrapping. No-op without a dropdown.
+    /// Accept via **Enter**: only an *explicitly selected* dropdown row (so Enter
+    /// otherwise submits the line). A lone ghost is Tab-only.
+    pub fn accept_selected(self: &Rc<Self>) -> bool {
+        if self.popover.is_visible() {
+            if let Some(row) = self.list.selected_row() {
+                self.apply(row.index() as usize);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Move the dropdown selection (↑/↓), wrapping; the first ↓/↑ starts it.
     pub fn move_selection(&self, delta: i32) -> bool {
         if !self.popover.is_visible() {
             return false;
@@ -260,8 +269,11 @@ impl Completer {
         if n == 0 {
             return false;
         }
-        let cur = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
-        let next = (cur + delta).rem_euclid(n);
+        let next = match self.list.selected_row() {
+            Some(r) => (r.index() + delta).rem_euclid(n),
+            None if delta > 0 => 0,
+            None => n - 1,
+        };
         if let Some(row) = self.list.row_at_index(next) {
             self.list.select_row(Some(&row));
         }
@@ -354,9 +366,9 @@ impl Completer {
             row.set_child(Some(&label));
             self.list.append(&row);
         }
-        if let Some(first) = self.list.row_at_index(0) {
-            self.list.select_row(Some(&first));
-        }
+        // No pre-selection: Enter submits the line until the user arrows into a
+        // choice; ↓/↑ start the selection; Tab takes the first.
+        self.list.select_row(gtk::ListBoxRow::NONE);
         self.point_at(anchor_byte, text);
         self.popover.popup();
     }

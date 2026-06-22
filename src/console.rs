@@ -49,6 +49,8 @@ pub struct Console {
     /// Re-run a command (the transcript's per-command repeat button) — same path
     /// as typing it and pressing Enter.
     on_submit: Rc<dyn Fn(String)>,
+    /// Busy spinner in the seam bar, shown while a command is running.
+    spinner: gtk::Spinner,
 }
 
 /// Cap on retained typed commands per directory (for autosuggestion).
@@ -99,10 +101,15 @@ impl Console {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
-        // Seam bar carrying the path (and later git/time) — the app's breadcrumb.
+        // Seam bar carrying the path (and later git/time) — the app's breadcrumb,
+        // plus a spinner shown while a command runs (feedback for slow searches).
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("console-bar");
         bar.append(breadcrumb);
+        let spinner = gtk::Spinner::new();
+        spinner.add_css_class("console-spinner");
+        spinner.set_visible(false);
+        bar.append(&spinner);
         widget.append(&bar);
 
         // Growable multi-line input pinned at the bottom, with a `❯` prompt that
@@ -159,9 +166,9 @@ impl Console {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if !state.contains(gdk::ModifierType::SHIFT_MASK) =>
                 {
-                    // Enter accepts the dropdown; a lone ghost is Tab-only, so
-                    // otherwise dismiss it (don't submit the ghost) and submit.
-                    if completer.dropdown_visible() && completer.accept() {
+                    // Enter accepts only a row you've explicitly arrowed to;
+                    // otherwise it submits (dismissing any ghost/dropdown first).
+                    if completer.accept_selected() {
                         return glib::Propagation::Stop;
                     }
                     completer.dismiss();
@@ -206,6 +213,17 @@ impl Console {
             history,
             completer,
             on_submit,
+            spinner,
+        }
+    }
+
+    /// Show/spin (or hide/stop) the busy spinner while a command runs.
+    pub fn set_busy(&self, busy: bool) {
+        self.spinner.set_visible(busy);
+        if busy {
+            self.spinner.start();
+        } else {
+            self.spinner.stop();
         }
     }
 
@@ -274,8 +292,15 @@ impl Console {
         let on_submit = self.on_submit.clone();
         self.with_current(|t| {
             t.drop_hint();
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             row.add_css_class("command-row");
+            // `❯` prompt as its own label (kept out of the highlighted buffer),
+            // aligned with the input's prompt.
+            let prompt = gtk::Label::new(Some("❯"));
+            prompt.add_css_class("console-prompt");
+            prompt.add_css_class("monospace");
+            prompt.set_valign(gtk::Align::Start);
+            row.append(&prompt);
             let entry = command_entry(command);
             entry.set_hexpand(true);
             row.append(&entry);
@@ -405,14 +430,15 @@ fn sh_buffer() -> sourceview5::Buffer {
     buffer
 }
 
-/// A transcript command entry (`❯ …`). With `syntax`, a read-only GtkSourceView
-/// so the recorded command is highlighted exactly like the input; otherwise a
-/// plain label.
+/// A transcript command entry — *just the command*, syntax-highlighted (the `❯`
+/// prompt is a separate label in `append_command`; putting it in the buffer threw
+/// off the shell lexer so nothing highlighted). With `syntax`, a read-only
+/// GtkSourceView matching the input; otherwise a plain label.
 #[cfg(feature = "syntax")]
 fn command_entry(command: &str) -> gtk::Widget {
     use sourceview5::prelude::*;
     let buffer = sh_buffer();
-    buffer.set_text(&format!("❯ {command}"));
+    buffer.set_text(command);
     let view = sourceview5::View::with_buffer(&buffer);
     view.set_editable(false);
     view.set_cursor_visible(false);
@@ -431,7 +457,7 @@ fn command_entry(command: &str) -> gtk::Widget {
 
 #[cfg(not(feature = "syntax"))]
 fn command_entry(command: &str) -> gtk::Widget {
-    let label = entry_label(&format!("❯ {command}"));
+    let label = entry_label(command);
     label.add_css_class("console-cmd");
     label.upcast()
 }

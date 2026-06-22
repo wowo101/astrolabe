@@ -67,6 +67,9 @@ pub struct App {
     /// The in-flight search, if any (its output routes to the results pane).
     #[cfg(feature = "console")]
     search: Option<Search>,
+    /// Number of commands currently running — drives the console busy spinner.
+    #[cfg(feature = "console")]
+    commands_running: std::cell::Cell<u32>,
     /// The header toggle for the history layer (so sending a command can open it).
     #[cfg(feature = "console")]
     history_toggle: Option<gtk::ToggleButton>,
@@ -451,6 +454,21 @@ impl App {
         }
     }
 
+    /// Bump the running-command count and show the busy spinner.
+    #[cfg(feature = "console")]
+    fn command_started(&self) {
+        self.commands_running.set(self.commands_running.get() + 1);
+        self.console.set_busy(true);
+    }
+
+    /// One command finished — hide the spinner once none are left running.
+    #[cfg(feature = "console")]
+    fn command_finished(&self) {
+        let n = self.commands_running.get().saturating_sub(1);
+        self.commands_running.set(n);
+        self.console.set_busy(n > 0);
+    }
+
     /// Reveal the results pane, giving it a reasonable height the first time.
     #[cfg(feature = "console")]
     fn open_results(&self) {
@@ -753,6 +771,8 @@ impl SimpleComponent for App {
             results_split: None,
             #[cfg(feature = "console")]
             search: None,
+            #[cfg(feature = "console")]
+            commands_running: std::cell::Cell::new(0),
             #[cfg(feature = "console")]
             history_toggle: None,
             #[cfg(feature = "console")]
@@ -1573,6 +1593,7 @@ impl SimpleComponent for App {
                         return;
                     }
                 };
+                self.command_started();
                 let input = sender.input_sender().clone();
                 if is_search {
                     // Read stdout (→ results) and stderr (→ transcript) to the end,
@@ -1613,6 +1634,7 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::CommandDone { success } => {
+                self.command_finished();
                 self.console.finish_output();
                 // A move-paste releases its held set only once the move succeeded.
                 if self.clear_clipboard_on_success.replace(false) && success {
@@ -1625,13 +1647,19 @@ impl SimpleComponent for App {
             // stays clean (empty on no matches).
             #[cfg(feature = "console")]
             AppMsg::SearchDone { stdout, stderr } => {
+                self.command_finished();
                 let search = self.search.take();
                 if stderr.trim().is_empty() {
-                    // A well-formed search → show the list (even if empty).
+                    // A well-formed search → show the list (even if empty) and
+                    // record a one-line summary in the log (a result, not output),
+                    // so the command + its outcome build history without opening it.
                     if let Some(search) = search {
                         let rows = crate::results::parse(&stdout, &search.base);
+                        let n = rows.len();
                         self.results.set_rows(&search.query, &search.base, rows);
                         self.open_results();
+                        let summary = format!("{n} result{}", if n == 1 { "" } else { "s" });
+                        self.console.stream_output(&summary);
                     }
                     self.console.finish_output();
                 } else {

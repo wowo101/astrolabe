@@ -171,6 +171,15 @@ alone doesn't open the log. The transcript itself **grows to fit its output and 
 starts at the first line's height, not a fixed block). (A *cut* dims its held rows until paste or
 cancel, so the pending move is visible where it will happen.)
 
+**Recording is separate from revealing.** Every command is *recorded* in its directory's log as it
+runs — including ones whose result shows elsewhere (a search records a `N results` summary line) or
+nowhere visible (`cd`). What stays gated is the *reveal*: recording builds the per-directory history
+without forcing the pane open. The earlier instinct to record nothing when results routed to the
+results pane was wrong — it left the log claiming "no history yet" right after a search; the layer that
+gave was the design, not the principle (reveal-on-output still holds; recording simply isn't reveal). A
+faint **busy spinner** in the seam bar covers the gap a slow command opens between *record* and
+*result* — feedback that something is running without committing to a pane that may have nothing to show.
+
 **A pane appears only when it has something to show.** The results pane opens on a *well-formed*
 search that ran cleanly (even with zero hits → an empty list); a search that errored sends its
 stderr to the log and leaves the results pane alone. So neither pane pops up emptily.
@@ -199,10 +208,14 @@ surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `
 inline-rename the archive) rounds out the object actions.
 
 **The input is an assisted command line.** It completes **live as you type** (one match → dim ghost
-text accepted with Tab; several → a dropdown at the fragment, ↑/↓ + Enter/Tab/click), suggests this
-directory's **past typed commands** through the same surface, and **highlights shell syntax**
-(GtkSourceView) — so the command modality feels like a real shell, not a bare text box. Per-command
-flag completion is deferred (it needs per-command knowledge — a future `carapace`-if-present layer).
+text accepted with Tab; several → a dropdown at the fragment), suggests this directory's **past typed
+commands** through the same surface, and **highlights shell syntax** (GtkSourceView) — so the command
+modality feels like a real shell, not a bare text box. **Acceptance follows intent, not proximity:** the
+dropdown is *not* pre-selected, so **Enter submits the line** (the common case — you typed what you
+meant) until you've explicitly arrowed into a choice; **Tab** is the deliberate "complete it" key (takes
+the first if none is selected). Completion is also **command-aware** where it's cheap to be: a command
+that takes a directory (`cd`/`pushd`/`rmdir`) offers only directories. Per-command *flag* completion is
+deferred (it needs per-command knowledge — a future `carapace`-if-present layer).
 
 **Search results are a second, transient view that drives navigation.** A recognised search
 (`grep`/`rg`/`find`/`fd`/`glob`) is still just a command on the one surface — echoed and recorded —

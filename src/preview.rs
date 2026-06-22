@@ -53,14 +53,15 @@ impl SimpleComponent for Preview {
     type Output = ();
 
     view! {
+        // A fixed metadata header over the content stack; the *text* page scrolls
+        // in its own scroller (so scroll-to-line works natively), images scale to
+        // fit. (Previously one outer scroller wrapped everything, which meant
+        // scroll_to_mark couldn't move the text view.)
         #[root]
-        gtk::ScrolledWindow {
+        gtk::Box {
+            set_orientation: gtk::Orientation::Vertical,
             set_width_request: WIDTH,
             set_hexpand: false,
-            // hscroll Never + small-min-width children keeps the pane exactly a
-            // column wide regardless of content; vscroll handles tall content.
-            set_hscrollbar_policy: gtk::PolicyType::Never,
-            set_vscrollbar_policy: gtk::PolicyType::Automatic,
             add_css_class: "preview",
             #[watch]
             set_visible: model.visible,
@@ -94,7 +95,14 @@ impl SimpleComponent for Preview {
             view.set_show_line_numbers(true);
             view.set_wrap_mode(gtk::WrapMode::WordChar);
             set_text_margins(&view);
-            stack.add_named(&view, Some("text"));
+            // The view is the direct child of its own scroller, so it owns the
+            // scroll adjustments and `scroll_to_mark` works.
+            let text_scroll = gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&view)
+                .build();
+            stack.add_named(&text_scroll, Some("text"));
             (buffer, view.upcast::<gtk::TextView>())
         };
         #[cfg(not(feature = "syntax"))]
@@ -107,7 +115,12 @@ impl SimpleComponent for Preview {
                 .build();
             set_text_margins(&view);
             let buffer = view.buffer();
-            stack.add_named(&view, Some("text"));
+            let text_scroll = gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&view)
+                .build();
+            stack.add_named(&text_scroll, Some("text"));
             (buffer, view.upcast::<gtk::TextView>())
         };
 
@@ -126,15 +139,11 @@ impl SimpleComponent for Preview {
             .build();
         meta.add_css_class("preview-meta");
 
-        // Metadata on top, content below; the whole thing scrolls vertically.
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        // Stretch to the viewport so the content stack fills the pane height
-        // (the scrolled window still scrolls when content is taller).
-        content.set_vexpand(true);
-        content.append(&meta);
-        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        content.append(&stack);
-        root.set_child(Some(&content));
+        // Fixed metadata header, then the content stack fills the rest (its text
+        // page scrolls internally).
+        root.append(&meta);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&stack);
 
         let model = Preview {
             visible: false,

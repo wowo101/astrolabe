@@ -110,6 +110,11 @@
 .results-list > row:nth-child(even) {
     background-color: alpha(currentColor, 0.05);
 }
+/* Selection must win over the stripe (same specificity → declared later). */
+.results-list > row:selected {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
 
 /* Action bar — the leftmost group in the header bar (on standard chrome,
    continuous with the title bar). It governs everything below (starting with
@@ -133,15 +138,19 @@
     background-color: transparent;
 }
 
-/* Per-command "run again" button — revealed on hovering the command row. */
+/* Busy spinner in the seam bar (shown while a command runs). */
+.console-spinner {
+    margin: 0 8px;
+    min-width: 14px;
+    min-height: 14px;
+}
+
+/* Per-command "run again" button — dim, brightening on hover. */
 .command-repeat {
-    opacity: 0;
+    opacity: 0.4;
     min-height: 0;
     padding: 0 4px;
     margin: 0;
-}
-.command-row:hover .command-repeat {
-    opacity: 0.55;
 }
 .command-repeat:hover {
     opacity: 1;

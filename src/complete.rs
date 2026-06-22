@@ -37,8 +37,9 @@ pub fn token_at(line: &str, cursor: usize) -> Token {
 
 /// Candidate replacements for `token` — the full token text to substitute (dirs
 /// keep a trailing `/`). Command names use `commands`; everything else lists the
-/// filesystem relative to `cwd`.
-pub fn candidates(token: &Token, cwd: &Path, commands: &[String]) -> Vec<String> {
+/// filesystem relative to `cwd`. `dirs_only` restricts path matches to directories
+/// (for commands like `cd`).
+pub fn candidates(token: &Token, cwd: &Path, commands: &[String], dirs_only: bool) -> Vec<String> {
     // A command with a slash (`./x`, `/usr/bin/x`) is a path, not a bare name.
     if token.command_position && !token.text.contains('/') {
         commands
@@ -47,13 +48,19 @@ pub fn candidates(token: &Token, cwd: &Path, commands: &[String]) -> Vec<String>
             .cloned()
             .collect()
     } else {
-        path_candidates(&token.text, cwd)
+        path_candidates(&token.text, cwd, dirs_only)
     }
+}
+
+/// Commands whose path arguments are directories — their completion should offer
+/// only directories. (`cd`/`pushd` navigate; `rmdir` removes empty dirs.)
+pub fn wants_directory(command: &str) -> bool {
+    matches!(command, "cd" | "pushd" | "rmdir")
 }
 
 /// Filesystem candidates for a path token, e.g. `src/ma` → `["src/main.rs"]`.
 /// Hidden entries are offered only when the prefix itself starts with `.`.
-fn path_candidates(token: &str, cwd: &Path) -> Vec<String> {
+fn path_candidates(token: &str, cwd: &Path, dirs_only: bool) -> Vec<String> {
     // Split into the directory part (kept verbatim, incl. trailing `/`) and the
     // basename prefix we match on.
     let (dir_typed, prefix) = match token.rfind('/') {
@@ -74,6 +81,9 @@ fn path_candidates(token: &str, cwd: &Path) -> Vec<String> {
                 continue;
             }
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if dirs_only && !is_dir {
+                continue;
+            }
             let slash = if is_dir { "/" } else { "" };
             out.push(format!("{dir_typed}{name}{slash}"));
         }
@@ -178,25 +188,31 @@ mod tests {
             text: "a".into(),
             command_position: false,
         };
-        let mut got = candidates(&tok, &dir, &[]);
+        let mut got = candidates(&tok, &dir, &[], false);
         got.sort();
         assert_eq!(got, vec!["alpha.txt".to_string(), "apple.txt".to_string()]);
 
         // Empty prefix lists non-hidden, dirs get a trailing slash.
         let tok = Token { start: 0, text: String::new(), command_position: false };
-        let got = candidates(&tok, &dir, &[]);
+        let got = candidates(&tok, &dir, &[], false);
         assert!(got.contains(&"sub/".to_string()));
         assert!(!got.iter().any(|c| c.starts_with('.'))); // hidden excluded
 
         // Dot prefix reveals hidden.
         let tok = Token { start: 0, text: ".".into(), command_position: false };
-        let got = candidates(&tok, &dir, &[]);
+        let got = candidates(&tok, &dir, &[], false);
         assert!(got.contains(&".hidden".to_string()));
+
+        // dirs_only keeps only directories (for `cd` & co.).
+        let tok = Token { start: 0, text: String::new(), command_position: false };
+        let got = candidates(&tok, &dir, &[], true);
+        assert_eq!(got, vec!["sub/".to_string()]);
+        assert!(wants_directory("cd") && !wants_directory("grep"));
 
         // Command position → command names.
         let cmds = vec!["cat".to_string(), "cargo".to_string(), "ls".to_string()];
         let tok = Token { start: 0, text: "ca".into(), command_position: true };
-        let mut got = candidates(&tok, &dir, &cmds);
+        let mut got = candidates(&tok, &dir, &cmds, false);
         got.sort();
         assert_eq!(got, vec!["cargo".to_string(), "cat".to_string()]);
 

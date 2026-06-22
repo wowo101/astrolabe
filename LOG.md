@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Batch: log record, autocomplete, results/preview (systematised)
+
+A grab-bag of feedback, grouped by root cause rather than patched case-by-case:
+
+*Log as a complete, readable record.* The `❯` prompt was **inside** the GtkSourceView buffer, which
+threw off the shell lexer → no highlighting; moved `❯` to a separate label so the view highlights only
+the command (also aligns the caret with the input). Searches now record a **summary line** (`N results`)
+in the transcript — the command + outcome build history without opening the log. The repeat button is
+now dim-but-visible (the hover-from-`opacity:0` was effectively invisible). (The "no history" report is
+the per-directory model: a command logs in the directory it ran in; navigating via a result lands you
+in another dir's empty log — now clearer with the visible summary.)
+
+*Autocomplete correctness.* Directory-only commands (`cd`/`pushd`/`rmdir`, via `wants_directory`) pass
+a `dirs_only` flag so completion offers only directories. The dropdown no longer pre-selects a row:
+**Enter submits** the line unless you've arrowed into a choice (`accept_selected`), **Tab** always
+completes (first if none selected), ↓/↑ start the selection.
+
+*Results → preview.* A generic **busy spinner** in the seam bar shows while *any* command runs
+(command count drives it) — feedback for slow greps. Results-row **selection** now beats the stripe
+(`:selected` CSS). The empty-preview + no-scroll were one root cause: the text view lived inside the
+*outer* ScrolledWindow, so `scroll_to_mark` couldn't move it and a short new file showed the old scroll
+position (blank). Restructured the preview — fixed meta header + the text view in **its own scroller**
+— so scrolling is native, scroll-to-line works, and new files start at the top.
+
+---
+
 ## 2026-06-22 — Pre-release refinements: pane behaviour, preview scroll, repeat
 
 A round of "feel" fixes ahead of the release review:
