@@ -1394,6 +1394,9 @@ impl SimpleComponent for App {
                 // silent success never pops the panel (the browser shows the result).
                 if reveal {
                     self.reveal_history();
+                    // Only typed commands feed autosuggestion (not action-issued
+                    // gio trash / cp / mv …).
+                    self.console.record_history(&cmd);
                 }
                 self.console.append_command(&cmd);
                 let cwd = self

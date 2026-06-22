@@ -8,12 +8,20 @@
 //! will reuse this same surface.)
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use relm4::gtk::{self, gdk, prelude::*};
 
 use crate::complete;
+
+/// Per-directory command history (raw typed lines), shared with the Console.
+pub type History = Rc<RefCell<HashMap<PathBuf, Vec<String>>>>;
+
+/// How many history matches / token completions to offer at most.
+const HISTORY_MAX: usize = 8;
+const TOKEN_MAX: usize = 30;
 
 #[derive(Clone)]
 struct Candidate {
@@ -23,6 +31,8 @@ struct Candidate {
     insert: String,
     /// Add a trailing space on accept (a finished item, not a directory).
     finish: bool,
+    /// Re-run completion after accepting (a directory → its contents).
+    chain: bool,
 }
 
 pub struct Completer {
@@ -35,6 +45,8 @@ pub struct Completer {
     cands: RefCell<Vec<Candidate>>,
     /// The current directory, for relative-path completion (shared with Console).
     current: Rc<RefCell<Option<PathBuf>>>,
+    /// Per-directory typed-command history (shared with Console).
+    history: History,
     /// PATH command names, scanned once.
     commands: RefCell<Option<Rc<Vec<String>>>>,
     /// Guards re-entrancy: our own buffer edits also emit `changed`.
@@ -42,7 +54,11 @@ pub struct Completer {
 }
 
 impl Completer {
-    pub fn new(view: &gtk::TextView, current: Rc<RefCell<Option<PathBuf>>>) -> Rc<Self> {
+    pub fn new(
+        view: &gtk::TextView,
+        current: Rc<RefCell<Option<PathBuf>>>,
+        history: History,
+    ) -> Rc<Self> {
         let buffer = view.buffer();
         let ghost_tag = buffer
             .create_tag(Some("ghost"), &[("foreground", &"#888a85")])
@@ -74,6 +90,7 @@ impl Completer {
             ghost: RefCell::new(None),
             cands: RefCell::new(Vec::new()),
             current,
+            history,
             commands: RefCell::new(None),
             applying: Cell::new(false),
         });
@@ -128,23 +145,52 @@ impl Completer {
             .borrow()
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
+
+        let mut cands: Vec<Candidate> = Vec::new();
+
+        // History first: this directory's past typed commands that extend the
+        // whole line (most recent first, deduped) — the daily-driver win.
+        {
+            let history = self.history.borrow();
+            if let Some(lines) = history.get(&cwd) {
+                let mut seen = HashSet::new();
+                for line in lines.iter().rev() {
+                    if line.len() > text.len()
+                        && line.starts_with(text.as_str())
+                        && seen.insert(line.as_str())
+                    {
+                        cands.push(Candidate {
+                            display: line.clone(),
+                            insert: line[text.len()..].to_string(),
+                            finish: false,
+                            chain: false,
+                        });
+                        if cands.len() >= HISTORY_MAX {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Then token completion: command names (command position) or paths.
         let cmds = self
             .commands
             .borrow_mut()
             .get_or_insert_with(|| Rc::new(complete::path_commands()))
             .clone();
-        let cands: Vec<Candidate> = complete::candidates(&token, &cwd, &cmds)
+        for c in complete::candidates(&token, &cwd, &cmds)
             .into_iter()
-            .map(|c| {
-                let insert = c[token.text.len()..].to_string();
-                let finish = !c.ends_with('/');
-                Candidate {
-                    display: c,
-                    insert,
-                    finish,
-                }
-            })
-            .collect();
+            .take(TOKEN_MAX)
+        {
+            let is_dir = c.ends_with('/');
+            cands.push(Candidate {
+                display: display_name(&c).to_string(),
+                insert: c[token.text.len()..].to_string(),
+                finish: !is_dir,
+                chain: is_dir,
+            });
+        }
 
         match cands.len() {
             0 => {}
@@ -226,8 +272,8 @@ impl Completer {
         self.popover.popdown();
         self.cands.borrow_mut().clear();
         self.applying.set(false);
-        // A directory keeps completing (its contents); a finished item stops.
-        if !cand.finish {
+        // A directory keeps completing (its contents); files/commands/history stop.
+        if cand.chain {
             self.refresh();
         }
     }
@@ -267,7 +313,7 @@ impl Completer {
         }
         for cand in cands {
             let label = gtk::Label::builder()
-                .label(display_name(&cand.display))
+                .label(&cand.display)
                 .xalign(0.0)
                 .css_classes(["monospace"])
                 .build();

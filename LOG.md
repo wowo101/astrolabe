@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — History autosuggestion (same surface)
+
+Folded per-directory command history into the completion surface, as scoped. The `Completer` now
+merges, ahead of token completions, this directory's past **typed** lines that extend what's typed
+(most-recent-first, deduped) — both kinds are just `Candidate { display, insert, finish, chain }`
+("insert this remainder at the cursor"), so history and completion share the ghost/dropdown machinery
+for free. Source: a new per-directory `History` map (`Rc<RefCell<HashMap<dir, Vec<String>>>>`) the
+Console writes on submit via `record_history` — gated to **typed** commands only (`reveal=true`), so
+action-issued `gio trash`/`cp`/`mv` don't pollute suggestions; capped at 200/dir, consecutive dups
+coalesced. Next: input syntax highlighting.
+
+---
+
 ## 2026-06-22 — Autocompletion reworked to live ghost text + dropdown
 
 Feedback: the Tab-only popup wasn't the wanted interaction. Reworked to **live, as-you-type**

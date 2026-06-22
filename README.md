@@ -292,8 +292,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       navigated with **↑/↓** and accepted with **Enter/Tab** or a click; **Esc** dismisses. Completing
       a directory chains into its contents. (Per-command **flags/sub-commands** are deferred to an
       optional `carapace`-if-present layer.)
-- [ ] **History autosuggestion** — the directory's past commands through the **same** ghost/dropdown
-      surface (next), and **syntax highlighting** in the input (shell structure, via GtkSourceView).
+- [x] **History autosuggestion** — the directory's past **typed** commands (not action-issued ones)
+      flow through the **same** ghost/dropdown surface: a line you've run before that extends what
+      you've typed is offered (most-recent-first), merged ahead of token completions.
+- [ ] **Syntax highlighting** in the input (shell structure, via GtkSourceView) — next.
 - [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
 
 ## Key references

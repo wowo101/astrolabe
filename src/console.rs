@@ -40,7 +40,13 @@ pub struct Console {
     /// The directory whose transcript is currently shown. Shared (Rc) so the
     /// input's completion handler can resolve relative paths against it.
     current: Rc<RefCell<Option<PathBuf>>>,
+    /// Per-directory typed-command history, the source for autosuggestion (shared
+    /// with the completer). Distinct from the transcript widgets.
+    history: crate::completion::History,
 }
+
+/// Cap on retained typed commands per directory (for autosuggestion).
+const HISTORY_PER_DIR: usize = 200;
 
 /// Cap on retained per-directory transcripts (the least-recently-shown beyond
 /// this are dropped — their scrollback is forgotten, memory stays bounded).
@@ -102,11 +108,14 @@ impl Console {
         input.set_hexpand(true);
         input.add_css_class("monospace");
 
-        // Current directory (relative-path completion), shared with the completer.
+        // Current directory (relative-path completion) + per-directory typed
+        // history (autosuggestion), shared with the completer.
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+        let history: crate::completion::History = Rc::new(RefCell::new(HashMap::new()));
 
         // Live autocompletion: ghost text for one match, a dropdown for several.
-        let completer = crate::completion::Completer::new(&input, current.clone());
+        let completer =
+            crate::completion::Completer::new(&input, current.clone(), history.clone());
         {
             let completer = completer.clone();
             input.buffer().connect_changed(move |_| completer.refresh());
@@ -171,6 +180,28 @@ impl Console {
             transcripts: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
             current,
+            history,
+        }
+    }
+
+    /// Record a typed command in the current directory's history (for
+    /// autosuggestion). Consecutive duplicates are coalesced.
+    pub fn record_history(&self, cmd: &str) {
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            return;
+        }
+        let Some(dir) = self.current.borrow().clone() else {
+            return;
+        };
+        let mut history = self.history.borrow_mut();
+        let lines = history.entry(dir).or_default();
+        if lines.last().map(String::as_str) == Some(cmd) {
+            return;
+        }
+        lines.push(cmd.to_string());
+        if lines.len() > HISTORY_PER_DIR {
+            lines.remove(0);
         }
     }
 
