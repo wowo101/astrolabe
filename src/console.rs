@@ -139,7 +139,7 @@ impl Console {
             crate::completion::Completer::new(&input, current.clone(), history.clone());
         {
             let completer = completer.clone();
-            input.buffer().connect_changed(move |_| completer.refresh());
+            input.buffer().connect_changed(move |_| completer.on_changed());
         }
 
         // Key handling (capture phase, before the TextView acts):
@@ -262,13 +262,11 @@ impl Console {
     }
 
     /// Append the submitted command line (the `❯ …` echo) to the current dir's
-    /// transcript.
+    /// transcript — syntax-highlighted, matching the input.
     pub fn append_command(&self, command: &str) {
         self.with_current(|t| {
             t.drop_hint();
-            let label = entry_label(&format!("❯ {command}"));
-            label.add_css_class("console-cmd");
-            t.container.append(&label);
+            t.container.append(&command_entry(command));
         });
     }
 
@@ -370,6 +368,44 @@ fn entry_label(text: &str) -> gtk::Label {
         .selectable(true)
         .css_classes(["console-entry", "monospace"])
         .build()
+}
+
+/// A transcript command entry (`❯ …`). With `syntax`, a read-only GtkSourceView
+/// so the recorded command is highlighted exactly like the input; otherwise a
+/// plain label.
+#[cfg(feature = "syntax")]
+fn command_entry(command: &str) -> gtk::Widget {
+    use sourceview5::prelude::*;
+    let buffer = sourceview5::Buffer::new(None);
+    buffer.set_text(&format!("❯ {command}"));
+    if let Some(lang) = sourceview5::LanguageManager::default().language("sh") {
+        buffer.set_language(Some(&lang));
+    }
+    if let Some(scheme) = crate::preview::pick_scheme() {
+        buffer.set_style_scheme(Some(&scheme));
+    }
+    buffer.set_highlight_syntax(true);
+    let view = sourceview5::View::with_buffer(&buffer);
+    view.set_editable(false);
+    view.set_cursor_visible(false);
+    view.set_monospace(true);
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_left_margin(0);
+    view.set_right_margin(0);
+    view.set_top_margin(0);
+    view.set_bottom_margin(0);
+    // The scheme paints its own background; we want the transcript's, with only
+    // the token colours kept (see `.command-view` in the CSS).
+    view.add_css_class("command-view");
+    view.add_css_class("console-cmd");
+    view.upcast()
+}
+
+#[cfg(not(feature = "syntax"))]
+fn command_entry(command: &str) -> gtk::Widget {
+    let label = entry_label(&format!("❯ {command}"));
+    label.add_css_class("console-cmd");
+    label.upcast()
 }
 
 /// Strip ANSI/VT escape sequences so captured output reads as plain text.

@@ -51,6 +51,8 @@ pub struct Completer {
     commands: RefCell<Option<Rc<Vec<String>>>>,
     /// Guards re-entrancy: our own buffer edits also emit `changed`.
     applying: Cell<bool>,
+    /// A refresh is already scheduled (coalesces rapid keystrokes).
+    pending: Cell<bool>,
 }
 
 impl Completer {
@@ -93,6 +95,7 @@ impl Completer {
             history,
             commands: RefCell::new(None),
             applying: Cell::new(false),
+            pending: Cell::new(false),
         });
 
         // Click a candidate → accept it, keep focus in the input.
@@ -117,7 +120,22 @@ impl Completer {
         self.popover.is_visible()
     }
 
-    /// Recompute suggestions for the current input — call on every text change.
+    /// Called on every buffer change. Defers the recompute to idle so we never
+    /// edit the buffer *inside* the `changed` emission — doing so re-enters the
+    /// GtkSourceView highlight engine and invalidates its iterators. Coalesced.
+    pub fn on_changed(self: &Rc<Self>) {
+        if self.applying.get() || self.pending.get() {
+            return;
+        }
+        self.pending.set(true);
+        let this = self.clone();
+        gtk::glib::idle_add_local_once(move || {
+            this.pending.set(false);
+            this.refresh();
+        });
+    }
+
+    /// Recompute suggestions for the current input.
     pub fn refresh(self: &Rc<Self>) {
         if self.applying.get() {
             return;
@@ -200,7 +218,14 @@ impl Completer {
                 self.show_ghost(&remainder);
             }
             _ => {
-                self.show_dropdown(&cands, &token, &text);
+                // Anchor the dropdown under the fragment being completed — the
+                // basename (after the last `/`), not the whole token.
+                let anchor = token
+                    .text
+                    .rfind('/')
+                    .map(|i| token.start + i + 1)
+                    .unwrap_or(token.start);
+                self.show_dropdown(&cands, anchor, &text);
                 *self.cands.borrow_mut() = cands;
             }
         }
@@ -263,12 +288,16 @@ impl Completer {
         self.applying.set(true);
         self.clear_ghost();
         let buffer = self.view.buffer();
-        let mut at = buffer.iter_at_offset(buffer.cursor_position());
         let mut ins = cand.insert;
         if cand.finish && !ins.ends_with('/') {
             ins.push(' ');
         }
-        buffer.insert(&mut at, &ins);
+        // Never insert an empty string — the source highlight engine asserts on a
+        // zero-length insert (start_offset < end_offset).
+        if !ins.is_empty() {
+            let mut at = buffer.iter_at_offset(buffer.cursor_position());
+            buffer.insert(&mut at, &ins);
+        }
         self.popover.popdown();
         self.cands.borrow_mut().clear();
         self.applying.set(false);
@@ -311,7 +340,7 @@ impl Completer {
         }
     }
 
-    fn show_dropdown(&self, cands: &[Candidate], token: &complete::Token, text: &str) {
+    fn show_dropdown(&self, cands: &[Candidate], anchor_byte: usize, text: &str) {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
@@ -328,13 +357,13 @@ impl Completer {
         if let Some(first) = self.list.row_at_index(0) {
             self.list.select_row(Some(&first));
         }
-        self.point_at(token.start, text);
+        self.point_at(anchor_byte, text);
         self.popover.popup();
     }
 
-    /// Anchor the dropdown at the token's start, so it lines up with the text.
-    fn point_at(&self, token_start_byte: usize, text: &str) {
-        let start_char = byte_to_char(text, token_start_byte) as i32;
+    /// Anchor the dropdown at `anchor_byte`, so it lines up with the completed text.
+    fn point_at(&self, anchor_byte: usize, text: &str) {
+        let start_char = byte_to_char(text, anchor_byte) as i32;
         let iter = self.view.buffer().iter_at_offset(start_char);
         let (strong, _) = self.view.cursor_locations(Some(&iter));
         let (x, y) =

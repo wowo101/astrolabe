@@ -41,6 +41,8 @@
 .completion-popover > contents {
     padding: 0;
     border-radius: 4px;
+    /* Don't let a short candidate collapse the box onto the text. */
+    min-width: 12em;
 }
 .completion-list {
     padding: 0;
@@ -100,6 +102,14 @@
     margin-left: 4px;
     opacity: 0.5;
     font-size: 0.85em;
+}
+
+/* Highlighted command entries in the transcript: keep the token colours but drop
+   the source scheme's own background so they sit on the transcript like text. */
+.command-view,
+.command-view text {
+    background: none;
+    background-color: transparent;
 }
 
 /* Chat-style command surface (console feature). */

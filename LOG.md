@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Completion fixes: re-entrancy crash, anchor, history highlighting
+
+Feedback + a runtime bug from the highlighted input:
+
+- **GtkSourceView warnings/assert** ("invalid iterator", "start_offset < end_offset"). Cause: the
+  ghost-text buffer edits ran *inside* the `changed` emission, re-entering the highlight engine and
+  invalidating its iterators; plus an empty insert (a candidate equal to the token) tripped its
+  assert. Fix: `on_changed` now **defers** the recompute to an idle tick (coalesced, guarded), so we
+  never edit the buffer mid-emission; and `apply` skips empty inserts.
+- **Dropdown anchor**: it sat at the token start; now it anchors at the **fragment being completed**
+  (the basename after the last `/`), so it lines up with what you're typing. Added a `min-width` so a
+  short candidate can't collapse the box onto the text.
+- **History highlighting**: transcript command entries (`❯ …`) are now a read-only `GtkSourceView`
+  (shell language + scheme, background dropped via `.command-view` so only token colours show),
+  matching the input — gated on `syntax`, label fallback otherwise.
+
+---
+
 ## 2026-06-22 — Input syntax highlighting (GtkSourceView)
 
 The console input is now a `GtkSourceView` with the **shell** language + the app's dark scheme (gated
