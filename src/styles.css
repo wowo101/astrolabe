@@ -133,6 +133,20 @@
     background-color: transparent;
 }
 
+/* Per-command "run again" button — revealed on hovering the command row. */
+.command-repeat {
+    opacity: 0;
+    min-height: 0;
+    padding: 0 4px;
+    margin: 0;
+}
+.command-row:hover .command-repeat {
+    opacity: 0.55;
+}
+.command-repeat:hover {
+    opacity: 1;
+}
+
 /* Chat-style command surface (console feature). */
 .console {
     border-bottom: 1px solid alpha(currentColor, 0.18);

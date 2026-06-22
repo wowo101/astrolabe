@@ -1505,9 +1505,10 @@ impl SimpleComponent for App {
                 }
 
                 // A recognised search (grep/rg/find/fd/glob) routes its output to
-                // the results pane, not the transcript. Otherwise typed commands
-                // open the history (so output is visible); button actions stay
-                // quiet until output appears (handled in CommandOutput).
+                // the results pane, not the transcript. Neither pane opens eagerly:
+                // the log opens only when output appears (CommandOutput), and the
+                // results pane only on a well-formed search (SearchDone) — so a
+                // silent command and an errored search don't pop a pane.
                 let search_cmd = search_command(&cmd);
                 let is_search = search_cmd.is_some();
                 if is_search {
@@ -1515,10 +1516,6 @@ impl SimpleComponent for App {
                         query: cmd.clone(),
                         base: cwd.clone(),
                     });
-                    self.results.set_running(&cmd);
-                    self.open_results();
-                } else if reveal {
-                    self.reveal_history();
                 }
                 // The shell command actually run (glob is translated to `find`).
                 let run = search_cmd.unwrap_or_else(|| cmd.clone());
@@ -1628,15 +1625,17 @@ impl SimpleComponent for App {
             // stays clean (empty on no matches).
             #[cfg(feature = "console")]
             AppMsg::SearchDone { stdout, stderr } => {
-                if let Some(search) = self.search.take() {
-                    let rows = crate::results::parse(&stdout, &search.base);
-                    self.results.set_rows(&search.query, &search.base, rows);
-                    self.open_results();
-                }
+                let search = self.search.take();
                 if stderr.trim().is_empty() {
-                    // Drop the empty output block left under the command echo.
+                    // A well-formed search → show the list (even if empty).
+                    if let Some(search) = search {
+                        let rows = crate::results::parse(&stdout, &search.base);
+                        self.results.set_rows(&search.query, &search.base, rows);
+                        self.open_results();
+                    }
                     self.console.finish_output();
                 } else {
+                    // An error → the log, not the results pane (which stays put).
                     self.console.stream_output(&stderr);
                     self.console.finish_output();
                     self.reveal_history();
@@ -1655,15 +1654,17 @@ impl SimpleComponent for App {
                         self.columns
                             .send(last, ColumnInput::SelectChild(path.clone()));
                     }
+                    *self.selection.borrow_mut() = vec![path.clone()];
+                    self.update_action_bar();
+                    // Show the preview pane *before* rendering, so the view is on
+                    // screen when it scrolls to the line (go_to switched to the map).
+                    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                    self.show_preview_pane();
                     let file = gio::File::for_path(&path);
                     match line {
                         Some(n) => self.preview.emit(PreviewMsg::ShowAt { file, line: n }),
                         None => self.preview.emit(PreviewMsg::Show(file)),
                     }
-                    *self.selection.borrow_mut() = vec![path];
-                    self.update_action_bar();
-                    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-                    self.show_preview_pane();
                 }
             }
 

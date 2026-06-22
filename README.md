@@ -227,7 +227,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       browser** (the columns *are* the cwd); other FS changes reflect via the live monitor. (No ANSI
       *colour* yet — a refinement.)
 - [x] History is a **closable layer** (header toggle), **closed by default**: the command line
-      (path bar + input) stays, only the scrollback collapses — shrinking the region to the input.
+      (path bar + input) stays, only the scrollback collapses. It **opens only when a command produces
+      output** (not on typing), and **grows to fit then scrolls** (starts at the first output's height,
+      caps at ~280px). Each command row carries a **repeat** button (revealed on hover) to re-run it.
       History is optional context, not the always-on surface (`DESIGN.md` P5).
 - [x] The seam bar is a **powerline** (`powerline.rs`): clickable path breadcrumb (left) + a
       right group with **runtime** versions (detected per dir — rust/node/go/python), **git**
@@ -259,9 +261,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
       the held set; a copy keeps it (paste into several places). **Cut dims the held rows** until
       paste or **Esc** (cancel).
-- [x] **Actions don't barge the history open**: a button action runs quietly (the browser shows the
-      result via file monitors) and only reveals the transcript if the command emits output — i.e.
-      an error worth seeing. Typed commands still open it immediately; the slide is gentle (350ms).
+- [x] **The log opens only on output** (not on the act of running): a command — typed or action —
+      that prints nothing leaves the log as it was; one that prints (often an error) gently slides it
+      in (350ms). So a silent success never pops the panel; the browser shows the result via monitors.
 - [x] **Rename** via **inline edit** in the column: the Rename button, a **slow single click on an
       already-selected file**, or the context menu flips the name to an entry (name stem pre-selected);
       Enter commits as `mv`, Esc / click-away cancels. The row keeps a stable structure (a `GtkStack`

@@ -46,6 +46,9 @@ pub struct Console {
     /// The input's live completer — dismissed when the directory changes so a
     /// suggestion (esp. a path ghost resolved against the old dir) doesn't linger.
     completer: std::rc::Rc<crate::completion::Completer>,
+    /// Re-run a command (the transcript's per-command repeat button) — same path
+    /// as typing it and pressing Enter.
+    on_submit: Rc<dyn Fn(String)>,
 }
 
 /// Cap on retained typed commands per directory (for autosuggestion).
@@ -67,13 +70,14 @@ impl Console {
         widget.set_vexpand(false);
 
         // History transcript — the current directory's transcript is shown here;
-        // its child swaps on navigation (per-directory history). Entries are
-        // bottom-anchored via a vexpanding spacer (chat-style).
+        // its child swaps on navigation (per-directory history). The pane grows
+        // with its content up to TRANSCRIPT_HEIGHT, then caps and scrolls
+        // (propagate-natural-height + max-content-height).
         let scroller = gtk::ScrolledWindow::builder()
-            .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(TRANSCRIPT_HEIGHT)
             .build();
-        scroller.set_height_request(TRANSCRIPT_HEIGHT);
         // The revealer animates the transcript in/out (the command line stays).
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -128,6 +132,8 @@ impl Console {
         // history (autosuggestion), shared with the completer.
         let current: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let history: crate::completion::History = Rc::new(RefCell::new(HashMap::new()));
+        // Shared so the transcript's repeat buttons can re-run a command.
+        let on_submit: Rc<dyn Fn(String)> = Rc::new(on_submit);
 
         // Live autocompletion: ghost text for one match, a dropdown for several.
         let completer =
@@ -148,6 +154,7 @@ impl Console {
         {
             let buffer = input.buffer();
             let completer = completer.clone();
+            let on_submit = on_submit.clone();
             keys.connect_key_pressed(move |_, keyval, _, state| match keyval {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if !state.contains(gdk::ModifierType::SHIFT_MASK) =>
@@ -198,6 +205,7 @@ impl Console {
             current,
             history,
             completer,
+            on_submit,
         }
     }
 
@@ -261,11 +269,26 @@ impl Console {
     }
 
     /// Append the submitted command line (the `❯ …` echo) to the current dir's
-    /// transcript — syntax-highlighted, matching the input.
+    /// transcript — syntax-highlighted, matching the input, with a repeat button.
     pub fn append_command(&self, command: &str) {
+        let on_submit = self.on_submit.clone();
         self.with_current(|t| {
             t.drop_hint();
-            t.container.append(&command_entry(command));
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            row.add_css_class("command-row");
+            let entry = command_entry(command);
+            entry.set_hexpand(true);
+            row.append(&entry);
+            // Re-run on click — same path as typing the command and pressing Enter.
+            let repeat = gtk::Button::from_icon_name("view-refresh-symbolic");
+            repeat.add_css_class("flat");
+            repeat.add_css_class("command-repeat");
+            repeat.set_tooltip_text(Some("Run again"));
+            repeat.set_valign(gtk::Align::Start);
+            let cmd = command.to_string();
+            repeat.connect_clicked(move |_| on_submit(cmd.clone()));
+            row.append(&repeat);
+            t.container.append(&row);
         });
     }
 
@@ -339,12 +362,9 @@ impl Transcript {
 /// (chat-style), with a faint hint shown until the first command runs.
 fn make_transcript() -> Transcript {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    container.set_vexpand(true);
-    // Horizontal inset so entry `❯` carets line up with the input prompt.
+    // Horizontal inset so entry `❯` carets line up with the input prompt. Entries
+    // are top-anchored and the pane grows down with them (see the scroller).
     container.add_css_class("console-transcript");
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-    container.append(&spacer);
     let hint = gtk::Label::builder()
         .label("No history in this directory yet.")
         .halign(gtk::Align::Start)

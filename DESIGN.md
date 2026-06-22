@@ -163,12 +163,17 @@ updates the view on its own — no manual refresh, no action↔UI sync layer to 
 why "go via real commands" is safe rather than a sync hazard: the view follows the filesystem, not
 the command. (Trash is reversible, so it asks for no confirmation.)
 
-**An action runs quietly; the history reveals only what's worth seeing.** Since the result already
-shows in the browser, a button action does *not* force the transcript open — it would startle, and
-add nothing on success. The reveal is tied to *output*, not to the act: a successful trash/cp/mv
-stays silent, while a command that prints (typically an error) gently slides the history in. Typed
-commands still open it immediately — you're already in the console. (A *cut* dims its held rows
-until paste or cancel, so the pending move is visible where it will happen.)
+**The log reveals only what's worth seeing — output, not the act.** No command forces the transcript
+open just by running (it would startle and, on a silent success, add nothing); the reveal is tied to
+*output*. A successful trash/cp/mv — or any command that prints nothing — stays closed; a command
+that prints (typically an error) gently slides the log in. This holds for typed commands too: typing
+alone doesn't open the log. The transcript itself **grows to fit its output and then scrolls** (it
+starts at the first line's height, not a fixed block). (A *cut* dims its held rows until paste or
+cancel, so the pending move is visible where it will happen.)
+
+**A pane appears only when it has something to show.** The results pane opens on a *well-formed*
+search that ran cleanly (even with zero hits → an empty list); a search that errored sends its
+stderr to the log and leaves the results pane alone. So neither pane pops up emptily.
 
 **Copy/move is mark-then-paste, not a dialog.** Holding a set (Copy/Cut) and dropping it where you
 navigate keeps the *destination* in the same currency as everything else — the current directory

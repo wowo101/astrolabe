@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Pre-release refinements: pane behaviour, preview scroll, repeat
+
+A round of "feel" fixes ahead of the release review:
+
+- **Transcript grows to fit, then scrolls.** Was a fixed-height (280) bottom-anchored pane; now the
+  scroller uses `propagate-natural-height` + `max-content-height(280)` and the bottom-anchoring spacer
+  is gone, so the log starts at the height of its first output and grows with more until it caps and
+  scrolls (top-anchored).
+- **Panes don't open unless they have something to show.** Removed both eager opens: the log opens
+  only when a command produces *output* (`CommandOutput` → reveal), not on typing — so a silent
+  command leaves it closed; the results pane opens only on a *well-formed* search (`SearchDone` with
+  empty stderr), so an errored search routes to the log and **doesn't pop the pane** (and a clean
+  search with zero hits still shows an empty list). Refines DESIGN P8: reveal is tied to output for
+  *all* commands now, not just actions.
+- **Preview scroll/highlight actually works.** It selected + `scroll_to_iter`'d before the just-shown
+  view was laid out (a flash, no scroll). Now: a persistent highlight tag on the matched line +
+  `scroll_to_mark` (which defers until the view is allocated), and the preview pane is shown *before*
+  rendering. `ResultSelected` reordered accordingly.
+- **Repeat button.** Each transcript command row gets a `view-refresh` button (revealed on row hover)
+  that re-runs it through the same `on_submit` path as typing + Enter; the Console now holds
+  `on_submit` as an `Rc<dyn Fn>` so both the input and the buttons share it.
+
+---
+
 ## 2026-06-22 — Results: errors → log, scroll preview to the hit
 
 Two refinements from use:

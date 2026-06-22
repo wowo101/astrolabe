@@ -80,12 +80,6 @@ impl Results {
         }
     }
 
-    /// Show a "searching…" placeholder while the command runs.
-    pub fn set_running(&self, query: &str) {
-        self.clear();
-        self.title.set_text(&format!("Searching — {}", query.trim()));
-    }
-
     /// Replace the contents with `rows` (paths relative to `base` for display).
     pub fn set_rows(&self, query: &str, base: &Path, rows: Vec<ResultRow>) {
         self.clear();

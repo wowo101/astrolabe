@@ -174,8 +174,9 @@ impl SimpleComponent for Preview {
 }
 
 impl Preview {
-    /// Select the matched line and scroll it into view (deferred to idle so it
-    /// lands after the buffer + layout settle). 1-based line number (grep).
+    /// Highlight the matched line and scroll it into view. 1-based (grep). Uses a
+    /// persistent tag (visible regardless of focus) and `scroll_to_mark`, which
+    /// defers until the view is laid out — robust when the pane just became visible.
     #[cfg(feature = "console")]
     fn scroll_to_line(&self, line: u32) {
         let buffer = self.text_view.buffer();
@@ -187,13 +188,26 @@ impl Preview {
         if !end.ends_line() {
             end.forward_to_line_end();
         }
-        buffer.select_range(&start, &end);
-        let view = self.text_view.clone();
-        relm4::gtk::glib::idle_add_local_once(move || {
-            if let Some(mut iter) = view.buffer().iter_at_line(line0) {
-                view.scroll_to_iter(&mut iter, 0.0, true, 0.0, 0.3);
-            }
+
+        let tag = buffer.tag_table().lookup("match").unwrap_or_else(|| {
+            buffer
+                .create_tag(
+                    Some("match"),
+                    &[("background", &"#ffe9a8"), ("foreground", &"#1a1a1a")],
+                )
+                .expect("match tag")
         });
+        buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+        buffer.apply_tag(&tag, &start, &end);
+
+        let mark = match buffer.mark("match-scroll") {
+            Some(m) => {
+                buffer.move_mark(&m, &start);
+                m
+            }
+            None => buffer.create_mark(Some("match-scroll"), &start, false),
+        };
+        self.text_view.scroll_to_mark(&mark, 0.1, true, 0.0, 0.4);
     }
 
     fn render(&self, file: &gio::File) {
