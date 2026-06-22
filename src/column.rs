@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(feature = "console")]
 use std::time::Duration;
 
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender};
@@ -190,6 +191,7 @@ impl FactoryComponent for Column {
                 set_ellipsize: pango::EllipsizeMode::End,
             },
 
+            #[name = "scroller"]
             gtk::ScrolledWindow {
                 set_hscrollbar_policy: gtk::PolicyType::Never,
                 set_vexpand: true,
@@ -620,29 +622,42 @@ impl FactoryComponent for Column {
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());
 
-        // Track scrolling so the per-row hover sync can ignore the enter/leave storm
-        // it produces (see `scrolling`). The vertical adjustment changes for every
-        // scroll step (including kinetic momentum); we set the flag and debounce it
-        // off shortly after the last step. Entering a scroll clears any stale hover.
+        // Suppress the per-row hover sync while the list scrolls (see `scrolling`):
+        // a scroll drags rows under the pointer, synthesizing an enter/leave storm
+        // that isn't pointer intent. Any scroll step (the vertical adjustment
+        // changing — kinetic momentum included) sets the flag and clears any stale
+        // highlight once.
+        //
+        // We do NOT clear the flag on a timer: on Wayland, libinput delivers scroll
+        // events with gaps, and a timer short enough to feel responsive expires
+        // inside those gaps — re-arming the highlighter mid-scroll, whose redraw
+        // stalls the next frames, so scrolling stutters and stalls. Instead, hover
+        // resumes only on *genuine pointer movement*: a motion controller on the
+        // ScrolledWindow (whose local coordinates change when the pointer moves but
+        // NOT when content scrolls under it) clears the flag. A row sliding under a
+        // still pointer is never intent, however long the scroll pauses.
         if let Some(vadj) = widgets.list_view.vadjustment() {
             let scrolling = self.scrolling.clone();
             let sender = sender.clone();
-            let timer: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::new(RefCell::new(None));
             vadj.connect_value_changed(move |_| {
                 if !scrolling.replace(true) {
                     let _ = sender.output(ColumnOutput::Hovered(None));
                 }
-                if let Some(id) = timer.borrow_mut().take() {
-                    id.remove();
-                }
-                let scrolling = scrolling.clone();
-                let timer_inner = timer.clone();
-                let id = gtk::glib::timeout_add_local_once(Duration::from_millis(120), move || {
-                    scrolling.set(false);
-                    timer_inner.borrow_mut().take();
-                });
-                *timer.borrow_mut() = Some(id);
             });
+        }
+        {
+            let scrolling = self.scrolling.clone();
+            let last = Cell::new((f64::NAN, f64::NAN));
+            let motion = gtk::EventControllerMotion::new();
+            motion.connect_motion(move |_, x, y| {
+                let (lx, ly) = last.get();
+                // Ignore sub-pixel jitter; any real move ends scroll suppression.
+                if !((x - lx).abs() < 0.5 && (y - ly).abs() < 0.5) {
+                    last.set((x, y));
+                    scrolling.set(false);
+                }
+            });
+            widgets.scroller.add_controller(motion);
         }
 
         // Double-click / Enter on a file → open it with the default handler. Also

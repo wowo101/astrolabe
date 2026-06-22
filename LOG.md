@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Hover suppression: resume on movement, not a timer (Wayland scroll gaps)
+
+The scroll-jank fix (suppress hover while scrolling) still stuttered intermittently. Diagnosis
+from use: on Wayland, libinput delivers scroll events with **gaps**, and the 120 ms timer that
+cleared the `scrolling` flag expired *inside* a gap — re-arming the hover highlighter mid-scroll.
+Its redraw stalled the next frames, so the scroll visibly stopped; then the next scroll event
+arrived, set the flag again, and the cycle repeated — a stutter loop. So the timer was the bug,
+not just a tuning value.
+
+The flaw was conceptual: a *timer* infers "scrolling stopped" from the absence of events, but on
+a lossy event stream absence is ambiguous. The signal that actually means "the user wants to
+hover" is **the pointer moving** — and a row sliding under a still pointer is never that, however
+long the scroll pauses. So suppression is now lifted only by genuine pointer movement: a motion
+controller on the `ScrolledWindow` (whose *local* coordinates change when the pointer moves but
+**not** when content scrolls under it — the viewport is fixed) clears the flag; the timer is
+gone. A scroll step still sets the flag (and clears any stale highlight once). This also fixed
+the principle: "suppress while scrolling" became "hover follows pointer movement," which is what
+we meant all along.
+
+---
+
 ## 2026-06-22 — Preview metadata floats over the scrolling content
 
 The metadata panel sat in a vertical box *above* the text scroller, so the file scrolled in a

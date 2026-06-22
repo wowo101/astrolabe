@@ -239,9 +239,13 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
   **coalesced into one idle pass** to keep loading O(n), not O(n²). Scale is a first-class
   case, not an afterthought: a directory of thousands must open instantly. **Cross-modal hover
   is pointer *intent*** — a row sliding under a still pointer during a scroll isn't intent, so the
-  hover sync is suppressed while a column scrolls (a debounced flag off the vertical adjustment);
+  hover sync is suppressed while a column scrolls (set on every vertical-adjustment change);
   otherwise the synthesized enter/leave storm repaints the map and churns every column's CSS
-  dozens of times a second and janks the scroll.
+  dozens of times a second and janks the scroll. Suppression is lifted by *genuine pointer
+  movement*, **not a timer**: on Wayland, scroll events arrive with gaps, and a timer expires
+  inside them and re-arms the highlighter mid-scroll (whose redraw stalls the next frame → the
+  scroll stutters and stalls in a loop). A motion controller on the scroller — whose coordinates
+  change on a real move but not when content scrolls under the pointer — is the correct signal.
 - **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
   full path as a tooltip, and **copies that path on right-click** (directly — no menu for a
   one-item action), confirmed by a transient tooltip-styled "Copied" flash. It's the generic
