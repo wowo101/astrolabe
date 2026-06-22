@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 6: incremental column header
+
+The coalescing fix had bounded the header recount to ~once per load-settle, but it was still a full
+O(n) scan each time it ran. Made it genuinely incremental: a `HeaderCounts {dirs, files, size}`
+tally is seeded once and updated from the `items-changed` deltas — on the append-only load path
+(`removed == 0`) each burst folds in only its `added` items (O(added)), and a full recount runs
+only on a *removal* (filter toggle / deletion — rare), which also re-syncs the tally to truth so
+drift can't accumulate. The same fold (`add_to_header`) feeds both the incremental add and the
+recount, so they can't disagree. The reselect scan stays coalesced into the idle (it's genuinely
+O(n) and order-dependent); only the header moved out of it. Net: the header is now O(added) on the
+hot path instead of O(n)-per-settle.
+
+---
+
 ## 2026-06-22 — Code-review batch 5: hover efficiency (target the owning column + cache map index)
 
 Two per-event/per-frame costs the review's efficiency angle flagged on the hover path:

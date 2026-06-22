@@ -243,9 +243,11 @@ follow-through the transcript can't. With it, **Phase 6 is complete** (share-via
   attribute set is a per-file cost, and `standard::icon`/`standard::content-type` each force
   per-file content *sniffing* — so we request the cheap `standard::fast-content-type` and
   derive the row icon at bind time (visible rows only). Equally, the async load fires
-  `items-changed` in bursts, so any O(n) per-signal work (header recount, reselect) is
-  **coalesced into one idle pass** to keep loading O(n), not O(n²). Scale is a first-class
-  case, not an afterthought: a directory of thousands must open instantly. **Cross-modal hover
+  `items-changed` in bursts, so each reaction is kept O(of the change): the header counts are
+  maintained **incrementally** (a burst only appends, so it adds its items in O(added); a full
+  recount runs only on the rare removal), and the O(n) **reselect** scan is **coalesced into one
+  idle pass** that runs after the burst settles — so loading is O(n) total, not O(n²). Scale is a
+  first-class case, not an afterthought: a directory of thousands must open instantly. **Cross-modal hover
   is pointer *intent*** — a row sliding under a still pointer during a scroll isn't intent, so the
   hover sync is suppressed *while the pointer is over a scrolling column*; otherwise the
   synthesized enter/leave storm repaints the map and churns every column's CSS dozens of times a

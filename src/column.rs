@@ -900,43 +900,58 @@ impl FactoryComponent for Column {
                 });
         }
 
-        // The list loads asynchronously and updates live (file monitor); on every
-        // change, refresh the header and re-apply the desired selection. The async
-        // load delivers items in many bursts, firing this signal repeatedly — and
-        // both the header recount and the reselect scan are O(n), so doing them per
-        // burst is O(n²) (seconds of jank on a directory of thousands). Coalesce
-        // them into a single idle pass guarded by a flag: a burst schedules the
-        // work once, and the idle (lower priority than the load I/O) runs after the
-        // burst settles, so a big directory costs O(n) total, not O(n²).
+        // The list loads asynchronously and updates live (file monitor), firing
+        // items-changed in many bursts. Two reactions, each kept O(of the change):
+        //
+        // - The **header** counts are maintained incrementally. The async load only
+        //   ever *appends* (removed == 0), so a burst adds its items' contributions
+        //   in O(added); the full O(n) recount runs only on a *removal* (a filter
+        //   toggle or a deletion — rare). Summed over the load that's O(n) total.
+        // - The **reselect** scan is O(n) worst case, so it stays coalesced into a
+        //   single idle pass guarded by a flag: a burst schedules it once and the
+        //   idle (lower priority than the load I/O) runs after the burst settles.
+        let seed = recount_header(&self.selection);
+        widgets.header.set_text(&header_text(seed));
         {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
             let selection = self.selection.clone();
+            let counts = Rc::new(Cell::new(seed));
             let pending = Rc::new(Cell::new(false));
-            self.selection.connect_items_changed(move |_, _, _, _| {
-                if pending.replace(true) {
-                    return;
-                }
-                let header = header.clone();
-                let desired = desired.clone();
-                let cause = cause.clone();
-                let selection = selection.clone();
-                let pending = pending.clone();
-                gtk::glib::idle_add_local_once(move || {
-                    pending.set(false);
-                    update_header(&selection, &header);
-                    // A live re-apply (async load / file monitor) is programmatic,
-                    // not a user navigation — swallow its echo, then revert so the
-                    // next real click emits.
-                    cause.set(SelectionCause::Programmatic);
-                    apply_desired(&selection, &desired);
-                    cause.set(SelectionCause::User);
-                });
-            });
-        }
+            self.selection
+                .connect_items_changed(move |model, pos, removed, added| {
+                    let mut c = counts.get();
+                    if removed > 0 {
+                        c = recount_header(model);
+                    } else {
+                        for i in pos..pos + added {
+                            if let Some(info) = model.item(i).and_downcast::<gio::FileInfo>() {
+                                add_to_header(&mut c, &info);
+                            }
+                        }
+                    }
+                    counts.set(c);
+                    header.set_text(&header_text(c));
 
-        update_header(&self.selection, &widgets.header);
+                    if pending.replace(true) {
+                        return;
+                    }
+                    let desired = desired.clone();
+                    let cause = cause.clone();
+                    let selection = selection.clone();
+                    let pending = pending.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        pending.set(false);
+                        // A live re-apply (async load / file monitor) is
+                        // programmatic, not a user navigation — swallow its echo,
+                        // then revert so the next real click emits.
+                        cause.set(SelectionCause::Programmatic);
+                        apply_desired(&selection, &desired);
+                        cause.set(SelectionCause::User);
+                    });
+                });
+        }
 
         widgets
     }
@@ -1251,24 +1266,44 @@ fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
 }
 
 /// Summarise a column's directory: folder/file counts and total file size.
-fn update_header(selection: &gtk::MultiSelection, header: &gtk::Label) {
-    let mut dirs = 0u32;
-    let mut files = 0u32;
-    let mut size = 0u64;
-    for i in 0..selection.n_items() {
-        if let Some(info) = selection.item(i).and_downcast::<gio::FileInfo>() {
-            if info.file_type() == gio::FileType::Directory {
-                dirs += 1;
-            } else {
-                files += 1;
-                size += info.size().max(0) as u64;
-            }
+/// The column header's running tally (folders / files / total file size).
+#[derive(Clone, Copy, Default)]
+struct HeaderCounts {
+    dirs: u32,
+    files: u32,
+    size: u64,
+}
+
+/// Fold one entry into the tally (used both for the full recount and the
+/// incremental per-burst add, so they can't disagree).
+fn add_to_header(c: &mut HeaderCounts, info: &gio::FileInfo) {
+    if info.file_type() == gio::FileType::Directory {
+        c.dirs += 1;
+    } else {
+        c.files += 1;
+        c.size += info.size().max(0) as u64;
+    }
+}
+
+/// Full O(n) tally of the model — the seed, and the fallback on any removal.
+fn recount_header(model: &impl IsA<gio::ListModel>) -> HeaderCounts {
+    let mut c = HeaderCounts::default();
+    let model = model.as_ref();
+    for i in 0..model.n_items() {
+        if let Some(info) = model.item(i).and_downcast::<gio::FileInfo>() {
+            add_to_header(&mut c, &info);
         }
     }
-    header.set_text(&format!(
-        "{dirs} folders · {files} files · {}",
-        crate::util::format_size(size)
-    ));
+    c
+}
+
+fn header_text(c: HeaderCounts) -> String {
+    format!(
+        "{} folders · {} files · {}",
+        c.dirs,
+        c.files,
+        crate::util::format_size(c.size)
+    )
 }
 
 /// Directories first, then case-insensitive by display name.
