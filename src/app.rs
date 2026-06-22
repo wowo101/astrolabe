@@ -1132,12 +1132,21 @@ impl SimpleComponent for App {
                 {
                     *self.selection.borrow_mut() = file.path().into_iter().collect();
                 }
+                // Re-selecting the directory that's *already* the next column (e.g.
+                // clicking the current dir's row in its parent to collapse back to
+                // it) must not tear that column down and reload it — that throws away
+                // a loaded list and churns the horizontal scroll. Keep it, clear its
+                // selection, and just collapse anything deeper.
+                let child = if is_dir { file.path() } else { None };
+                let already_open = child.is_some() && self.nav.path.get(index + 1) == child.as_ref();
+
                 {
                     let mut guard = self.columns.guard();
-                    while guard.len() > index + 1 {
+                    let keep = if already_open { index + 2 } else { index + 1 };
+                    while guard.len() > keep {
                         guard.pop_back();
                     }
-                    if is_dir {
+                    if is_dir && !already_open {
                         guard.push_back(ColumnInit {
                             dir: file.clone(),
                             show_hidden: self.show_hidden.clone(),
@@ -1147,11 +1156,17 @@ impl SimpleComponent for App {
                 }
 
                 // Keep the path in sync: drop columns to the right; a directory
-                // opens a new column, a file keeps its parent column as deepest.
-                self.nav.path.truncate(index + 1);
-                if is_dir {
-                    if let Some(path) = file.path() {
-                        self.nav.path.push(path);
+                // opens a new column (or keeps the open one), a file keeps its parent
+                // column as deepest.
+                if already_open {
+                    self.nav.path.truncate(index + 2);
+                    self.columns.send(index + 1, ColumnInput::Deselect);
+                } else {
+                    self.nav.path.truncate(index + 1);
+                    if is_dir {
+                        if let Some(path) = child {
+                            self.nav.path.push(path);
+                        }
                     }
                 }
 

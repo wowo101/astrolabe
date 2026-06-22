@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Re-selecting the open directory is idempotent (no rebuild, no scroll jump)
+
+Bug: in a deep path, selecting a file then clicking the current directory's row in its parent (to
+get back to the map) jumped the browser left so the *parent* column was the rightmost — the
+current directory scrolled out of view.
+
+Cause: a click on an already-selected row is treated as "collapse onto this directory" and emits
+`Selected{is_dir:true}`. The handler unconditionally **popped every column past the parent and
+re-added the child** — so the already-open (and freshly loaded) directory column was torn down and
+recreated. That re-add churned the scroller's content width, and the `notify::upper` reveal-right
+hack fired against the transient layout and settled on the wrong column. (It also threw away the
+loaded list and reloaded it async — exactly the cost we'd just optimized.)
+
+Fix the cause, not the scroll symptom: re-selecting the directory that's *already* the next column
+is now **idempotent** — keep that column, send it a new `Deselect` (clear selection in place,
+programmatic so it doesn't echo as navigation), and collapse only columns *deeper* than it. No
+teardown, no async reload, no width churn, so nothing moves. The normal drill-into-a-new-directory
+path is unchanged. Debt paid down: a no-op interaction no longer does the most expensive thing.
+
+---
+
 ## 2026-06-22 — Hover highlight kept up: cache the treemap's static cell layer
 
 With scrolling fixed, *intentional* pointer movement revealed a different lag: the hover highlight

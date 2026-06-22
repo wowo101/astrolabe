@@ -124,8 +124,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
 
 **Phase 1 — Core column navigator (MVP)**
-- [x] Horizontal column stack: select → truncate-right → append next column. Clicking a column's
-      empty space deselects it and collapses the columns to its right.
+- [x] Horizontal column stack: select → truncate-right → append next column. Re-selecting the
+      directory that's already the next column collapses *to* it (deselects in place + drops any
+      deeper columns) without tearing down and reloading that column. Clicking a column's empty
+      space deselects it and collapses the columns to its right.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
 - [x] Per-column header (folders / files / total size); hidden dotfiles dimmed, with a

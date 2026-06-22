@@ -97,6 +97,10 @@ pub enum ColumnInput {
     /// navigation is driven from outside the column — terminal `cd` or a
     /// breadcrumb click — so it doesn't loop back as a user navigation).
     SelectChild(PathBuf),
+    /// Clear this column's selection without emitting (used when re-selecting an
+    /// already-open directory collapses back to it — deselect in place rather than
+    /// tearing the column down and reloading it).
+    Deselect,
     /// Highlight the row for this path on external (map) hover, or clear it.
     SetHover(Option<PathBuf>),
     /// The set of paths "cut" for a move — dim these rows (empty clears it).
@@ -976,6 +980,15 @@ impl FactoryComponent for Column {
                         }
                     }
                 }
+            }
+            ColumnInput::Deselect => {
+                // Clear the desired re-apply first so a live refresh doesn't put it
+                // back, then unselect. Programmatic so the empty selection isn't
+                // echoed as a navigation.
+                *self.desired.borrow_mut() = None;
+                self.cause.set(SelectionCause::Programmatic);
+                self.selection.unselect_all();
+                self.cause.set(SelectionCause::User);
             }
             ColumnInput::SetHover(path) => {
                 *self.hover.borrow_mut() = path.clone();
