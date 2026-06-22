@@ -542,7 +542,7 @@ impl App {
     #[cfg(feature = "console")]
     fn create_folder_in(&self, dir: &Path, sender: &ComponentSender<Self>) {
         let new_path = unique_path(dir, "untitled folder", "");
-        let cmd = format!("mkdir {}", shell_quote(&new_path.to_string_lossy()));
+        let cmd = format!("mkdir -- {}", shell_quote(&new_path.to_string_lossy()));
         sender.input(AppMsg::RunCommand { cmd, reveal: false });
         let col = self
             .nav
@@ -565,8 +565,9 @@ impl App {
         }
         let mode = self.clip_mode.get();
         let verb = if mode == ClipMode::Move { "mv" } else { "cp -r" };
+        // `--` so a held path that starts with `-` is an operand, not an option.
         let cmd = format!(
-            "{verb} {} {}",
+            "{verb} -- {} {}",
             quote_paths(&held),
             shell_quote(&dest.to_string_lossy())
         );
@@ -1358,7 +1359,7 @@ impl SimpleComponent for App {
                 let targets = self.selection.borrow().clone();
                 if !targets.is_empty() {
                     sender.input(AppMsg::RunCommand {
-                        cmd: format!("gio trash {}", quote_paths(&targets)),
+                        cmd: format!("gio trash -- {}", quote_paths(&targets)),
                         reveal: false,
                     });
                 }
@@ -1434,7 +1435,7 @@ impl SimpleComponent for App {
                     // compressor on Arch; `-a` infers the zip format from the .zip
                     // suffix and it recurses directories.
                     let cmd = format!(
-                        "(cd {} && bsdtar -a -c -f {} {})",
+                        "(cd -- {} && bsdtar -a -c -f {} -- {})",
                         shell_quote(&parent.to_string_lossy()),
                         shell_quote(&name),
                         items.join(" ")
@@ -1450,7 +1451,7 @@ impl SimpleComponent for App {
             AppMsg::ColumnRenamed { old_path, new_name } => {
                 if let Some(parent) = old_path.parent() {
                     let dest = parent.join(&new_name);
-                    let cmd = format!("mv {} {}", shell_quote(&old_path.to_string_lossy()), shell_quote(&dest.to_string_lossy()));
+                    let cmd = format!("mv -- {} {}", shell_quote(&old_path.to_string_lossy()), shell_quote(&dest.to_string_lossy()));
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
@@ -1467,7 +1468,7 @@ impl SimpleComponent for App {
                 if !movable.is_empty() {
                     let verb = if copy { "cp -r" } else { "mv" };
                     let cmd = format!(
-                        "{verb} {} {}",
+                        "{verb} -- {} {}",
                         quote_paths(&movable),
                         shell_quote(&dest.to_string_lossy())
                     );

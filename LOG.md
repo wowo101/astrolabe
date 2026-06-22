@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-22 — Code-review batch 3: `--` end-of-options guard on action commands
+
+The security angle flagged a hardening gap: GUI actions build shell commands by interpolating
+`shell_quote`d paths, which correctly blocks *injection* (a filename like `$(reboot)` is passed
+literally) — but single-quoting does **not** stop a path beginning with `-` from being parsed as an
+*option*. A file literally named `-rf`, `--`, or `-i` reaching `mv`/`cp -r`/`mkdir`/`gio trash`/
+`bsdtar` is argument-confusion (e.g. `mv '-rf' dest` treats `-rf` as flags). Added `--` before the
+path operands in every action command: paste (`cp -r`/`mv`), drag-drop move/copy, rename (`mv`),
+create-folder (`mkdir`), trash (`gio trash`), and compress (`cd --` + `bsdtar … --`). Threat model
+is local (a malicious filename in a browsed repo), severity moderate; this closes it. Path safety is
+now a stated two-part invariant in DESIGN: quote every path **and** `--`-guard the operands.
+
+---
+
 ## 2026-06-22 — Code-review batch 2: preview insets (image occlusion + measure timing)
 
 The floating-metadata panel's content inset was set per-page, and the image page was missed: an

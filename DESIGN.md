@@ -159,7 +159,11 @@ is live only when its target exists.
 **Actions are commands (P3), not a parallel mutation path.** A GUI action builds a real shell
 command (e.g. `gio trash …`) and routes it through the *same* execution as a typed command — so it
 streams, lands in the directory's history (P5), and honours the directory's context (P4). One code
-path, one record, no drift between "what the buttons do" and "what the console does".
+path, one record, no drift between "what the buttons do" and "what the console does". Because these
+commands interpolate filesystem paths into a shell line, path safety is a two-part invariant: every
+interpolated path is `shell_quote`d (single-quoted, so metacharacters in a hostile filename can't
+inject), **and** a `--` precedes the operands (so a path beginning with `-` is an operand, not a
+mistaken option — quoting alone doesn't prevent option-confusion).
 
 **The browser is monitor-backed, so mutations reflect themselves.** Because the columns sit on
 `GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
