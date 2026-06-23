@@ -2,7 +2,9 @@
 //! syntax-highlighted text / a generic icon) with a compact, always-visible
 //! metadata footer. Hidden when a directory is selected.
 
+use std::cell::Cell;
 use std::io::Read;
+use std::rc::Rc;
 
 use relm4::gtk::{self, gio, prelude::*};
 use relm4::prelude::*;
@@ -27,6 +29,10 @@ pub struct Preview {
     visible: bool,
     stack: gtk::Stack,
     picture: gtk::Picture,
+    /// Scroller wrapping the picture — the "image" page; pans when pinch-zoomed.
+    image_scroll: gtk::ScrolledWindow,
+    /// Current image zoom (1.0 = fit). Reset on each new image.
+    zoom: Rc<Cell<f64>>,
     icon: gtk::Image,
     #[cfg(feature = "syntax")]
     source_buffer: sourceview5::Buffer,
@@ -87,8 +93,43 @@ impl SimpleComponent for Preview {
         // bottom pane, not a short column strip).
         stack.set_vexpand(true);
 
+        // Image page: the picture in a scroller so it can pan when pinch-zoomed.
         let picture = gtk::Picture::new();
-        stack.add_named(&picture, Some("image"));
+        picture.set_can_shrink(true);
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        let image_scroll = gtk::ScrolledWindow::builder().child(&picture).build();
+        stack.add_named(&image_scroll, Some("image"));
+
+        // Pinch-to-zoom (touchpad): scale the picture relative to the viewport; at
+        // 1.0 it just fits, above that it overflows and the scroller pans. The base
+        // zoom is captured at gesture start so the live scale multiplies it.
+        let zoom: Rc<Cell<f64>> = Rc::new(Cell::new(1.0));
+        {
+            let gesture = gtk::GestureZoom::new();
+            let base = Rc::new(Cell::new(1.0f64));
+            {
+                let zoom = zoom.clone();
+                let base = base.clone();
+                gesture.connect_begin(move |_, _| base.set(zoom.get()));
+            }
+            {
+                let zoom = zoom.clone();
+                let picture = picture.clone();
+                let scroll = image_scroll.clone();
+                gesture.connect_scale_changed(move |_, scale| {
+                    let z = (base.get() * scale).clamp(1.0, 8.0);
+                    zoom.set(z);
+                    if z <= 1.001 {
+                        picture.set_size_request(-1, -1); // fit the viewport
+                    } else {
+                        let w = (scroll.width() as f64 * z) as i32;
+                        let h = (scroll.height() as f64 * z) as i32;
+                        picture.set_size_request(w.max(1), h.max(1));
+                    }
+                });
+            }
+            image_scroll.add_controller(gesture);
+        }
 
         #[cfg(feature = "syntax")]
         let (source_buffer, text_view) = {
@@ -168,16 +209,16 @@ impl SimpleComponent for Preview {
             let meta = meta.clone();
             let text_view = text_view.clone();
             let icon = icon.clone();
-            let picture = picture.clone();
+            let image = image_scroll.clone();
             scroll
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
                     // Defer out of the allocation pass this notify fires within —
                     // mutating margins synchronously here re-enters layout.
-                    let (meta, text_view, icon, picture) =
-                        (meta.clone(), text_view.clone(), icon.clone(), picture.clone());
+                    let (meta, text_view, icon, image) =
+                        (meta.clone(), text_view.clone(), icon.clone(), image.clone());
                     gtk::glib::idle_add_local_once(move || {
-                        apply_content_inset(&meta, &text_view, &icon, &picture);
+                        apply_content_inset(&meta, &text_view, &icon, &image);
                     });
                 });
         }
@@ -186,6 +227,8 @@ impl SimpleComponent for Preview {
             visible: false,
             stack,
             picture,
+            image_scroll,
+            zoom,
             icon,
             #[cfg(feature = "syntax")]
             source_buffer,
@@ -276,6 +319,8 @@ impl Preview {
         if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
                 self.picture.set_paintable(Some(&texture));
+                self.zoom.set(1.0); // a new image starts fit-to-view
+                self.picture.set_size_request(-1, -1);
                 self.stack.set_visible_child_name("image");
                 return;
             }
@@ -355,9 +400,9 @@ impl Preview {
         let meta = self.meta.clone();
         let text_view = self.text_view.clone();
         let icon = self.icon.clone();
-        let picture = self.picture.clone();
+        let image = self.image_scroll.clone();
         gtk::glib::idle_add_local_once(move || {
-            apply_content_inset(&meta, &text_view, &icon, &picture);
+            apply_content_inset(&meta, &text_view, &icon, &image);
         });
     }
 
@@ -422,7 +467,7 @@ fn apply_content_inset(
     meta: &gtk::Box,
     text_view: &gtk::TextView,
     icon: &gtk::Image,
-    picture: &gtk::Picture,
+    image: &gtk::ScrolledWindow,
 ) {
     let width = if meta.width() > 0 { meta.width() } else { WIDTH };
     let panel = meta.measure(gtk::Orientation::Vertical, width).1;
@@ -442,8 +487,8 @@ fn apply_content_inset(
     if icon.margin_top() != panel + PAD * 2 {
         icon.set_margin_top(panel + PAD * 2);
     }
-    if picture.margin_top() != panel + PAD {
-        picture.set_margin_top(panel + PAD);
+    if image.margin_top() != panel + PAD {
+        image.set_margin_top(panel + PAD);
     }
 }
 

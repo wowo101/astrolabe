@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Pinch-to-zoom for image previews
+
+Image previews can now be pinch-zoomed (touchpad). The picture lives in a ScrolledWindow (so it
+pans when enlarged); a `GtkGestureZoom` captures the base zoom on gesture-begin and, on
+scale-changed, sets the picture's size request to `viewport × zoom` (clamped 1–8×) — at 1.0 it
+clears the request and just fits. A new image resets to fit. The floating-meta inset now applies to
+the image *scroller* (not the picture inside it), so a zoomed/panned image stays below the panel.
+(The gesture itself can't be driven in a headless smoke test; verified the image page renders
+through the new scroller without crashing.)
+
+---
+
 ## 2026-06-23 — Broad-language highlighting: shebang fallback
 
 GtkSourceView already highlights ~all the languages it ships, via

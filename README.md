@@ -147,7 +147,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       by the app controller, so it needs explicit wiring.)
 - [x] File preview as the rightmost column *in* the scrolling stack (double a column's width —
       a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
-      to the icon), **Markdown rendered as styled text** (`pulldown-cmark` → tags: headings,
+      to the icon; **pinch-to-zoom** + pan), **Markdown rendered as styled text** (`pulldown-cmark` → tags: headings,
       emphasis, code blocks, lists, quotes, links), **JSON pretty-printed + highlighted**
       (`serde_json`; minified blobs become readable), other text (UTF-8, capped), else a generic
       icon — with a metadata header on top. Width is robustly capped (scroller with hscroll Never +
