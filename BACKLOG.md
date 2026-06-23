@@ -11,6 +11,7 @@ Everything else once tracked here or in the roadmap was **deliberately dropped**
 `LOG.md`): the collapsible JSON tree (the pretty-printed + highlighted view is enough), Phase-4
 graph navigation over symlinks/tags/relations, bookmarks, the slim/transient shell prompt, the
 1px split-divider trim, kinetic-scroll speedup tuning, thumbnails/icon-theme integration, a
-dedicated "excellent highlighting" pass, in-app sudo elevation, and the full-screen-TUI guard.
+dedicated "excellent highlighting" pass, and the full-screen-TUI guard. (In-app **sudo elevation**
+was un-dropped and **shipped** — see `LOG.md`.)
 
 New work starts from a fresh entry here, or directly in the roadmap.

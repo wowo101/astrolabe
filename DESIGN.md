@@ -165,6 +165,21 @@ interpolated path is `shell_quote`d (single-quoted, so metacharacters in a hosti
 inject), **and** a `--` precedes the operands (so a path beginning with `-` is an operand, not a
 mistaken option — quoting alone doesn't prevent option-confusion).
 
+**Elevation is the padlock made actionable, not a separate path.** The browser already *surfaces*
+write permission as a padlock (`access::can-write`); the matching *action* is to elevate when that
+permission is missing rather than fail. So a mutating action whose **write target** — the directory
+it adds to, or removes/renames an entry in — isn't user-writable is wrapped in **`pkexec`** (a polkit
+prompt). It's the same `access::can-write` the padlock reads, now consulted on the affected
+*directory* (you need write on the *parent* to remove or rename; on the *destination* to add). The
+choice of `pkexec` over `sudo` follows from the medium: a Wayland GUI has no controlling TTY, so a
+polkit agent must prompt graphically — `sudo` would block on an absent stdin. Crucially this stays
+**one path** (P8): the action only changes the *command it builds* (`pkexec sh -c '…'`, one uniform
+form that also wraps the subshell `compress` uses), and that flows through the same execution,
+streaming, recording, and reflecting via monitors like any other. The wrap preserves the path-safety
+invariant — the inner command keeps its `--`/quoting and is itself a single shell-quoted argument —
+and a cancelled prompt is just a non-zero exit (a move keeps its held set, since the clear is gated
+on success).
+
 **The browser is monitor-backed, so mutations reflect themselves.** Because the columns sit on
 `GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
 updates the view on its own — no manual refresh, no action↔UI sync layer to keep correct. This is
@@ -213,7 +228,8 @@ or `cp -r` with Ctrl; multi-item via the selection — the direct-manipulation t
 action is also reachable from a **right-click context menu** (object actions on the row, Paste when a
 set is held, New Folder always) that routes through the *same* `AppMsg::Action*` — one action path, three
 surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
-inline-rename the archive) rounds out the object actions.
+inline-rename the archive) rounds out the object actions, and each of them **elevates via `pkexec`**
+when its write target isn't user-writable (the padlock → elevation tie above).
 
 **The input is an assisted command line.** It completes **live as you type** (one match → dim ghost
 text accepted with Tab; several → a dropdown at the fragment), suggests this directory's **past typed

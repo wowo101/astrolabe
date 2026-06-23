@@ -594,7 +594,11 @@ impl App {
     #[cfg(feature = "console")]
     fn create_folder_in(&self, dir: &Path, sender: &ComponentSender<Self>) {
         let new_path = unique_path(dir, "untitled folder", "");
-        let cmd = format!("mkdir -- {}", shell_quote(&new_path.to_string_lossy()));
+        // mkdir writes into `dir` → elevate if it isn't user-writable.
+        let cmd = elevate_if_needed(
+            format!("mkdir -- {}", shell_quote(&new_path.to_string_lossy())),
+            &[dir.to_path_buf()],
+        );
         sender.input(AppMsg::RunCommand { cmd, reveal: false });
         let col = self
             .nav
@@ -623,9 +627,14 @@ impl App {
             quote_paths(&held),
             shell_quote(&dest.to_string_lossy())
         );
+        // Both modes write into `dest`; a move *also* removes from each source's
+        // parent, so those must be writable too → elevate if any isn't.
+        let mut write_dirs = vec![dest.to_path_buf()];
         if mode == ClipMode::Move {
+            write_dirs.extend(parent_dirs(&held));
             self.clear_clipboard_on_success.set(true);
         }
+        let cmd = elevate_if_needed(cmd, &write_dirs);
         sender.input(AppMsg::RunCommand { cmd, reveal: false });
     }
 }
@@ -1426,10 +1435,13 @@ impl SimpleComponent for App {
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
                 if !targets.is_empty() {
-                    sender.input(AppMsg::RunCommand {
-                        cmd: format!("gio trash -- {}", quote_paths(&targets)),
-                        reveal: false,
-                    });
+                    // Trashing removes the entries from their parent dirs → elevate
+                    // if any parent isn't writable.
+                    let cmd = elevate_if_needed(
+                        format!("gio trash -- {}", quote_paths(&targets)),
+                        &parent_dirs(&targets),
+                    );
+                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
 
@@ -1508,6 +1520,9 @@ impl SimpleComponent for App {
                         shell_quote(&name),
                         items.join(" ")
                     );
+                    // The archive is written into `parent` → elevate if it isn't
+                    // user-writable.
+                    let cmd = elevate_if_needed(cmd, &[parent.clone()]);
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
                     self.columns
                         .send(self.nav.focused, ColumnInput::RenamePath(archive_path));
@@ -1520,6 +1535,9 @@ impl SimpleComponent for App {
                 if let Some(parent) = old_path.parent() {
                     let dest = parent.join(&new_name);
                     let cmd = format!("mv -- {} {}", shell_quote(&old_path.to_string_lossy()), shell_quote(&dest.to_string_lossy()));
+                    // Renaming rewrites an entry in the parent dir → elevate if it
+                    // isn't user-writable.
+                    let cmd = elevate_if_needed(cmd, &[parent.to_path_buf()]);
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
@@ -1540,6 +1558,13 @@ impl SimpleComponent for App {
                         quote_paths(&movable),
                         shell_quote(&dest.to_string_lossy())
                     );
+                    // Writes into `dest`; a move also removes from each source's
+                    // parent → elevate if any target dir isn't user-writable.
+                    let mut write_dirs = vec![dest.clone()];
+                    if !copy {
+                        write_dirs.extend(parent_dirs(&movable));
+                    }
+                    let cmd = elevate_if_needed(cmd, &write_dirs);
                     sender.input(AppMsg::RunCommand { cmd, reveal: false });
                 }
             }
@@ -1899,6 +1924,57 @@ fn quote_paths(paths: &[PathBuf]) -> String {
         .map(|p| shell_quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The distinct parent directories of `paths`. Removing, renaming, or trashing an
+/// entry modifies its *parent*, so the parent's writability is what an elevation
+/// check must look at (not the entry's own).
+#[cfg(feature = "console")]
+fn parent_dirs(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| p.parent().map(Path::to_path_buf))
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// Whether the current user can create/remove entries in `dir` — GIO
+/// `access::can-write`, the same attribute the column padlock surfaces. An absent
+/// attribute is treated as writable, so a filesystem that doesn't report it never
+/// triggers a gratuitous prompt.
+#[cfg(feature = "console")]
+fn dir_user_writable(dir: &Path) -> bool {
+    match gio::File::for_path(dir).query_info(
+        "access::can-write",
+        gio::FileQueryInfoFlags::NONE,
+        gio::Cancellable::NONE,
+    ) {
+        Ok(info) => !info.has_attribute("access::can-write") || info.boolean("access::can-write"),
+        Err(_) => true,
+    }
+}
+
+/// Wrap an action command in `pkexec` when any directory it writes to isn't
+/// user-writable — the padlock-state → elevation tie (P8). So a GUI action on a
+/// root-owned location raises a polkit prompt and runs elevated instead of just
+/// failing with EACCES.
+///
+/// `pkexec` (not `sudo`) because the app is a Wayland GUI with no controlling TTY:
+/// a polkit agent prompts graphically, whereas `sudo` would block reading a
+/// password from a stdin that isn't there. The wrap is the single uniform form
+/// `pkexec sh -c '<cmd>'`, which also covers the subshell that `compress` builds;
+/// the inner command keeps its `--` and per-path quoting, and the whole command is
+/// one shell-quoted argument, so the path-safety invariant survives the wrap.
+/// Returns `cmd` unchanged when every write target is already writable.
+#[cfg(feature = "console")]
+fn elevate_if_needed(cmd: String, write_dirs: &[PathBuf]) -> String {
+    if write_dirs.iter().any(|d| !dir_user_writable(d)) {
+        format!("pkexec sh -c {}", shell_quote(&cmd))
+    } else {
+        cmd
+    }
 }
 
 /// Byte cap on a search subprocess's stream. A search is unbounded (`grep . /`,

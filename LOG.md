@@ -5,6 +5,37 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Sudo elevation: un-dropped, and shipped (the padlock made actionable)
+
+We'd dropped in-app sudo elevation in the scope close-out earlier today; the user asked for it back,
+so it's the one revived item. *Which layer gave:* the **scope decision**, not a principle — P8 always
+implied it (the padlock *surfaces* write permission; elevation is the matching *action*), we'd just
+judged it out of scope. The judgement was wrong for this user; the principle stands and now has its
+action.
+
+Design choices, all flowing from "actions are commands on one path" (P8) and the medium:
+- **Trigger = the padlock signal, on the affected directory.** A mutating action checks
+  `access::can-write` (exactly what the padlock reads) on the directory it *writes to* — the parent
+  for trash/rename/move-removal, the destination for copy/mkdir/compress/move-addition — via a new
+  `dir_user_writable` + `parent_dirs`. Absent attribute ⇒ assume writable, so we never prompt
+  gratuitously. Read-permission elevation is deliberately out of scope: the padlock is about *write*.
+- **`pkexec`, not `sudo`.** A Wayland GUI has no controlling TTY; `sudo` would block on an absent
+  stdin, while a polkit agent prompts graphically. Verified on this box: `pkexec` present,
+  `access::can-write` FALSE on `/usr` / TRUE on `$HOME`, `polkitd` running.
+- **One uniform wrap: `pkexec sh -c '<cmd>'`.** A bare `pkexec <prog>` prefix can't carry the
+  subshell `compress` builds (`(cd … && bsdtar …)`); wrapping the whole command in `sh -c` covers
+  every action identically. The inner command keeps its `--` and per-path `shell_quote`, and the
+  whole thing is one shell-quoted argument, so the P8 path-safety invariant survives the wrap. The
+  command still flows through the *same* execution (`elevate_if_needed` only rewrites the string the
+  action emits) — streams, records, reflects via monitors, like any command.
+- **Cancellation is just a non-zero exit.** Dismissing the polkit prompt makes the command fail;
+  since a move clears its held set only on success, a cancelled elevated move keeps the set. The
+  error text streams to the log (reveal-on-output), so the user sees *why* nothing happened.
+
+Wired into trash, paste (move/copy), drag-drop (move/copy), rename, new-folder, and compress. Builds
+on all feature configs; the GUI click-through (a real polkit prompt) wasn't automated, but the
+trigger signal and `pkexec` availability were verified directly on this system.
+
 ## 2026-06-23 — Scope decision: close out the roadmap, drop the deferred extras
 
 With `libadwaita` theming done, we took stock and decided to **stop here on planned scope**: pursue

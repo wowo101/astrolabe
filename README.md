@@ -97,6 +97,8 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 **Runtime deps:** image previews need **`glycin-loaders`** (GTK ≥ 4.20 decodes images via
 glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —
 `sudo pacman -S glycin-loaders`. Compress uses **`bsdtar`** (libarchive, normally already present).
+Acting on **non-writable** locations elevates via **`pkexec`** (polkit, normally present), which needs
+a polkit **authentication agent** running in the session to show its prompt.
 
 ## Project layout
 
@@ -346,9 +348,14 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] **Syntax highlighting** in the input: with `syntax`, the command line is a `GtkSourceView` with
       the shell language + the app's dark scheme (plain `TextView` fallback otherwise). Ghost text is
       forced to stay dim above the highlighting (top tag priority).
+- [x] **Ownership / sudo elevation**: a mutating action (trash / paste-move / paste-copy / rename /
+      new-folder / compress / drag-drop) whose **write target isn't user-writable** (the directory's
+      `access::can-write` — the same signal the padlock shows) is wrapped in **`pkexec`** so it raises
+      a polkit prompt and runs elevated instead of failing with `EACCES`. Still one execution path
+      (P8): the action just builds a `pkexec sh -c '…'` command. (Needs `pkexec` + a polkit
+      authentication agent in the session; without one, pkexec's error streams to the log.)
 
-(Once-listed but **dropped**: in-app sudo *elevation* of actions — the padlock already surfaces
-write permission; a full-screen-TUI guard for the console. See `LOG.md`.)
+(Once-listed but **dropped**: a full-screen-TUI guard for the console. See `LOG.md`.)
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**
