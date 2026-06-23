@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Structural preview: rendered Markdown
+
+Markdown files now render as styled text rather than raw source. `pulldown-cmark` (small, pure-Rust,
+default-features off) walks the document and we insert into the preview's existing text buffer with
+`TextTag`s — headings (bold + scaled), strong/emphasis, inline code and code blocks (monospace +
+tinted, indented), lists (bulleted, nested-indented), blockquotes (indented + dim italic), links
+(accent + underline), and rules. Reusing the text view means it scrolls and honours the floating-
+meta inset for free; block layout is the text view's job, we only insert + tag. In the `syntax`
+build the source buffer's language is set to `None` first so GtkSourceView doesn't fight our tags.
+Verified on README.md (~24k chars rendered, no crash). JSON is the next commit.
+
+---
+
 ## 2026-06-23 — Command replay: ↑/↓ recalls the directory's history
 
 ↑ in the input now brings back the previous typed command (newest first), ready to submit; ↓ walks

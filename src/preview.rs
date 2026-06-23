@@ -280,6 +280,15 @@ impl Preview {
                 return;
             }
         }
+        if is_markdown(&content_type, file) {
+            if let Some(text) = read_text(file) {
+                #[cfg(feature = "syntax")]
+                self.source_buffer.set_language(None); // our tags, not syntax highlighting
+                render_markdown(&self.text_view.buffer(), &text);
+                self.stack.set_visible_child_name("text");
+                return;
+            }
+        }
         if is_textual(&content_type) {
             if let Some(text) = read_text(file) {
                 self.set_text(&text, file, &content_type);
@@ -420,6 +429,115 @@ fn apply_content_inset(
     }
     if picture.margin_top() != panel + PAD {
         picture.set_margin_top(panel + PAD);
+    }
+}
+
+/// Is this file Markdown (by content type or extension)?
+fn is_markdown(content_type: &str, file: &gio::File) -> bool {
+    content_type == "text/markdown"
+        || file
+            .basename()
+            .and_then(|b| b.extension().map(|e| e.to_ascii_lowercase()))
+            .is_some_and(|e| matches!(e.to_str(), Some("md" | "markdown" | "mdown" | "mkd")))
+}
+
+/// Get-or-create a named `TextTag` on the buffer with the given properties.
+fn tag(buffer: &gtk::TextBuffer, name: &str, props: &[(&str, &dyn gtk::glib::value::ToValue)]) -> gtk::TextTag {
+    buffer
+        .tag_table()
+        .lookup(name)
+        .unwrap_or_else(|| buffer.create_tag(Some(name), props).expect("create tag"))
+}
+
+/// Render Markdown into `buffer` as styled text — headings, emphasis, code,
+/// lists, blockquotes, links — reusing the preview's text view (so it scrolls and
+/// honours the floating-meta inset). Block layout is handled by the text view;
+/// we only insert text and apply tags as `pulldown-cmark` walks the document.
+fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
+    use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+
+    buffer.set_text("");
+    let h1 = tag(buffer, "md-h1", &[("weight", &700i32), ("scale", &1.6f64), ("pixels-above-lines", &10i32), ("pixels-below-lines", &4i32)]);
+    let h2 = tag(buffer, "md-h2", &[("weight", &700i32), ("scale", &1.3f64), ("pixels-above-lines", &8i32), ("pixels-below-lines", &3i32)]);
+    let h3 = tag(buffer, "md-h3", &[("weight", &700i32), ("scale", &1.1f64), ("pixels-above-lines", &6i32)]);
+    let strong = tag(buffer, "md-strong", &[("weight", &700i32)]);
+    let em = tag(buffer, "md-em", &[("style", &gtk::pango::Style::Italic)]);
+    let code = tag(buffer, "md-code", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.15)")]);
+    let codeblock = tag(buffer, "md-codeblock", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.10)"), ("left-margin", &24i32)]);
+    let quote = tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32), ("foreground", &"#9aa0a6")]);
+    let link = tag(buffer, "md-link", &[("foreground", &"#5aa2ff"), ("underline", &gtk::pango::Underline::Single)]);
+
+    // Insert `s`, applying the currently-active tags to it.
+    let insert = |active: &[gtk::TextTag], s: &str| {
+        let off = buffer.end_iter().offset();
+        let mut end = buffer.end_iter();
+        buffer.insert(&mut end, s);
+        let start = buffer.iter_at_offset(off);
+        let end = buffer.end_iter();
+        for t in active {
+            buffer.apply_tag(t, &start, &end);
+        }
+    };
+    // Ensure a blank line separates the previous block from the next.
+    let block_break = || {
+        if buffer.char_count() > 0 {
+            let mut end = buffer.end_iter();
+            buffer.insert(&mut end, "\n\n");
+        }
+    };
+
+    let mut active: Vec<gtk::TextTag> = Vec::new();
+    let mut list_depth: usize = 0;
+    for event in Parser::new(text) {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                block_break();
+                active.push(match level {
+                    HeadingLevel::H1 => h1.clone(),
+                    HeadingLevel::H2 => h2.clone(),
+                    _ => h3.clone(),
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                active.pop();
+            }
+            Event::Start(Tag::Paragraph) => block_break(),
+            Event::Start(Tag::Strong) => active.push(strong.clone()),
+            Event::Start(Tag::Emphasis) => active.push(em.clone()),
+            Event::Start(Tag::Link { .. }) => active.push(link.clone()),
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link) => {
+                active.pop();
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                block_break();
+                active.push(codeblock.clone());
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                active.pop();
+            }
+            Event::Start(Tag::BlockQuote(_)) => active.push(quote.clone()),
+            Event::End(TagEnd::BlockQuote(_)) => {
+                active.pop();
+            }
+            Event::Start(Tag::List(_)) => list_depth += 1,
+            Event::End(TagEnd::List(_)) => list_depth = list_depth.saturating_sub(1),
+            Event::Start(Tag::Item) => {
+                let mut end = buffer.end_iter();
+                if buffer.char_count() > 0 {
+                    buffer.insert(&mut end, "\n");
+                }
+                insert(&[], &format!("{}• ", "    ".repeat(list_depth.saturating_sub(1))));
+            }
+            Event::Code(s) => insert(std::slice::from_ref(&code), &s),
+            Event::Text(s) => insert(&active, &s),
+            Event::SoftBreak => insert(&active, " "),
+            Event::HardBreak => insert(&active, "\n"),
+            Event::Rule => {
+                block_break();
+                insert(&[], "──────────");
+            }
+            _ => {}
+        }
     }
 }
 
