@@ -1,18 +1,18 @@
-//! The search results pane (the `console` feature): a striped list of grep/find
-//! hits shown between the console and the browser. A recognised search command
+//! The search results pane (the `console` feature): a list of grep/find hits
+//! shown between the console and the browser. A recognised search command
 //! (grep/rg/find/fd/glob) routes its output here instead of the transcript;
 //! selecting a row steers the browser to that file; closing hides the pane.
+//!
+//! The list is a **virtualised `GtkListView`** over a `gio::ListStore` of
+//! `ResultObject`s, so a search matching millions of files materialises only the
+//! handful of rows on screen — no cap, no freeze.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use relm4::gtk::{self, pango, prelude::*};
-
-/// Cap on rows materialised into the (non-virtualising) `GtkListBox`. A search can
-/// match millions of files; building a widget per row would freeze the UI and
-/// exhaust memory. We show the first `MAX_ROWS` and report the true total.
-const MAX_ROWS: usize = 5000;
+use relm4::gtk::subclass::prelude::*;
+use relm4::gtk::{self, gio, glib, pango, prelude::*};
 
 /// One result: a file, an optional line number (grep), and the matched text.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,13 +22,46 @@ pub struct ResultRow {
     pub text: String,
 }
 
+mod imp {
+    use super::*;
+
+    /// GObject wrapper so result rows can live in a `gio::ListStore` (the model a
+    /// `GtkListView` virtualises over).
+    #[derive(Default)]
+    pub struct ResultObject {
+        pub row: RefCell<Option<ResultRow>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for ResultObject {
+        const NAME: &'static str = "SeResultObject";
+        type Type = super::ResultObject;
+    }
+
+    impl ObjectImpl for ResultObject {}
+}
+
+glib::wrapper! {
+    pub struct ResultObject(ObjectSubclass<imp::ResultObject>);
+}
+
+impl ResultObject {
+    fn new(row: ResultRow) -> Self {
+        let obj: Self = glib::Object::new();
+        *obj.imp().row.borrow_mut() = Some(row);
+        obj
+    }
+
+    fn row(&self) -> ResultRow {
+        self.imp().row.borrow().clone().expect("ResultObject row set")
+    }
+}
+
 pub struct Results {
     pub widget: gtk::Box,
-    list: gtk::ListBox,
+    store: gio::ListStore,
     title: gtk::Label,
-    /// Backing data, indexed by row position (for the activation callback).
-    rows: Rc<RefCell<Vec<ResultRow>>>,
-    /// The directory the results are relative to (for display + resolution).
+    /// The directory the results are relative to (read by `bind` for display).
     base: Rc<RefCell<PathBuf>>,
 }
 
@@ -57,8 +90,83 @@ impl Results {
         header.append(&close);
         widget.append(&header);
 
-        let list = gtk::ListBox::new();
+        let base: Rc<RefCell<PathBuf>> = Rc::new(RefCell::new(PathBuf::new()));
+        let store = gio::ListStore::new::<ResultObject>();
+        let selection = gtk::SingleSelection::builder()
+            .model(&store)
+            .autoselect(false)
+            .can_unselect(true)
+            .build();
+
+        // A row is a fixed [location, matched-text] pair; build the structure once
+        // (setup) and fill it per item (bind), so the view can recycle widgets.
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("results-row");
+            let loc = gtk::Label::builder()
+                .xalign(0.0)
+                .css_classes(["monospace", "results-loc"])
+                .build();
+            let text = gtk::Label::builder()
+                .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::End)
+                .hexpand(true)
+                .css_classes(["monospace", "dim-label"])
+                .build();
+            row.append(&loc);
+            row.append(&text);
+            item.set_child(Some(&row));
+        });
+        {
+            let base = base.clone();
+            factory.connect_bind(move |_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+                let Some(obj) = item.item().and_downcast::<ResultObject>() else {
+                    return;
+                };
+                let Some(row) = item.child().and_downcast::<gtk::Box>() else {
+                    return;
+                };
+                let loc = row.first_child().and_downcast::<gtk::Label>().unwrap();
+                let text = loc.next_sibling().and_downcast::<gtk::Label>().unwrap();
+
+                let r = obj.row();
+                let rel = r
+                    .path
+                    .strip_prefix(&*base.borrow())
+                    .unwrap_or(&r.path)
+                    .display()
+                    .to_string();
+                loc.set_label(&match r.line {
+                    Some(n) => format!("{rel}:{n}"),
+                    None => rel,
+                });
+                let matched = r.text.trim();
+                text.set_label(matched);
+                text.set_visible(!matched.is_empty());
+            });
+        }
+
+        let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("results-list");
+        // Selecting a result steers the browser — a single click is the gesture.
+        list.set_single_click_activate(true);
+        {
+            let on_select = Rc::new(on_select);
+            list.connect_activate(move |list, pos| {
+                if let Some(obj) = list
+                    .model()
+                    .and_then(|m| m.item(pos))
+                    .and_downcast::<ResultObject>()
+                {
+                    let r = obj.row();
+                    on_select(r.path, r.line);
+                }
+            });
+        }
+
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Automatic)
@@ -66,86 +174,31 @@ impl Results {
             .build();
         widget.append(&scroll);
 
-        let rows: Rc<RefCell<Vec<ResultRow>>> = Rc::new(RefCell::new(Vec::new()));
-        {
-            let rows = rows.clone();
-            list.connect_row_activated(move |_, row| {
-                if let Some(r) = rows.borrow().get(row.index() as usize) {
-                    on_select(r.path.clone(), r.line);
-                }
-            });
-        }
-
         Results {
             widget,
-            list,
+            store,
             title,
-            rows,
-            base: Rc::new(RefCell::new(PathBuf::new())),
+            base,
         }
     }
 
     /// Replace the contents with `rows` (paths relative to `base` for display).
-    /// At most `MAX_ROWS` are materialised; the title reports the true total.
-    pub fn set_rows(&self, query: &str, base: &Path, mut rows: Vec<ResultRow>) {
-        self.clear();
+    /// No cap: the `GtkListView` virtualises, so only on-screen rows are built.
+    pub fn set_rows(&self, query: &str, base: &Path, rows: Vec<ResultRow>) {
         *self.base.borrow_mut() = base.to_path_buf();
-        let total = rows.len();
-        let shown = total.min(MAX_ROWS);
-        let count = if total > shown {
-            format!("{shown} of {total} results")
-        } else {
-            format!("{total} result{}", if total == 1 { "" } else { "s" })
-        };
-        self.title.set_text(&format!("{count} — {}", query.trim()));
-        rows.truncate(shown); // keep the stored rows aligned with the built widgets
-        for r in &rows {
-            self.list.append(&self.make_row(r, base));
-        }
-        *self.rows.borrow_mut() = rows;
-    }
-
-    fn make_row(&self, r: &ResultRow, base: &Path) -> gtk::ListBoxRow {
-        let rel = r
-            .path
-            .strip_prefix(base)
-            .unwrap_or(&r.path)
-            .display()
-            .to_string();
-        let loc = match r.line {
-            Some(n) => format!("{rel}:{n}"),
-            None => rel,
-        };
-        let row = gtk::ListBoxRow::new();
-        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        b.add_css_class("results-row");
-        b.append(
-            &gtk::Label::builder()
-                .label(&loc)
-                .xalign(0.0)
-                .css_classes(["monospace", "results-loc"])
-                .build(),
-        );
-        if !r.text.trim().is_empty() {
-            b.append(
-                &gtk::Label::builder()
-                    .label(r.text.trim())
-                    .xalign(0.0)
-                    .ellipsize(pango::EllipsizeMode::End)
-                    .hexpand(true)
-                    .css_classes(["monospace", "dim-label"])
-                    .build(),
-            );
-        }
-        row.set_child(Some(&b));
-        row
+        let n = rows.len();
+        self.title.set_text(&format!(
+            "{n} result{} — {}",
+            if n == 1 { "" } else { "s" },
+            query.trim()
+        ));
+        self.store.remove_all();
+        let objects: Vec<ResultObject> = rows.into_iter().map(ResultObject::new).collect();
+        self.store.extend_from_slice(&objects);
     }
 
     pub fn clear(&self) {
-        while let Some(c) = self.list.first_child() {
-            self.list.remove(&c);
-        }
-        self.rows.borrow_mut().clear();
+        self.store.remove_all();
     }
 }
 

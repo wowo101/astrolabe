@@ -103,14 +103,13 @@
 .results-list {
     background: transparent;
 }
+/* GtkListView rows. (No zebra striping: `:nth-child` doesn't address virtualised,
+   recycled rows, and styling the row node fights virtualization — consistent with
+   the columns, which also don't stripe. Hover + selection carry the affordance.) */
 .results-list > row {
     padding: 1px 8px;
     min-height: 0;
 }
-.results-list > row:nth-child(even) {
-    background-color: alpha(currentColor, 0.05);
-}
-/* Selection must win over the stripe (same specificity → declared later). */
 .results-list > row:selected {
     background-color: @accent_bg_color;
     color: @accent_fg_color;

@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Results pane is a virtualised GtkListView (no row cap)
+
+The results pane was a `GtkListBox`, which builds a widget per row and isn't virtualised — so a
+match-everything search would freeze/OOM, which the input-hardening batch had stopgapped with a
+5000-row cap. Rewrote it as a `GtkListView` over a `gio::ListStore` of a small `ResultObject`
+GObject wrapper + a `SignalListItemFactory` + `SingleSelection`: only on-screen rows are
+materialised, so the cap is gone and a million-hit search fills the pane smoothly. (Verified: a
+`grep` returning hundreds of matches drove ~205 `bind` calls, not one-per-result — virtualisation
+confirmed — with no abort.)
+
+Behaviour preserved: single-click activation steers the browser, the title shows `N results`, the
+public API (`new`/`set_rows`/`clear`/`parse`/`ResultRow`) is unchanged. **Zebra striping dropped:**
+`:nth-child` can't address virtualised, recycled rows, and styling the row node fights
+virtualisation — so, like the columns (which also don't stripe), selection + hover carry the
+affordance. Remaining bound on a giant search is now the unbounded stdout read + parse (proportional
+to grep's output), not widget building — a deeper follow-up if it ever bites.
+
+---
+
 ## 2026-06-23 — Action-bar icons one step smaller
 
 Shrunk the leftmost header buttons (nav + object actions) to match the view toggles: 14px symbolic

@@ -300,10 +300,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Search → results view** (`results.rs`): a recognised search on the command line —
       `grep`/`rg`/`find`/`fd`, or a `glob <pattern>` convenience (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
-      recorded). The pane is a **striped list** between the console and the browser, **resizable** (a
-      paned handle) and **closeable**; grep hits show `path:line  match`, find/glob show paths.
-      The list is capped (first 5000 rows, with a `N of M results` note) so a match-everything
-      search can't freeze the UI building rows. **stdout** becomes the list (empty on no matches);
+      recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
+      **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob
+      show paths. Being virtualised, it materialises only on-screen rows, so a match-everything
+      search (millions of hits) fills it without a cap or a freeze. **stdout** becomes the list
+      (empty on no matches);
       **stderr** (errors) goes to the transcript,
       not the list, and the pane stays closed. The command + a `N results` summary are recorded in the
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any

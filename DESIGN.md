@@ -228,9 +228,11 @@ deferred (it needs per-command knowledge — a future `carapace`-if-present laye
 **Search results are a second, transient view that drives navigation.** A recognised search
 (`grep`/`rg`/`find`/`fd`/`glob`) is still just a command on the one surface — echoed and recorded —
 but its *output* is a set of paths, so it routes to a **results pane** (between the console and the
-browser) instead of the transcript. The pane is not a Miller column; it's a flat striped list whose
-job is to be a **launchpad**: selecting a hit steers the browser to that file (directory + selection +
-preview). This keeps the command line as the query interface (P4) while giving results the spatial
+browser) instead of the transcript. The pane is not a Miller column; it's a flat, **virtualised**
+(`GtkListView`) list whose job is to be a **launchpad**: selecting a hit steers the browser to that
+file (directory + selection + preview). Virtualised because a search is unbounded — a
+match-everything grep must fill the pane without a row cap or a freeze (scale is a first-class case
+here too). This keeps the command line as the query interface (P4) while giving results the spatial
 follow-through the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
 
 ---
