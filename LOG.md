@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — libadwaita theming: a proper Adwaita application foundation
+
+The app already *used* Adwaita widgets (`adw::ApplicationWindow`, `adw::HeaderBar`), `StyleManager`
+ForceDark, and Adwaita named colours throughout `styles.css` (`@view_bg_color`, `@accent_bg_color`,
+`@accent_fg_color`) — but `main.rs` only ever called `gtk::init()`. **libadwaita was never
+initialised.** `RelmApp::new` would have done it (via `relm4::init()` + an `adw::Application`), but we
+build our own application for `NON_UNIQUE`, so the init was silently skipped — the Adwaita base
+stylesheet that *defines* those named colours and backs `StyleManager` wasn't guaranteed loaded.
+
+Fixed the foundation: `main.rs` now calls `adw::init()` (which also inits GTK, so it still precedes
+`set_global_css`'s display need) and builds an **`adw::Application`** instead of a plain
+`gtk::Application` (still `NON_UNIQUE`; `RelmApp::from_app` takes any `IsA<gtk::Application>`). That
+makes it a real Adwaita app: the base stylesheet loads, `StyleManager` works (we keep ForceDark for
+the Ghostty-dark surface), and the **system accent colour flows into `@accent_color`** — so the
+existing accent-keyed CSS (match badges, selection) now tracks the desktop while staying dark.
+Verified: launches cleanly on Wayland (no Adwaita/GLib warnings or criticals; runs the loop).
+
+This closes the roadmap's `libadwaita` theming item — the last open piece we chose to pursue.
+
+---
+
 ## 2026-06-23 — Markdown: don't render a bare bullet for an empty list item
 
 `render_markdown` inserted the `"• "` (plus its leading newline) the instant a `Tag::Item` started,

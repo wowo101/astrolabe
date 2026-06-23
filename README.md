@@ -192,7 +192,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
 - [ ] **Excellent** preview syntax highlighting — a deliberate differentiator (broad language
       coverage, accurate themes); worth a dedicated pass beyond the current GtkSourceView default.
-- [ ] `libadwaita` theming to match system/Ghostty; large-directory performance pass.
+- [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
+      base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
+      `@accent_*` — resolve and the system **accent** flows in), with the colour scheme **forced
+      dark** to match Ghostty via `StyleManager`.
 - [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
 - [ ] Scroll feel: tune kinetic speedup. (Overscroll **bounce** is **dropped for now** — a
       deliberate scope call; revisit if the column-stack edges start to feel dead.)
