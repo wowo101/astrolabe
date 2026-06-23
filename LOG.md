@@ -5,6 +5,41 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Redo, and the scope question: undo is global, the transcript is per-directory
+
+Asked for redo, plus: should undo/redo be per-directory like the log? **No — and answering it well
+clarified the model.** The transcript and the undo stack look alike (both are command histories) but
+sit on different axes. The transcript answers *"what ran here"* — spatial, genuinely per-directory
+(P4), because a command is about its directory. Undo answers *"reverse my last action, wherever I
+am"* — temporal, so a single **global** stack: Ctrl+Z means the last thing *I* did, not the last
+thing that happened in this folder, and actions cross directories (a move/drag goes A→B), so no
+directory owns the entry. Per-directory undo would reverse different things depending on where you
+navigated and have nowhere to file a cross-dir move. The existing stack was already global (on
+`App`), so this affirms rather than changes it — now documented in DESIGN P8.
+
+**Redo restructured the model from "inverse only" to a reversible pair.** An undo entry was just the
+inverse command; redo needs the forward too, so an entry is now `Reversible { forward, inverse,
+write_dirs }` (one `write_dirs` — reversing touches the same places). Undo runs `inverse`, redo
+re-runs `forward`, and the *same entry* moves between an undo and a redo stack rather than being
+rebuilt.
+
+The commit-on-success threading got more general and more correct. Instead of "push inverse on
+success," the running command carries an `UndoCommit` (`Action` / `Undo` / `Redo`) applied in
+`CommandDone` gated on the exit status:
+- `Action` success → push to undo, **clear redo** (a fresh action starts a new branch); failure →
+  nothing.
+- `Undo` success → push to redo; **failure → back onto undo** (the world didn't change, so it's
+  still undoable — important now that a cancelled polkit prompt is a likely failure).
+- `Redo` symmetric.
+This put-back-on-failure is why undo/redo issue *optimistically* (pop at click) yet stay truthful.
+`Ctrl+Shift+Z` redoes (scoped to the browser like Ctrl+Z, so it doesn't shadow the input's text
+redo); a redo button sits next to undo.
+
+Verified: builds on all three configs, 27 tests green, launches clean. The overwrite-confirmation
+(next) closes the "undo can't un-overwrite" gap by making overwrites non-silent in the first place.
+
+---
+
 ## 2026-06-23 — Undo, as inverse commands (and: the elevation report was Unix semantics)
 
 Two things from one report: "I deleted a padlocked file in ~/ without a pkexec box" and "we need

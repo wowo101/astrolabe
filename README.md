@@ -276,13 +276,16 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       enable/disable with the history position. The **view toggles** are a linked icon group on the
       right of the header bar (one step smaller than default header buttons), ordered to mirror the
       window top→bottom: console · treemap · show-hidden (an eye toggle).
-- [x] **Undo** (in the actions bar, next to `< >`; **Ctrl+Z** in the browser): reverses the last
-      mutating action by running its **inverse as a normal command** (P8) — trash → restore from
-      trash, move/rename → move back, copy → trash the copies, new-folder → `rmdir`, compress →
-      trash the archive. An inverse is recorded onto the undo stack only once its forward action
-      *succeeds* (a cancelled polkit prompt leaves nothing to undo), and it elevates via `pkexec`
-      too when its write target needs it. (Can't resurrect a file an overwriting copy/move clobbered
-      — a known limit of command-based undo without snapshots.)
+- [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
+      each mutating action is a reversible pair of commands, so undo runs its **inverse as a normal
+      command** (P8) — trash → restore from trash, move/rename → move back, copy → trash the copies,
+      new-folder → `rmdir`, compress → trash the archive — and redo re-runs the forward. The entry
+      moves between an undo and a redo stack, committed **only when its command succeeds** (a failed
+      or polkit-cancelled step changes neither stack); a fresh action clears the redo branch. Both
+      stacks are **global, not per-directory** (undo means "reverse my last action, wherever I am" —
+      a temporal axis, unlike the per-directory transcript), and undo/redo elevate via `pkexec` like
+      any action. (Can't resurrect a file an overwriting copy/move clobbered — see the overwrite
+      confirmation below; and a known limit of command-based undo without snapshots.)
 - [x] **Trash** (the first core action): moves the selection to the trash via a real `gio trash`
       command routed through the normal execution path — so it streams, is recorded in the
       directory's history, and honours its context (P3). No confirmation (trash is reversible).

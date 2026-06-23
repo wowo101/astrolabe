@@ -180,20 +180,35 @@ invariant — the inner command keeps its `--`/quoting and is itself a single sh
 and a cancelled prompt is just a non-zero exit (a move keeps its held set, since the clear is gated
 on success).
 
-**Undo is the inverse action, expressed as a command — not a snapshot layer.** Because every action
-*is* a command (above), its undo is just the *reverse* command run through the same path: trash →
-restore-from-trash, move/rename → move back, copy → trash the copies, new-folder → `rmdir`, compress
-→ trash the archive. So undo streams, records, reflects via monitors, and elevates exactly like any
-action — no parallel "undo engine," and the transcript shows the reverse command (still teaching the
-CLI form). An inverse is built when the action is issued but pushed onto the undo stack **only when
-the forward command succeeds** (signalled per-command from its completion, so a failed or
-polkit-cancelled action contributes nothing, and rapid actions can't mis-associate their inverses).
-Two consequences fall out of "command, not snapshot": the inverse must be *recoverable from paths we
-know* — for trash, `gio trash --restore` takes only a `trash:///` URI, so the inverse looks the URI
-up by original path at restore time (`gio trash --list`) rather than assuming one — and undo cannot
-resurrect data a forward `cp`/`mv` silently *overwrote* (no snapshot was taken). A typed command is
-**not** auto-undoable: the user is driving the shell directly and can type the inverse themselves;
-undo is for the GUI actions, which otherwise hide their command form.
+**Undo/redo is the action as a *reversible pair of commands* — not a snapshot layer.** Because every
+action *is* a command (above), it's recorded as a `{forward, inverse}` pair: undo runs the inverse
+(trash → restore-from-trash, move/rename → move back, copy → trash the copies, new-folder → `rmdir`,
+compress → trash the archive), redo re-runs the forward. Either direction streams, records, reflects
+via monitors, and elevates exactly like any action — no parallel "undo engine," and the transcript
+shows the command (still teaching the CLI form). An entry *moves between* an undo and a redo stack
+rather than being rebuilt, and the move is gated **on the command succeeding**, carried per-command
+through its completion: a fresh action becomes undoable and clears the redo branch; an undo that
+succeeds becomes redoable (and one that fails — e.g. a cancelled polkit prompt — goes *back* onto the
+undo stack, since the world didn't change); symmetrically for redo. So the stacks stay truthful even
+when a step errors, and rapid actions can't mis-associate. Two consequences fall out of "command, not
+snapshot": the inverse must be *recoverable from paths we know* — for trash, `gio trash --restore`
+takes only a `trash:///` URI, so the inverse looks the URI up by original path at restore time
+(`gio trash --list`) rather than assuming one — and undo cannot resurrect data a forward `cp`/`mv`
+silently *overwrote*. (We close that specific gap not with snapshots but by refusing to overwrite
+*silently*: copy/move into a directory that already holds a same-named entry first asks
+**Replace / Cancel**.) A typed command is **not** auto-undoable: the user is driving the shell
+directly and can type the inverse themselves; undo is for the GUI actions, which otherwise hide their
+command form.
+
+**Undo/redo are global and temporal; the transcript is per-directory and spatial.** They look similar
+(both are histories of commands) but answer different questions, so they're scoped on different axes.
+The transcript is "what ran *here*" — genuinely per-directory (P4: a directory is a context), because
+a command like `npm build` is *about* its directory. Undo is "reverse *my last action*, wherever I'm
+standing" — a single global stack, because (a) Ctrl+Z universally means the last thing *I did*, not
+the last thing that happened in this folder, and (b) actions cross directories (a move/drag takes a
+file from A to B), so no single directory owns the entry. Scoping undo per-directory would undo
+different things depending on where you navigated, and would have nowhere to file a cross-directory
+move. Same surface (a command log), orthogonal axes (space vs. time).
 
 **The browser is monitor-backed, so mutations reflect themselves.** Because the columns sit on
 `GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
@@ -245,8 +260,8 @@ set is held, New Folder always) that routes through the *same* `AppMsg::Action*`
 surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
 inline-rename the archive) rounds out the object actions; each of them **elevates via `pkexec`**
 when its write target isn't user-writable (the padlock → elevation tie above), and each is
-**reversible via Undo** (bar button / Ctrl+Z) — the inverse run as a command, pushed only on the
-forward action's success.
+**reversible via Undo/Redo** (bar buttons / Ctrl+Z / Ctrl+Shift+Z) — the inverse or forward run as a
+command, moved between the global undo and redo stacks only on success.
 
 **The input is an assisted command line.** It completes **live as you type** (one match → dim ghost
 text accepted with Tab; several → a dropdown at the fragment), suggests this directory's **past typed

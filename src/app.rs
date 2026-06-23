@@ -97,15 +97,24 @@ pub struct App {
     /// that command finishes successfully (a failed move keeps it).
     #[cfg(feature = "console")]
     clear_clipboard_on_success: Cell<bool>,
-    /// Inverse commands for the reversible actions performed this session, newest
-    /// last. `ActionUndo` pops and runs the top one.
+    /// Reversible actions performed this session (newest last); `ActionUndo` pops the
+    /// top, runs its inverse, and moves it to `redo_stack`. Global, not per-directory:
+    /// undo is "reverse my last action, wherever I am" (a *temporal* axis), unlike the
+    /// per-directory transcript ("what ran *here*", a *spatial* one). Actions also
+    /// cross directories (move/drag), so no single directory owns an entry.
     #[cfg(feature = "console")]
-    undo_stack: RefCell<Vec<UndoEntry>>,
+    undo_stack: RefCell<Vec<Reversible>>,
+    /// Actions just undone (newest last); `ActionRedo` re-runs the top's forward. A
+    /// fresh action clears this (a new branch).
+    #[cfg(feature = "console")]
+    redo_stack: RefCell<Vec<Reversible>>,
     /// Action-bar buttons; sensitivity tracks history position and selection.
     #[cfg(feature = "console")]
     action_back: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_undo: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_redo: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_forward: Option<gtk::Button>,
     #[cfg(feature = "console")]
@@ -182,16 +191,35 @@ pub enum Nav {
     Right,
 }
 
-/// A reversible action's inverse: the command that undoes it, plus the directories
-/// that command writes to (so undo elevates via `pkexec` if needed, just like the
-/// forward action). Built when a mutating action is issued, but pushed onto the undo
-/// stack only once the action's command *succeeds* — so a failed or cancelled
-/// (e.g. polkit-dismissed) action leaves nothing to "undo".
+/// A reversible action as a pair of commands — the `forward` it performs and the
+/// `inverse` that reverses it — plus the directories they write to (the same in
+/// both directions, since reversing touches the same places), so either direction
+/// elevates via `pkexec` when needed. Undo runs the inverse, redo re-runs the
+/// forward; an entry moves between the undo and redo stacks rather than being
+/// rebuilt. Committed to a stack only once its command *succeeds*, so a failed or
+/// polkit-cancelled run changes neither stack.
 #[cfg(feature = "console")]
 #[derive(Debug, Clone)]
-pub(crate) struct UndoEntry {
-    command: String,
+pub(crate) struct Reversible {
+    forward: String,
+    inverse: String,
     write_dirs: Vec<PathBuf>,
+}
+
+/// What a finished command means for the undo/redo stacks (carried through
+/// execution and applied on completion, so the move between stacks is gated on the
+/// command actually succeeding).
+#[cfg(feature = "console")]
+#[derive(Debug, Clone)]
+pub(crate) enum UndoCommit {
+    /// A fresh forward action: on success it becomes undoable and starts a new
+    /// branch (the redo stack is cleared); on failure, nothing changes.
+    Action(Reversible),
+    /// An undo just ran: on success the entry becomes redoable; on failure it goes
+    /// back onto the undo stack (the world didn't change, so it's still undoable).
+    Undo(Reversible),
+    /// A redo just ran: success → undoable again; failure → back onto the redo stack.
+    Redo(Reversible),
 }
 
 #[derive(Debug)]
@@ -269,22 +297,22 @@ pub enum AppMsg {
     ColumnContextTarget { index: usize, path: PathBuf },
     /// Run a command. `reveal` opens the history immediately (typed commands);
     /// actions pass `false` so they don't barge the history open — it reveals
-    /// itself only if the command produces output (see `CommandOutput`). `undo`, if
-    /// set, is pushed onto the undo stack once the command succeeds.
+    /// itself only if the command produces output (see `CommandOutput`). `commit`, if
+    /// set, records the command on the undo/redo stacks once it succeeds.
     #[cfg(feature = "console")]
     RunCommand {
         cmd: String,
         reveal: bool,
-        undo: Option<UndoEntry>,
+        commit: Option<UndoCommit>,
     },
-    /// Undo the last reversible action (action bar / Ctrl+Z in the browser): pop
-    /// the undo stack and run the inverse command.
+    /// Undo the last reversible action (action bar / Ctrl+Z in the browser): pop the
+    /// undo stack and run its inverse.
     #[cfg(feature = "console")]
     ActionUndo,
-    /// A succeeded action's inverse is now committed to the undo stack (sent from
-    /// the command's completion, so a failed action contributes nothing).
+    /// Redo the last undone action (action bar / Ctrl+Shift+Z): pop the redo stack
+    /// and re-run its forward command.
     #[cfg(feature = "console")]
-    PushUndo(UndoEntry),
+    ActionRedo,
     /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
     #[cfg(feature = "console")]
     ClipboardCancel,
@@ -294,8 +322,12 @@ pub enum AppMsg {
     #[cfg(feature = "console")]
     CommandOutput { output: String },
     /// The running command finished; `success` is its exit status (0 = ok).
+    /// `commit`, if set, records the result on the undo/redo stacks.
     #[cfg(feature = "console")]
-    CommandDone { success: bool },
+    CommandDone {
+        success: bool,
+        commit: Option<UndoCommit>,
+    },
     /// A search command finished. `stdout` is parsed into the results pane;
     /// `stderr` (errors) goes to the transcript, leaving the list to real hits.
     /// `truncated` is set when stdout hit the byte cap (`MAX_SEARCH_BYTES`) — the
@@ -479,6 +511,9 @@ impl App {
         if let Some(b) = &self.action_undo {
             b.set_sensitive(!self.undo_stack.borrow().is_empty());
         }
+        if let Some(b) = &self.action_redo {
+            b.set_sensitive(!self.redo_stack.borrow().is_empty());
+        }
         let selection_len = self.selection.borrow().len();
         let has_selection = selection_len > 0;
         if let Some(b) = &self.action_trash {
@@ -623,25 +658,34 @@ impl App {
         self.update_action_bar();
     }
 
+    /// Run a reversible action: execute its forward command (elevated if its write
+    /// target isn't user-writable) and, on success, record it as undoable.
+    #[cfg(feature = "console")]
+    fn run_reversible(&self, r: Reversible, sender: &ComponentSender<Self>) {
+        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        sender.input(AppMsg::RunCommand {
+            cmd,
+            reveal: false,
+            commit: Some(UndoCommit::Action(r)),
+        });
+    }
+
     /// `mkdir` a free folder name in `dir`, then enter inline rename on it once its
     /// row appears (in the column showing `dir`, if any).
     #[cfg(feature = "console")]
     fn create_folder_in(&self, dir: &Path, sender: &ComponentSender<Self>) {
         let new_path = unique_path(dir, "untitled folder", "");
         let quoted = shell_quote(&new_path.to_string_lossy());
-        // mkdir writes into `dir` → elevate if it isn't user-writable.
-        let cmd = elevate_if_needed(format!("mkdir -- {quoted}"), &[dir.to_path_buf()]);
-        // Inverse: rmdir the new folder (safe — fails rather than recursing if the
-        // user has since put something in it). Writes its parent, `dir`.
-        let undo = Some(UndoEntry {
-            command: format!("rmdir -- {quoted}"),
-            write_dirs: vec![dir.to_path_buf()],
-        });
-        sender.input(AppMsg::RunCommand {
-            cmd,
-            reveal: false,
-            undo,
-        });
+        // Forward: mkdir; inverse: rmdir (safe — fails rather than recursing if the
+        // user has since put something in it). Both write the parent, `dir`.
+        self.run_reversible(
+            Reversible {
+                forward: format!("mkdir -- {quoted}"),
+                inverse: format!("rmdir -- {quoted}"),
+                write_dirs: vec![dir.to_path_buf()],
+            },
+            sender,
+        );
         let col = self
             .nav
             .path
@@ -664,37 +708,31 @@ impl App {
         let mode = self.clip_mode.get();
         let verb = if mode == ClipMode::Move { "mv" } else { "cp -r" };
         // `--` so a held path that starts with `-` is an operand, not an option.
-        let cmd = format!(
+        let forward = format!(
             "{verb} -- {} {}",
             quote_paths(&held),
             shell_quote(&dest.to_string_lossy())
         );
         // Both modes write into `dest`; a move *also* removes from each source's
-        // parent, so those must be writable too → elevate if any isn't.
-        let mut write_dirs = vec![dest.to_path_buf()];
+        // parent (and its inverse moves back there) → those must be writable too.
         // Inverse: a move goes back to the sources' parents; a copy trashes the
         // copies dropped in `dest`.
-        let undo = if mode == ClipMode::Move {
-            write_dirs.extend(parent_dirs(&held));
+        let (inverse, write_dirs) = if mode == ClipMode::Move {
             self.clear_clipboard_on_success.set(true);
             let mut dirs = parent_dirs(&held);
             dirs.push(dest.to_path_buf());
-            Some(UndoEntry {
-                command: undo_move_into(&held, dest),
-                write_dirs: dirs,
-            })
+            (undo_move_into(&held, dest), dirs)
         } else {
-            Some(UndoEntry {
-                command: undo_copy_into(&held, dest),
-                write_dirs: vec![dest.to_path_buf()],
-            })
+            (undo_copy_into(&held, dest), vec![dest.to_path_buf()])
         };
-        let cmd = elevate_if_needed(cmd, &write_dirs);
-        sender.input(AppMsg::RunCommand {
-            cmd,
-            reveal: false,
-            undo,
-        });
+        self.run_reversible(
+            Reversible {
+                forward,
+                inverse,
+                write_dirs,
+            },
+            sender,
+        );
     }
 }
 
@@ -863,7 +901,7 @@ impl SimpleComponent for App {
                 let _ = input.send(AppMsg::RunCommand {
                     cmd,
                     reveal: true,
-                    undo: None,
+                    commit: None,
                 });
             })
         };
@@ -937,9 +975,13 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             undo_stack: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
+            redo_stack: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
             action_back: None,
             #[cfg(feature = "console")]
             action_undo: None,
+            #[cfg(feature = "console")]
+            action_redo: None,
             #[cfg(feature = "console")]
             action_forward: None,
             #[cfg(feature = "console")]
@@ -1052,6 +1094,8 @@ impl SimpleComponent for App {
             wire(&forward, || AppMsg::NavForward);
             let undo = make_btn("edit-undo-symbolic", "Undo last action (Ctrl+Z)");
             wire(&undo, || AppMsg::ActionUndo);
+            let redo = make_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
+            wire(&redo, || AppMsg::ActionRedo);
             let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
             wire(&trash, || AppMsg::ActionTrash);
             let new_folder = make_btn("folder-new-symbolic", "New folder here");
@@ -1075,6 +1119,7 @@ impl SimpleComponent for App {
             action_bar.append(&back);
             action_bar.append(&forward);
             action_bar.append(&undo);
+            action_bar.append(&redo);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
             action_bar.append(&new_folder);
             action_bar.append(&copy);
@@ -1089,6 +1134,7 @@ impl SimpleComponent for App {
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_undo = Some(undo);
+            model.action_redo = Some(redo);
             model.action_trash = Some(trash);
             model.action_compress = Some(compress);
             model.action_rename = Some(rename);
@@ -1241,12 +1287,19 @@ impl SimpleComponent for App {
                 if keyval == Key::Escape {
                     let _ = input.send(AppMsg::ClipboardCancel);
                 }
-                // Ctrl+Z undoes the last action. Scoped to the browser (this
-                // controller is on the columns scroller), so it doesn't shadow text
-                // undo in the console input.
+                // Ctrl+Z undoes, Ctrl+Shift+Z redoes. Scoped to the browser (this
+                // controller is on the columns scroller), so they don't shadow text
+                // undo/redo in the console input.
                 #[cfg(feature = "console")]
-                if keyval == Key::z && state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
-                    let _ = input.send(AppMsg::ActionUndo);
+                if matches!(keyval, Key::z | Key::Z)
+                    && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                    let _ = input.send(if shift {
+                        AppMsg::ActionRedo
+                    } else {
+                        AppMsg::ActionUndo
+                    });
                     return glib::Propagation::Stop;
                 }
                 let nav = match keyval {
@@ -1512,28 +1565,37 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Undo the last reversible action: pop its inverse and run it (elevating
-            // if the inverse's write target needs it). The inverse runs as a normal
-            // command — recorded, streamed, reflected via monitors — and carries no
-            // undo of its own (undo isn't itself redoable, for now).
+            // Undo: pop the top reversible and run its inverse (elevated if its write
+            // target needs it). On success it moves to the redo stack; on failure it
+            // goes back onto undo (handled in CommandDone). The inverse runs as a
+            // normal command — recorded, streamed, reflected via monitors.
             #[cfg(feature = "console")]
             AppMsg::ActionUndo => {
                 let entry = self.undo_stack.borrow_mut().pop();
-                if let Some(entry) = entry {
-                    let cmd = elevate_if_needed(entry.command, &entry.write_dirs);
+                if let Some(r) = entry {
+                    let cmd = elevate_if_needed(r.inverse.clone(), &r.write_dirs);
                     sender.input(AppMsg::RunCommand {
                         cmd,
                         reveal: false,
-                        undo: None,
+                        commit: Some(UndoCommit::Undo(r)),
                     });
                 }
                 self.update_action_bar();
             }
 
-            // An action succeeded → its inverse is now available to undo.
+            // Redo: pop the top of the redo stack and re-run its forward command.
+            // On success it returns to the undo stack; on failure, back to redo.
             #[cfg(feature = "console")]
-            AppMsg::PushUndo(entry) => {
-                self.undo_stack.borrow_mut().push(entry);
+            AppMsg::ActionRedo => {
+                let entry = self.redo_stack.borrow_mut().pop();
+                if let Some(r) = entry {
+                    let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        commit: Some(UndoCommit::Redo(r)),
+                    });
+                }
                 self.update_action_bar();
             }
 
@@ -1544,24 +1606,18 @@ impl SimpleComponent for App {
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
                 if !targets.is_empty() {
-                    // Trashing removes the entries from their parent dirs → elevate
-                    // if any parent isn't writable.
-                    let cmd = elevate_if_needed(
-                        format!("gio trash -- {}", quote_paths(&targets)),
-                        &parent_dirs(&targets),
-                    );
+                    // Forward: trash (removes the entries from their parent dirs).
                     // Inverse: restore each from the trash to its original location
-                    // (looked up by original path — see `undo_trash`). Writes back
-                    // into the parents.
-                    let undo = Some(UndoEntry {
-                        command: undo_trash(&targets),
-                        write_dirs: parent_dirs(&targets),
-                    });
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        undo,
-                    });
+                    // (looked up by original path — see `undo_trash`). Both touch the
+                    // parents → elevate on those.
+                    self.run_reversible(
+                        Reversible {
+                            forward: format!("gio trash -- {}", quote_paths(&targets)),
+                            inverse: undo_trash(&targets),
+                            write_dirs: parent_dirs(&targets),
+                        },
+                        &sender,
+                    );
                 }
             }
 
@@ -1633,29 +1689,24 @@ impl SimpleComponent for App {
                         .unwrap_or_default();
                     // `bsdtar` (libarchive) is a reliable, always-present external
                     // compressor on Arch; `-a` infers the zip format from the .zip
-                    // suffix and it recurses directories.
-                    let cmd = format!(
-                        "(cd -- {} && bsdtar -a -c -f {} -- {})",
-                        shell_quote(&parent.to_string_lossy()),
-                        shell_quote(&name),
-                        items.join(" ")
+                    // suffix and it recurses directories. Inverse: trash the archive
+                    // we just created. Both write `parent`.
+                    self.run_reversible(
+                        Reversible {
+                            forward: format!(
+                                "(cd -- {} && bsdtar -a -c -f {} -- {})",
+                                shell_quote(&parent.to_string_lossy()),
+                                shell_quote(&name),
+                                items.join(" ")
+                            ),
+                            inverse: format!(
+                                "gio trash -- {}",
+                                shell_quote(&archive_path.to_string_lossy())
+                            ),
+                            write_dirs: vec![parent.clone()],
+                        },
+                        &sender,
                     );
-                    // The archive is written into `parent` → elevate if it isn't
-                    // user-writable.
-                    let cmd = elevate_if_needed(cmd, &[parent.clone()]);
-                    // Inverse: trash the archive we just created.
-                    let undo = Some(UndoEntry {
-                        command: format!(
-                            "gio trash -- {}",
-                            shell_quote(&archive_path.to_string_lossy())
-                        ),
-                        write_dirs: vec![parent.clone()],
-                    });
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        undo,
-                    });
                     self.columns
                         .send(self.nav.focused, ColumnInput::RenamePath(archive_path));
                 }
@@ -1668,19 +1719,16 @@ impl SimpleComponent for App {
                     let dest = parent.join(&new_name);
                     let old_q = shell_quote(&old_path.to_string_lossy());
                     let new_q = shell_quote(&dest.to_string_lossy());
-                    // Renaming rewrites an entry in the parent dir → elevate if it
-                    // isn't user-writable.
-                    let cmd = elevate_if_needed(format!("mv -- {old_q} {new_q}"), &[parent.to_path_buf()]);
-                    // Inverse: rename back.
-                    let undo = Some(UndoEntry {
-                        command: format!("mv -- {new_q} {old_q}"),
-                        write_dirs: vec![parent.to_path_buf()],
-                    });
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        undo,
-                    });
+                    // Renaming rewrites an entry in the parent dir; inverse renames
+                    // back. Both write the parent → elevate on it.
+                    self.run_reversible(
+                        Reversible {
+                            forward: format!("mv -- {old_q} {new_q}"),
+                            inverse: format!("mv -- {new_q} {old_q}"),
+                            write_dirs: vec![parent.to_path_buf()],
+                        },
+                        &sender,
+                    );
                 }
             }
 
@@ -1695,36 +1743,29 @@ impl SimpleComponent for App {
                     .collect();
                 if !movable.is_empty() {
                     let verb = if copy { "cp -r" } else { "mv" };
-                    let cmd = format!(
+                    let forward = format!(
                         "{verb} -- {} {}",
                         quote_paths(&movable),
                         shell_quote(&dest.to_string_lossy())
                     );
                     // Writes into `dest`; a move also removes from each source's
-                    // parent → elevate if any target dir isn't user-writable.
-                    let mut write_dirs = vec![dest.clone()];
-                    // Inverse: a move goes back to the sources' parents; a copy
-                    // trashes the copies dropped in `dest`.
-                    let undo = if copy {
-                        Some(UndoEntry {
-                            command: undo_copy_into(&movable, &dest),
-                            write_dirs: vec![dest.clone()],
-                        })
+                    // parent (and its inverse moves back there). Inverse: a move goes
+                    // back to the sources' parents; a copy trashes the copies in `dest`.
+                    let (inverse, write_dirs) = if copy {
+                        (undo_copy_into(&movable, &dest), vec![dest.clone()])
                     } else {
-                        write_dirs.extend(parent_dirs(&movable));
                         let mut dirs = parent_dirs(&movable);
                         dirs.push(dest.clone());
-                        Some(UndoEntry {
-                            command: undo_move_into(&movable, &dest),
-                            write_dirs: dirs,
-                        })
+                        (undo_move_into(&movable, &dest), dirs)
                     };
-                    let cmd = elevate_if_needed(cmd, &write_dirs);
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        undo,
-                    });
+                    self.run_reversible(
+                        Reversible {
+                            forward,
+                            inverse,
+                            write_dirs,
+                        },
+                        &sender,
+                    );
                 }
             }
 
@@ -1770,7 +1811,7 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::RunCommand { cmd, reveal, undo } => {
+            AppMsg::RunCommand { cmd, reveal, commit } => {
                 // Only typed commands feed autosuggestion (not action-issued
                 // gio trash / cp / mv …).
                 if reveal {
@@ -1912,16 +1953,10 @@ impl SimpleComponent for App {
                         }
                         // stdout EOF ≠ process exit; await the status for success.
                         let success = proc.wait_check_future().await.is_ok();
-                        // Commit this action's inverse to the undo stack only now that
-                        // it succeeded (so a failed / polkit-cancelled action adds
-                        // nothing to undo). Per-command, so rapid actions can't
-                        // mis-associate their inverses.
-                        if success {
-                            if let Some(entry) = undo {
-                                let _ = input.send(AppMsg::PushUndo(entry));
-                            }
-                        }
-                        let _ = input.send(AppMsg::CommandDone { success });
+                        // Carry the undo/redo commit with the result — applied (gated
+                        // on success) per-command, so a failed / polkit-cancelled
+                        // action changes no stack and rapid actions can't mis-associate.
+                        let _ = input.send(AppMsg::CommandDone { success, commit });
                     });
                 } else {
                     self.console.finish_output();
@@ -1937,12 +1972,35 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::CommandDone { success } => {
+            AppMsg::CommandDone { success, commit } => {
                 self.command_finished();
                 self.console.finish_output();
                 // A move-paste releases its held set only once the move succeeded.
                 if self.clear_clipboard_on_success.replace(false) && success {
                     self.clear_clipboard();
+                }
+                // Record the result on the undo/redo stacks. An entry moves between
+                // stacks only when its command succeeded; on failure it returns to the
+                // stack it came from (the world didn't change), so undo/redo stay
+                // truthful even when a step errors or its polkit prompt is cancelled.
+                if let Some(commit) = commit {
+                    match commit {
+                        UndoCommit::Action(r) => {
+                            if success {
+                                self.undo_stack.borrow_mut().push(r);
+                                self.redo_stack.borrow_mut().clear();
+                            }
+                        }
+                        UndoCommit::Undo(r) => {
+                            let stack = if success { &self.redo_stack } else { &self.undo_stack };
+                            stack.borrow_mut().push(r);
+                        }
+                        UndoCommit::Redo(r) => {
+                            let stack = if success { &self.undo_stack } else { &self.redo_stack };
+                            stack.borrow_mut().push(r);
+                        }
+                    }
+                    self.update_action_bar();
                 }
             }
 
