@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Structural preview: pretty-printed JSON
+
+JSON files are pretty-printed (`serde_json` parse → `to_string_pretty`) before being shown, then
+syntax-highlighted as JSON by the existing GtkSourceView path — so a minified blob becomes a
+readable, indented, coloured structure. Invalid JSON falls through to the raw-text path. This is the
+*minimal-custom-code* reading of "structural JSON": indentation + highlighting, near-zero widget
+code. A fully **collapsible tree** (expand/collapse nodes) would be a sizeable `GtkTreeListModel` +
+`ListView` build — deferred as a possible follow-up if the interactivity proves worth it. Verified:
+a one-line minified object rendered as 15 indented lines, no crash.
+
+---
+
 ## 2026-06-23 — Structural preview: rendered Markdown
 
 Markdown files now render as styled text rather than raw source. `pulldown-cmark` (small, pure-Rust,

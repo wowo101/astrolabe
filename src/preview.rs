@@ -289,6 +289,17 @@ impl Preview {
                 return;
             }
         }
+        if is_json(&content_type, file) {
+            if let Some(text) = read_text(file) {
+                // Pretty-print for structure; highlight as JSON. Invalid JSON
+                // falls through to the raw-text path below.
+                if let Some(pretty) = pretty_json(&text) {
+                    self.set_text(&pretty, file, "application/json");
+                    self.stack.set_visible_child_name("text");
+                    return;
+                }
+            }
+        }
         if is_textual(&content_type) {
             if let Some(text) = read_text(file) {
                 self.set_text(&text, file, &content_type);
@@ -439,6 +450,24 @@ fn is_markdown(content_type: &str, file: &gio::File) -> bool {
             .basename()
             .and_then(|b| b.extension().map(|e| e.to_ascii_lowercase()))
             .is_some_and(|e| matches!(e.to_str(), Some("md" | "markdown" | "mdown" | "mkd")))
+}
+
+/// Is this file JSON (by content type or extension)?
+fn is_json(content_type: &str, file: &gio::File) -> bool {
+    content_type == "application/json"
+        || content_type.ends_with("+json")
+        || file
+            .basename()
+            .and_then(|b| b.extension().map(|e| e.to_ascii_lowercase()))
+            .is_some_and(|e| e.to_str() == Some("json"))
+}
+
+/// Pretty-print JSON for a structural preview (indented, then syntax-highlighted
+/// by the caller). Returns `None` if it isn't valid JSON, so the caller falls back
+/// to the raw-text path.
+fn pretty_json(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    serde_json::to_string_pretty(&value).ok()
 }
 
 /// Get-or-create a named `TextTag` on the buffer with the given properties.
