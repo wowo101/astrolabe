@@ -97,6 +97,7 @@
 }
 .context-menu button {
     padding: 4px 10px;
+    font-weight: normal;
 }
 
 /* A directory row highlighted as a drag & drop target. */

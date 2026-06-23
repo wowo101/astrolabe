@@ -23,10 +23,13 @@ use relm4::gtk::{self, gio, pango, prelude::*};
 
 /// Fixed column width — avoids the Miller-columns "deep nesting → unreadably
 /// narrow columns" failure mode; horizontal auto-scroll keeps the active edge
-/// visible instead of shrinking columns.
-const WIDTH: i32 = 240;
-/// Bounds for a user-resized column (drag handle / double-click-to-fit).
-const MIN_WIDTH: i32 = 140;
+/// visible instead of shrinking columns. Also the *default*/target column width:
+/// the app sizes columns to `viewport / n` clamped to `[MIN_WIDTH, WIDTH]`, so few
+/// columns sit at this default (not stretched) and more shrink to fit before
+/// scrolling. Calibrated so ~4 columns at the default fill a half-screen window.
+pub(crate) const WIDTH: i32 = 240;
+/// Bounds for a column width (auto-fit floor, and the drag/double-click ceiling).
+pub(crate) const MIN_WIDTH: i32 = 140;
 const MAX_WIDTH: i32 = 900;
 
 /// Search hits routed into the browser: which files matched, and how many matches
@@ -913,10 +916,17 @@ impl FactoryComponent for Column {
                     }
                 }
                 // "Add to Favourites" targets the clicked row only when it's a
-                // directory (favourites are folders).
+                // directory (favourites are folders); Open/Open-With only for a file.
                 let fav_dir = on_path.as_ref().filter(|p| p.is_dir()).cloned();
-                let menu =
-                    build_context_menu(on_path.is_some(), held.get(), &col_dir, fav_dir, &sender);
+                let clicked_file = on_path.as_ref().filter(|p| p.is_file()).cloned();
+                let menu = build_context_menu(
+                    on_path.is_some(),
+                    held.get(),
+                    &col_dir,
+                    fav_dir,
+                    clicked_file,
+                    &sender,
+                );
                 menu.set_parent(&list_view);
                 menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 menu.popup();
@@ -1226,26 +1236,46 @@ impl FactoryComponent for Column {
     }
 }
 
-/// Build the right-click context menu. Object actions (copy/cut/rename/trash)
-/// appear only on a row; Paste only when a set is held; New Folder always.
+/// Pop down `w`'s enclosing popover(s) up the chain — so a click in a submenu
+/// closes both it and the parent menu.
+#[cfg(feature = "console")]
+fn popdown_menu(w: &impl IsA<gtk::Widget>) {
+    let mut cur = w.as_ref().ancestor(gtk::Popover::static_type());
+    while let Some(pop) = cur.and_downcast::<gtk::Popover>() {
+        pop.popdown();
+        cur = pop
+            .parent()
+            .and_then(|p| p.ancestor(gtk::Popover::static_type()));
+    }
+}
+
+/// Build the right-click context menu. Open/Open-With (for a file) lead; object
+/// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
+/// held; New Folder always.
 #[cfg(feature = "console")]
 fn build_context_menu(
     on_row: bool,
     can_paste: bool,
     dir: &std::path::Path,
     fav_dir: Option<PathBuf>,
+    clicked_file: Option<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
     let pop = gtk::Popover::new();
     pop.add_css_class("menu");
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
     menu.add_css_class("context-menu");
-    let item = |label: &str, action: MenuAction| {
+    // A left-aligned flat menu button.
+    let menu_button = |label: &str| {
         let b = gtk::Button::with_label(label);
         b.add_css_class("flat");
         if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
             lbl.set_xalign(0.0);
         }
+        b
+    };
+    let item = |label: &str, action: MenuAction| {
+        let b = menu_button(label);
         let s = sender.clone();
         let dir = dir.to_path_buf();
         b.connect_clicked(move |btn| {
@@ -1260,6 +1290,65 @@ fn build_context_menu(
         });
         menu.append(&b);
     };
+
+    // Open / Open With — top of the menu (where macOS and GNOME agree), for a file.
+    // Launches are leaf actions (not filesystem mutations), so they run here rather
+    // than routing through the action path.
+    if let Some(file) = clicked_file {
+        use gio::prelude::AppInfoExt;
+        let gfile = gio::File::for_path(&file);
+        let open = menu_button("Open");
+        {
+            let uri = gfile.uri();
+            open.connect_clicked(move |btn| {
+                let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
+                popdown_menu(btn);
+            });
+        }
+        menu.append(&open);
+
+        let open_with = menu_button("Open With…");
+        {
+            let ct = gfile
+                .query_info(
+                    "standard::content-type",
+                    gio::FileQueryInfoFlags::NONE,
+                    gio::Cancellable::NONE,
+                )
+                .ok()
+                .and_then(|i| i.content_type())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let gfile = gfile.clone();
+            open_with.connect_clicked(move |btn| {
+                // A child popover listing the apps for this type; each launches the file.
+                let sub = gtk::Popover::new();
+                sub.add_css_class("menu");
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                list.add_css_class("context-menu");
+                for app in gio::AppInfo::all_for_type(&ct) {
+                    let ab = gtk::Button::with_label(&app.display_name());
+                    ab.add_css_class("flat");
+                    if let Some(lbl) = ab.child().and_downcast::<gtk::Label>() {
+                        lbl.set_xalign(0.0);
+                    }
+                    let app = app.clone();
+                    let gfile = gfile.clone();
+                    ab.connect_clicked(move |inner| {
+                        let _ = app.launch(&[gfile.clone()], gio::AppLaunchContext::NONE);
+                        popdown_menu(inner);
+                    });
+                    list.append(&ab);
+                }
+                sub.set_child(Some(&list));
+                sub.set_parent(btn);
+                sub.popup();
+            });
+        }
+        menu.append(&open_with);
+        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+
     if on_row {
         item("Copy", MenuAction::Copy);
         item("Cut", MenuAction::Cut);

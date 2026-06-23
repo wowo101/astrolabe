@@ -343,9 +343,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] **Open files**: double-click (or Enter) opens a file with its default handler
       (`AppInfo::launch_default_for_uri`). A *slow* single click on a selected file renames instead
       (a 400 ms delay lets a double-click win).
-- [x] **Context menu** (right-click): Copy / Cut / Rename / Move-to-Trash on the clicked row, plus
-      **Paste** (when a set is held) and **New Folder** — each routed through the same action as the
-      bar. Right-click targets the row without navigating into it.
+- [x] **Context menu** (right-click): on a file, **Open** (default app) and **Open With…** (a
+      submenu of the apps for its type) lead — the order macOS and GNOME agree on — then a separator;
+      then Copy / Cut / Rename / Move-to-Trash on the clicked row, plus **Paste** (when a set is held)
+      and **New Folder** — each routed through the same action as the bar. Items are normal weight.
+      Right-click targets the row without navigating into it.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).

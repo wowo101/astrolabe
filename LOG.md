@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Context menu: Open / Open With, lighter weight
+
+Added **Open** (launch the default handler) and **Open With…** (a child popover of the apps from
+`AppInfo::all_for_type`, each launching the file) for a right-clicked *file*. **Order research:** macOS
+Finder and GNOME Files both lead with Open then Open With, then a separator — so that part is
+followed; below it they diverge (macOS puts Move-to-Trash high; Nautilus puts Cut/Copy first), so the
+existing middle order is kept pending a decision. Launches run directly (leaf actions, not FS
+mutations, so not routed through the recorded-command path). Items are now `font-weight: normal`
+(they read as a menu, not headings). A `popdown_menu` helper closes the menu *and* the Open-With
+submenu on a pick.
 ## 2026-06-23 — Favourites rail, take 2: slim, full-height, dimmed (option A)
 
 The first rail felt clunky — half-height beside the browser, mostly blank, heavy full-white icons.
