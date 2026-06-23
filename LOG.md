@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Undo re-decides too; the overwrite guard is now symmetric
+
+Redo re-checked for overwrites but undo didn't — and undo's inverse for a move/rename is itself an
+`mv` *back*, so undoing could silently clobber a file that had reappeared at the original location
+(e.g. move `report.txt` out, make a new one, undo → the new one is gone). At least as reachable as the
+redo gap (one fewer step), and the asymmetry is worst exactly when someone's undoing a mistake.
+
+Unified the two ad-hoc kinds (`RedoKind`/`UndoKind`) into one **`OverwriteCheck`** carried per
+direction (`redo_check`, `undo_check`): `Skip`, or `Targets(paths)` = the paths *that direction
+creates*. `ActionUndo`/`ActionRedo` peek the top, run `OverwriteCheck::conflicts()` (the targets that
+currently exist) and, if any, raise the same Replace/Cancel dialog (`UndoConfirmed`/`RedoConfirmed`
+pop+run; Cancel leaves the entry on its stack). This also let me close the matching gap on **rename's
+redo** (writes the new name) and **compress's redo** (recreates the archive) — both now `Targets`,
+where before only paste/drop redo was guarded. The check is uniform: "does a path this direction
+would create already exist?" — moves/renames in either direction set `Targets`, while
+trash/`rmdir`/restore and a copy's trash-the-copies inverse are `Skip`. So the promise "the app never
+silently overwrites on copy/move" holds forward, undo, and redo.
+
+---
+
 ## 2026-06-23 — Favourites rail (left of the browser)
 
 A narrow icon-only rail left of the browser with folder shortcuts: click to jump, right-click to

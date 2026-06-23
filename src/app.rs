@@ -210,21 +210,39 @@ pub(crate) struct Reversible {
     forward: String,
     inverse: String,
     write_dirs: Vec<PathBuf>,
-    /// How to *redo* this. Most actions just replay `forward`; a copy/move instead
-    /// re-decides (re-checks for overwrites) so a redo can't silently clobber a
-    /// file that appeared at the destination after the original run.
-    redo: RedoKind,
+    /// The overwrite check for **redoing** (the paths `forward` creates), so a redo
+    /// re-decides against the *current* filesystem instead of replaying blindly.
+    redo_check: OverwriteCheck,
+    /// The overwrite check for **undoing** (the paths `inverse` creates) — the
+    /// symmetric guard, so an undo (an `mv` back) can't silently clobber either.
+    undo_check: OverwriteCheck,
 }
 
-/// How a reversible action is redone. `Command` replays `forward` verbatim;
-/// `CopyMove` carries the operation's *intent* (the sources and destination) so
-/// redo can re-run the overwrite check — the forward command is still what runs,
-/// but only after Replace/Cancel if the destination now collides.
+/// Whether running a command direction could overwrite, and if so which paths to
+/// re-check first. `Skip` = it can't clobber (trash / `rmdir` / restore / trashing
+/// a copy); `Targets` = the paths this direction *creates*, checked for existence
+/// so we ask Replace/Cancel before clobbering anything that appeared since. Symmetric
+/// across forward (the dialog at issue time), redo, and undo — the one promise
+/// "the app never silently overwrites on copy/move" holds in every direction.
 #[cfg(feature = "console")]
 #[derive(Debug, Clone)]
-pub(crate) enum RedoKind {
-    Command,
-    CopyMove { srcs: Vec<PathBuf>, dest: PathBuf },
+pub(crate) enum OverwriteCheck {
+    Skip,
+    Targets(Vec<PathBuf>),
+}
+
+#[cfg(feature = "console")]
+impl OverwriteCheck {
+    /// The subset of the target paths that already exist (an empty result ⇒ run
+    /// without prompting).
+    fn conflicts(&self) -> Vec<PathBuf> {
+        match self {
+            OverwriteCheck::Skip => Vec::new(),
+            OverwriteCheck::Targets(paths) => {
+                paths.iter().filter(|p| p.exists()).cloned().collect()
+            }
+        }
+    }
 }
 
 /// What a finished command means for the undo/redo stacks (carried through
@@ -346,6 +364,9 @@ pub enum AppMsg {
         dest: PathBuf,
         copy: bool,
     },
+    /// Undo after the user confirmed overwriting — pop the undo stack and run it.
+    #[cfg(feature = "console")]
+    UndoConfirmed,
     /// Redo after the user confirmed overwriting — pop the redo stack and run it.
     #[cfg(feature = "console")]
     RedoConfirmed,
@@ -826,6 +847,23 @@ impl App {
         pop.popup();
     }
 
+    /// Pop the top of the undo stack and run its inverse (elevated if needed). On
+    /// success it moves to the redo stack; on failure, back to undo (handled in
+    /// `CommandDone`). Callers do any overwrite re-check first.
+    #[cfg(feature = "console")]
+    fn undo_top(&self, sender: &ComponentSender<Self>) {
+        let entry = self.undo_stack.borrow_mut().pop();
+        if let Some(r) = entry {
+            let cmd = elevate_if_needed(r.inverse.clone(), &r.write_dirs);
+            sender.input(AppMsg::RunCommand {
+                cmd,
+                reveal: false,
+                commit: Some(UndoCommit::Undo(r)),
+            });
+        }
+        self.update_action_bar();
+    }
+
     /// Pop the top of the redo stack and re-run its forward command (elevated if
     /// needed). On success it returns to the undo stack; on failure, back to redo
     /// (handled in `CommandDone`). Callers do any overwrite re-check first.
@@ -868,7 +906,10 @@ impl App {
                 forward: format!("mkdir -- {quoted}"),
                 inverse: format!("rmdir -- {quoted}"),
                 write_dirs: vec![dir.to_path_buf()],
-                redo: RedoKind::Command,
+                // mkdir errors (doesn't clobber) if the name exists; rmdir only
+                // removes an empty dir. Neither overwrites.
+                redo_check: OverwriteCheck::Skip,
+                undo_check: OverwriteCheck::Skip,
             },
             sender,
         );
@@ -915,13 +956,23 @@ impl App {
         // parent (and its inverse moves back there) → those must be writable too.
         // Inverse: a move goes back to the sources' parents; a copy trashes the
         // copies dropped in `dest`.
-        let (inverse, write_dirs) = if mode == ClipMode::Move {
+        // A move's inverse moves the items *back* to their original paths, so undo
+        // re-checks those; a copy's inverse just trashes the copies (no clobber).
+        let (inverse, write_dirs, undo_check) = if mode == ClipMode::Move {
             self.clear_clipboard_on_success.set(true);
             let mut dirs = parent_dirs(&held);
             dirs.push(dest.to_path_buf());
-            (undo_move_into(&held, dest), dirs)
+            (
+                undo_move_into(&held, dest),
+                dirs,
+                OverwriteCheck::Targets(held.clone()),
+            )
         } else {
-            (undo_copy_into(&held, dest), vec![dest.to_path_buf()])
+            (
+                undo_copy_into(&held, dest),
+                vec![dest.to_path_buf()],
+                OverwriteCheck::Skip,
+            )
         };
         self.run_reversible(
             Reversible {
@@ -930,10 +981,8 @@ impl App {
                 write_dirs,
                 // Redo re-checks the destination so it can't silently clobber a
                 // same-named file that appeared there after the original paste.
-                redo: RedoKind::CopyMove {
-                    srcs: held,
-                    dest: dest.to_path_buf(),
-                },
+                redo_check: OverwriteCheck::Targets(dest_targets(&held, dest)),
+                undo_check,
             },
             sender,
         );
@@ -959,14 +1008,22 @@ impl App {
             quote_paths(&movable),
             shell_quote(&dest.to_string_lossy())
         );
-        // Inverse: a move goes back to the sources' parents; a copy trashes the
-        // copies dropped in `dest`.
-        let (inverse, write_dirs) = if copy {
-            (undo_copy_into(&movable, dest), vec![dest.to_path_buf()])
+        // Inverse: a move goes back to the sources' original paths (undo re-checks
+        // those); a copy trashes the copies dropped in `dest` (no clobber).
+        let (inverse, write_dirs, undo_check) = if copy {
+            (
+                undo_copy_into(&movable, dest),
+                vec![dest.to_path_buf()],
+                OverwriteCheck::Skip,
+            )
         } else {
             let mut dirs = parent_dirs(&movable);
             dirs.push(dest.to_path_buf());
-            (undo_move_into(&movable, dest), dirs)
+            (
+                undo_move_into(&movable, dest),
+                dirs,
+                OverwriteCheck::Targets(movable.clone()),
+            )
         };
         self.run_reversible(
             Reversible {
@@ -974,10 +1031,8 @@ impl App {
                 inverse,
                 write_dirs,
                 // Redo re-checks the destination (see `paste_into`).
-                redo: RedoKind::CopyMove {
-                    srcs: movable,
-                    dest: dest.to_path_buf(),
-                },
+                redo_check: OverwriteCheck::Targets(dest_targets(&movable, dest)),
+                undo_check,
             },
             sender,
         );
@@ -1857,38 +1912,38 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Undo: pop the top reversible and run its inverse (elevated if its write
-            // target needs it). On success it moves to the redo stack; on failure it
-            // goes back onto undo (handled in CommandDone). The inverse runs as a
-            // normal command — recorded, streamed, reflected via monitors.
+            // Undo: re-run the top reversible's inverse. Peek first — if undoing
+            // would now overwrite (an `mv` back onto a path that reappeared), confirm:
+            // Replace runs it (UndoConfirmed pops + runs), Cancel leaves it on the
+            // stack. Otherwise run straight away. The inverse runs as a normal command.
             #[cfg(feature = "console")]
             AppMsg::ActionUndo => {
-                let entry = self.undo_stack.borrow_mut().pop();
-                if let Some(r) = entry {
-                    let cmd = elevate_if_needed(r.inverse.clone(), &r.write_dirs);
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        commit: Some(UndoCommit::Undo(r)),
-                    });
+                let top = self.undo_stack.borrow().last().cloned();
+                if let Some(r) = top {
+                    let conflicts = r.undo_check.conflicts();
+                    if !conflicts.is_empty() {
+                        self.confirm_overwrite(&conflicts, AppMsg::UndoConfirmed, &sender);
+                        return;
+                    }
+                    self.undo_top(&sender);
                 }
-                self.update_action_bar();
             }
 
-            // Redo: re-run the top of the redo stack. A copy/move first re-checks the
-            // destination (peek, don't pop): if it would now overwrite, confirm —
-            // Replace runs it (RedoConfirmed pops + runs), Cancel leaves it on the
-            // stack. Everything else just replays its forward command.
+            // The user confirmed overwriting on undo → pop and run the top.
+            #[cfg(feature = "console")]
+            AppMsg::UndoConfirmed => self.undo_top(&sender),
+
+            // Redo: re-run the top of the redo stack. Peek first — if redoing would
+            // now overwrite, confirm (RedoConfirmed pops + runs; Cancel leaves it on
+            // the stack). Otherwise run straight away.
             #[cfg(feature = "console")]
             AppMsg::ActionRedo => {
                 let top = self.redo_stack.borrow().last().cloned();
                 if let Some(r) = top {
-                    if let RedoKind::CopyMove { srcs, dest } = &r.redo {
-                        let conflicts = overwrite_conflicts(srcs, dest);
-                        if !conflicts.is_empty() {
-                            self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed, &sender);
-                            return;
-                        }
+                    let conflicts = r.redo_check.conflicts();
+                    if !conflicts.is_empty() {
+                        self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed, &sender);
+                        return;
                     }
                     self.redo_top(&sender);
                 }
@@ -1943,7 +1998,11 @@ impl SimpleComponent for App {
                             forward: format!("gio trash -- {}", quote_paths(&targets)),
                             inverse: undo_trash(&targets),
                             write_dirs: parent_dirs(&targets),
-                            redo: RedoKind::Command,
+                            // Trashing routes name-collisions to numbered entries;
+                            // restore won't overwrite an occupied original. Neither
+                            // direction clobbers.
+                            redo_check: OverwriteCheck::Skip,
+                            undo_check: OverwriteCheck::Skip,
                         },
                         &sender,
                     );
@@ -2033,7 +2092,10 @@ impl SimpleComponent for App {
                                 shell_quote(&archive_path.to_string_lossy())
                             ),
                             write_dirs: vec![parent.clone()],
-                            redo: RedoKind::Command,
+                            // Redo recreates the archive — guard the (chosen-unique)
+                            // path in case something now occupies it; undo trashes it.
+                            redo_check: OverwriteCheck::Targets(vec![archive_path.clone()]),
+                            undo_check: OverwriteCheck::Skip,
                         },
                         &sender,
                     );
@@ -2056,7 +2118,10 @@ impl SimpleComponent for App {
                             forward: format!("mv -- {old_q} {new_q}"),
                             inverse: format!("mv -- {new_q} {old_q}"),
                             write_dirs: vec![parent.to_path_buf()],
-                            redo: RedoKind::Command,
+                            // A rename is a move: redo writes the new name, undo the
+                            // old — each could clobber a file that took that name.
+                            redo_check: OverwriteCheck::Targets(vec![dest.clone()]),
+                            undo_check: OverwriteCheck::Targets(vec![old_path.clone()]),
                         },
                         &sender,
                     );
@@ -2544,6 +2609,13 @@ fn dest_path(dir: &Path, src: &Path) -> PathBuf {
         Some(name) => dir.join(name),
         None => dir.to_path_buf(),
     }
+}
+
+/// The paths a copy/move of `srcs` *into* `dir` creates (one per source) — the
+/// overwrite-check targets for that direction.
+#[cfg(feature = "console")]
+fn dest_targets(srcs: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
+    srcs.iter().map(|s| dest_path(dir, s)).collect()
 }
 
 /// Inverse of moving `srcs` into `dest`: move each back to where it came from

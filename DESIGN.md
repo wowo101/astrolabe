@@ -194,14 +194,15 @@ when a step errors, and rapid actions can't mis-associate. Two consequences fall
 snapshot": the inverse must be *recoverable from paths we know* — for trash, `gio trash --restore`
 takes only a `trash:///` URI, so the inverse looks the URI up by original path at restore time
 (`gio trash --list`) rather than assuming one — and undo cannot resurrect data a forward `cp`/`mv`
-silently *overwrote*. (We close that specific gap not with snapshots but by refusing to overwrite
-*silently*: copy/move into a directory that already holds a same-named entry first asks
-**Replace / Cancel** — and **redo re-decides** rather than replaying blindly: a copy/move carries its
-*intent* (sources + destination), so redoing it re-runs the overwrite check against the *current*
-filesystem, asking again if a collision has appeared since. Other actions, with nothing to clobber,
-just replay their forward command.) A typed command is **not** auto-undoable: the user is driving the shell
-directly and can type the inverse themselves; undo is for the GUI actions, which otherwise hide their
-command form.
+silently *overwrote*. (We close that gap not with snapshots but by **never overwriting silently, in
+any direction**: each reversible action records, per direction, the paths it *creates* (an
+`OverwriteCheck`), and the forward run, a redo, and an undo all re-check those against the *current*
+filesystem and ask **Replace / Cancel** on a collision that's appeared since. So a move/rename — whose
+inverse is itself an `mv` *back* — is guarded undoing as well as redoing; trash/`rmdir`/restore and a
+copy's trash-the-copies inverse can't clobber, so they skip the check. The promise is symmetric, which
+matters because the surprise would land exactly when someone is already undoing a mistake.) A typed
+command is **not** auto-undoable: the user is driving the shell directly and can type the inverse
+themselves; undo is for the GUI actions, which otherwise hide their command form.
 
 **Undo/redo are global and temporal; the transcript is per-directory and spatial.** They look similar
 (both are histories of commands) but answer different questions, so they're scoped on different axes.
