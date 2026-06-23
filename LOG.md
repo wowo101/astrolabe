@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Code-review fixes: PDF size cap + preview inset retry on map
+
+Two preview robustness fixes from the review:
+
+- **PDF size cap.** poppler renders synchronously on the main thread; unlike the image path (capped
+  at `MAX_IMAGE_BYTES`) the PDF branch had no cap, so a huge/hostile PDF would freeze the UI. Gate
+  it on `size <= MAX_PDF_BYTES` (100 MB) → over the cap shows the icon. Off-thread render is a
+  tracked follow-up.
+- **Inset retry on realize.** `apply_content_inset` skips the text-view top margin while the view is
+  unrealized (setting it then trips the GtkTextView validate-onscreen assertion). The only retry was
+  an unrelated resize, so the *first* preview shown before realization could render with its top
+  behind the floating panel. Added a `connect_map` handler that re-applies the inset once the view
+  maps — the realization event itself, not a side effect of resizing.
+
+---
+
 ## 2026-06-23 — Code-review fix: re-cap the results model (virtualisation ≠ unbounded)
 
 Review caught a regression from the GtkListView rewrite: I'd removed the 5000-row cap believing

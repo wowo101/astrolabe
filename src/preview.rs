@@ -22,6 +22,11 @@ const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// but on GTK ≥ 4.20 image decoding runs in glycin's sandboxed, memory-limited
 /// loader, which is the backstop for those.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Don't render PDFs past this size — poppler renders synchronously on the main
+/// thread, so a huge/hostile document would freeze the UI (over the cap, the icon
+/// shows instead). Rendering off-thread is a tracked follow-up.
+#[cfg(feature = "pdf")]
+const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;
 
@@ -222,6 +227,21 @@ impl SimpleComponent for Preview {
                     });
                 });
         }
+        // Re-apply the inset once the text view is realized: `apply_content_inset`
+        // skips the top margin while unrealized (setting it then trips a GtkTextView
+        // assertion), so the first preview shown before realization would otherwise
+        // never get tucked below the panel until an unrelated resize fired.
+        {
+            let meta = meta.clone();
+            let icon = icon.clone();
+            let image = image_scroll.clone();
+            text_view.connect_map(move |tv| {
+                let (meta, tv, icon, image) = (meta.clone(), tv.clone(), icon.clone(), image.clone());
+                gtk::glib::idle_add_local_once(move || {
+                    apply_content_inset(&meta, &tv, &icon, &image);
+                });
+            });
+        }
 
         let model = Preview {
             visible: false,
@@ -353,7 +373,7 @@ impl Preview {
             }
         }
         #[cfg(feature = "pdf")]
-        if content_type == "application/pdf" {
+        if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
             if let Some(texture) = render_pdf_first_page(file) {
                 self.picture.set_paintable(Some(&texture));
                 self.zoom.set(1.0);
