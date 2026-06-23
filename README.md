@@ -152,7 +152,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       (`serde_json`; minified blobs become readable), other text (UTF-8, capped), else a generic
       icon — with a metadata header on top. Width is robustly capped (scroller with hscroll Never +
       wrapping content). Code text is syntax-highlighted via GtkSourceView with a dark scheme +
-      line numbers (`syntax` feature).
+      line numbers (`syntax` feature) — broad language coverage by name/content-type, with a
+      **shebang fallback** so extensionless scripts still highlight.
 
 **Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
 - [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only

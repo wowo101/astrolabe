@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Broad-language highlighting: shebang fallback
+
+GtkSourceView already highlights ~all the languages it ships, via
+`guess_language(filename, content_type)` — so "broad" was mostly already there. The real gap was
+**extensionless scripts** (a `bin/deploy` with no `.sh`): with no telltale name and a generic text
+content-type, nothing matched. Added a `shebang_lang` fallback — parse the `#!` line (handling
+`/usr/bin/env interp`), map the interpreter to a GtkSourceView language id (sh/python3/js/ruby/
+perl/lua/php/awk/tcl/r), and use it when the name/content-type guess comes back empty. Verified an
+extensionless `#!/usr/bin/env python3` script highlights as `python3`.
+
+---
+
 ## 2026-06-23 — Structural preview: pretty-printed JSON
 
 JSON files are pretty-printed (`serde_json` parse → `to_string_pretty`) before being shown, then

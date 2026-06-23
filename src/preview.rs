@@ -318,8 +318,12 @@ impl Preview {
         self.source_buffer.set_text(text);
         let filename = file.basename();
         let filename = filename.as_deref().and_then(|p| p.to_str());
-        let language =
-            sourceview5::LanguageManager::default().guess_language(filename, Some(content_type));
+        let lm = sourceview5::LanguageManager::default();
+        // Name/content-type covers ~all languages GtkSourceView ships; fall back to
+        // the shebang so an *extensionless* script still highlights.
+        let language = lm
+            .guess_language(filename, Some(content_type))
+            .or_else(|| shebang_lang(text).and_then(|id| lm.language(id)));
         self.source_buffer.set_language(language.as_ref());
     }
 
@@ -576,6 +580,34 @@ fn set_text_margins(view: &impl IsA<gtk::TextView>) {
     view.set_bottom_margin(PAD);
     view.set_left_margin(PAD);
     view.set_right_margin(PAD);
+}
+
+/// The GtkSourceView language id implied by a script's `#!` line, for files with
+/// no telltale extension. Returns `None` if there's no shebang or no mapping.
+#[cfg(feature = "syntax")]
+fn shebang_lang(text: &str) -> Option<&'static str> {
+    let line = text.lines().next()?.strip_prefix("#!")?;
+    let mut toks = line.split_whitespace();
+    // The interpreter is the basename of the first token, or — for `/usr/bin/env
+    // python` — the basename of the token after `env`.
+    let mut prog = toks.next()?.rsplit('/').next()?;
+    if prog == "env" {
+        prog = toks.next()?.rsplit('/').next()?;
+    }
+    // Strip a trailing version (python3.11 → python3) only enough to match an id.
+    Some(match prog {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" => "sh",
+        "python" | "python2" | "python3" => "python3",
+        "node" | "nodejs" => "js",
+        "ruby" => "ruby",
+        "perl" => "perl",
+        "lua" => "lua",
+        "php" => "php",
+        "awk" | "gawk" => "awk",
+        "tcl" => "tcl",
+        "r" | "Rscript" => "r",
+        _ => return None,
+    })
 }
 
 /// Pick a dark style scheme that matches the rest of the UI, with fallbacks.
