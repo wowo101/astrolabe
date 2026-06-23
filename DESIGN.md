@@ -233,7 +233,11 @@ browser) instead of the transcript. The pane is not a Miller column; it's a flat
 file (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
 but virtualisation bounds only the *widgets*, so the *model* is capped (first 5000 rows, with an
 `N of M` note) — a search is unbounded and the parse/store would otherwise allocate per hit (scale
-is a first-class case here too; bounding the upstream stdout read is a tracked follow-up). This
+is a first-class case here too). The bound runs the whole depth of the pipeline: the upstream
+**stdout read is byte-capped** (8 MiB; on overflow the pipe is closed so the producer gets `EPIPE`),
+**parse stops storing** past the row cap (counting the true total for the title), and the **model**
+holds at most those rows — so neither the buffered `String`, the intermediate `Vec`, nor the store
+can blow up on `grep . /`. This
 keeps the command line as the query interface (P4) while giving results the spatial follow-through
 the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
 

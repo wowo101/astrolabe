@@ -6,13 +6,6 @@ within each group. Surfaced by the post-feature code review (2026-06-23).
 
 ## Performance / robustness
 
-- [ ] **Bound the search stdout read.** `read_stream_to_string` (`src/app.rs`) buffers a
-  search subprocess's *entire* stdout into one `String` before parsing — `grep . /` or a
-  huge tree can OOM before the row cap applies. Cap/stream the read (stop after N bytes/lines,
-  close the pipe so grep gets `EPIPE`) and show truncation in the results title. The *model*
-  row cap (`MAX_ROWS = 5000`, `src/results.rs`) is already in place; this bounds the upstream
-  `String` + `Vec<ResultRow>`. — see LOG "re-cap the results model".
-
 - [ ] **Render PDF off the main thread.** `render_pdf_first_page` (`src/preview.rs`) runs
   poppler + cairo synchronously on the UI thread. It's size-capped (`MAX_PDF_BYTES = 100 MB`),
   but a complex in-cap PDF still janks on selection (and arrow-keying through a folder of PDFs

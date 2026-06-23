@@ -267,8 +267,14 @@ pub enum AppMsg {
     CommandDone { success: bool },
     /// A search command finished. `stdout` is parsed into the results pane;
     /// `stderr` (errors) goes to the transcript, leaving the list to real hits.
+    /// `truncated` is set when stdout hit the byte cap (`MAX_SEARCH_BYTES`) — the
+    /// read stopped and closed the pipe, so the results are a prefix of the matches.
     #[cfg(feature = "console")]
-    SearchDone { stdout: String, stderr: String },
+    SearchDone {
+        stdout: String,
+        stderr: String,
+        truncated: bool,
+    },
     /// A results row was activated — steer the browser to that path (and, for a
     /// grep hit, scroll the preview to the matched line).
     #[cfg(feature = "console")]
@@ -1691,9 +1697,22 @@ impl SimpleComponent for App {
                     // Read stdout (→ results) and stderr (→ transcript) to the end,
                     // then report both. (Searches show on completion, not streamed.)
                     glib::spawn_future_local(async move {
-                        let stdout = read_stream_to_string(proc.stdout_pipe()).await;
-                        let stderr = read_stream_to_string(proc.stderr_pipe()).await;
-                        let _ = input.send(AppMsg::SearchDone { stdout, stderr });
+                        let (mut stdout, truncated) =
+                            read_stream_capped(proc.stdout_pipe(), MAX_SEARCH_BYTES).await;
+                        // A capped read can stop mid-line; drop the partial tail so
+                        // the parser never sees a half-formed final hit.
+                        if truncated {
+                            if let Some(nl) = stdout.rfind('\n') {
+                                stdout.truncate(nl + 1);
+                            }
+                        }
+                        let (stderr, _) =
+                            read_stream_capped(proc.stderr_pipe(), MAX_SEARCH_BYTES).await;
+                        let _ = input.send(AppMsg::SearchDone {
+                            stdout,
+                            stderr,
+                            truncated,
+                        });
                     });
                 } else if let Some(stdout) = proc.stdout_pipe() {
                     // Non-search: stream stdout (stderr merged in) live to the transcript.
@@ -1738,7 +1757,11 @@ impl SimpleComponent for App {
             // e.g. grep run in a bad directory) goes to the transcript so the list
             // stays clean (empty on no matches).
             #[cfg(feature = "console")]
-            AppMsg::SearchDone { stdout, stderr } => {
+            AppMsg::SearchDone {
+                stdout,
+                stderr,
+                truncated,
+            } => {
                 self.command_finished();
                 let search = self.search.take();
                 if stderr.trim().is_empty() {
@@ -1746,15 +1769,20 @@ impl SimpleComponent for App {
                     // record a one-line summary in the log (a result, not output),
                     // so the command + its outcome build history without opening it.
                     if let Some(search) = search {
-                        let rows = crate::results::parse(&stdout, &search.base);
+                        let (rows, total) = crate::results::parse(&stdout, &search.base);
                         let n = rows.len();
                         // Route the hits into the browser (directory badges +
                         // matched-file highlight) before handing rows to the list.
                         self.build_search_index(&rows);
-                        self.results.set_rows(&search.query, &search.base, rows);
+                        self.results
+                            .set_rows(&search.query, &search.base, rows, total, truncated);
                         self.open_results();
                         self.refresh_search_marks();
-                        let summary = format!("{n} result{}", if n == 1 { "" } else { "s" });
+                        let summary = if truncated {
+                            format!("{n}+ results (output truncated)")
+                        } else {
+                            format!("{total} result{}", if total == 1 { "" } else { "s" })
+                        };
                         self.console.stream_output(&summary);
                     }
                     self.console.finish_output();
@@ -1873,21 +1901,42 @@ fn quote_paths(paths: &[PathBuf]) -> String {
         .join(" ")
 }
 
-/// Read a subprocess stream to the end as a (lossy-UTF-8) string.
+/// Byte cap on a search subprocess's stream. A search is unbounded (`grep . /`,
+/// `find /`), and we buffer stdout into one `String` before the row cap applies —
+/// so without a cap a match-everything search could OOM at ingestion, before the
+/// model's `MAX_ROWS` ever bites. Stop after this many bytes and close the pipe
+/// (the producer gets `EPIPE` and exits); the truncation shows in the results title.
 #[cfg(feature = "console")]
-async fn read_stream_to_string(stream: Option<gio::InputStream>) -> String {
+const MAX_SEARCH_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
+
+/// Read a subprocess stream to the end (or `max_bytes`, whichever comes first) as
+/// a lossy-UTF-8 string. Returns `(text, truncated)`; on truncation the stream is
+/// closed so the producer gets `EPIPE` and stops rather than blocking on a full pipe.
+#[cfg(feature = "console")]
+async fn read_stream_capped(
+    stream: Option<gio::InputStream>,
+    max_bytes: usize,
+) -> (String, bool) {
     let mut out = String::new();
+    let mut truncated = false;
     if let Some(stream) = stream {
         loop {
             match stream.read_bytes_future(8192, glib::Priority::DEFAULT).await {
                 Ok(bytes) if !bytes.is_empty() => {
                     out.push_str(&String::from_utf8_lossy(&bytes));
+                    if out.len() >= max_bytes {
+                        truncated = true;
+                        break;
+                    }
                 }
                 _ => break,
             }
         }
+        // Close the pipe so a still-running producer gets EPIPE (rather than
+        // blocking once the pipe buffer fills) — this is what bounds the search.
+        let _ = stream.close(gio::Cancellable::NONE);
     }
-    out
+    (out, truncated)
 }
 
 /// If `cmd` is a recognised search, return the shell command to run for it

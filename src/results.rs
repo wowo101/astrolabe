@@ -4,8 +4,11 @@
 //! selecting a row steers the browser to that file; closing hides the pane.
 //!
 //! The list is a **virtualised `GtkListView`** over a `gio::ListStore` of
-//! `ResultObject`s, so a search matching millions of files materialises only the
-//! handful of rows on screen — no cap, no freeze.
+//! `ResultObject`s, so only the handful of rows on screen are ever realised as
+//! widgets. Virtualisation bounds the *widgets*, not the *data*: the model still
+//! holds one object per row and the parse builds one row per hit, so a
+//! match-everything search is capped at `MAX_ROWS` (with the true total reported)
+//! — and the upstream stdout read is byte-capped in `app.rs` (`MAX_SEARCH_BYTES`).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -189,22 +192,29 @@ impl Results {
         }
     }
 
-    /// Replace the contents with `rows` (paths relative to `base` for display). At
-    /// most `MAX_ROWS` are materialised — the `GtkListView` virtualises the widgets,
-    /// but the model would still hold one object per row — and the title reports the
-    /// true total.
-    pub fn set_rows(&self, query: &str, base: &Path, mut rows: Vec<ResultRow>) {
+    /// Replace the contents with `rows` (already capped at `MAX_ROWS` by `parse`;
+    /// paths relative to `base` for display). `total` is the true match count and
+    /// `truncated` is set when the upstream read hit its byte cap — so the title
+    /// reads `shown of total`, or `shown+` when the count itself is a lower bound.
+    pub fn set_rows(
+        &self,
+        query: &str,
+        base: &Path,
+        rows: Vec<ResultRow>,
+        total: usize,
+        truncated: bool,
+    ) {
         *self.base.borrow_mut() = base.to_path_buf();
-        let total = rows.len();
-        let shown = total.min(MAX_ROWS);
-        let count = if total > shown {
+        let shown = rows.len();
+        let count = if truncated {
+            format!("{shown}+ results (output truncated)")
+        } else if total > shown {
             format!("{shown} of {total} results")
         } else {
             format!("{total} result{}", if total == 1 { "" } else { "s" })
         };
         self.title.set_text(&format!("{count} — {}", query.trim()));
         self.store.remove_all();
-        rows.truncate(shown);
         let objects: Vec<ResultObject> = rows.into_iter().map(ResultObject::new).collect();
         self.store.extend_from_slice(&objects);
     }
@@ -216,11 +226,21 @@ impl Results {
 
 /// Parse search-command output into result rows, resolving relative paths against
 /// `base`. Recognises grep/rg `path:line:text`; otherwise treats each line as a
-/// path (find/fd/glob). Lines that don't resolve to a path are skipped.
-pub fn parse(output: &str, base: &Path) -> Vec<ResultRow> {
+/// path (find/fd/glob). Returns `(rows, total)` where `rows` is capped at
+/// `MAX_ROWS` (so the intermediate `Vec` can't blow up on a match-everything
+/// search) and `total` counts every matching line, so the caller can report
+/// `shown of total`. Lines that don't resolve to a path are skipped.
+pub fn parse(output: &str, base: &Path) -> (Vec<ResultRow>, usize) {
     let mut rows = Vec::new();
+    let mut total = 0;
     for line in output.lines() {
         if line.trim().is_empty() {
+            continue;
+        }
+        total += 1;
+        // Count every hit, but stop *storing* past the cap (the title still gets
+        // the true total; the model only ever holds `MAX_ROWS`).
+        if rows.len() >= MAX_ROWS {
             continue;
         }
         // grep -n / rg style: `path:line:text`.
@@ -242,7 +262,7 @@ pub fn parse(output: &str, base: &Path) -> Vec<ResultRow> {
             text: String::new(),
         });
     }
-    rows
+    (rows, total)
 }
 
 /// Resolve a (possibly `./`-prefixed, possibly relative) path against `base`.
@@ -264,8 +284,9 @@ mod tests {
     fn parses_grep_and_paths() {
         let base = Path::new("/proj");
         let out = "src/app.rs:42:    // TODO: fix\n./README.md\nsrc/lib.rs:7:fn x()\n\n";
-        let rows = parse(out, base);
+        let (rows, total) = parse(out, base);
         assert_eq!(rows.len(), 3);
+        assert_eq!(total, 3);
         assert_eq!(rows[0].path, PathBuf::from("/proj/src/app.rs"));
         assert_eq!(rows[0].line, Some(42));
         assert_eq!(rows[0].text, "    // TODO: fix");
@@ -278,7 +299,7 @@ mod tests {
     #[test]
     fn non_numeric_middle_is_a_path() {
         // A Windows-y or odd path without a numeric second field → treated as path.
-        let rows = parse("weird:notanumber:thing\n", Path::new("/b"));
+        let (rows, _) = parse("weird:notanumber:thing\n", Path::new("/b"));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].line, None);
         assert_eq!(rows[0].path, PathBuf::from("/b/weird:notanumber:thing"));
@@ -286,7 +307,16 @@ mod tests {
 
     #[test]
     fn absolute_paths_kept() {
-        let rows = parse("/etc/hosts\n", Path::new("/b"));
+        let (rows, _) = parse("/etc/hosts\n", Path::new("/b"));
         assert_eq!(rows[0].path, PathBuf::from("/etc/hosts"));
+    }
+
+    #[test]
+    fn caps_rows_but_counts_total() {
+        // More matches than the cap → store only MAX_ROWS, report the true total.
+        let out: String = (0..MAX_ROWS + 50).map(|i| format!("f{i}\n")).collect();
+        let (rows, total) = parse(&out, Path::new("/b"));
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(total, MAX_ROWS + 50);
     }
 }

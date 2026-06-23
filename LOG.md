@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Bound the search stdout read (close the last unbounded stage)
+
+The results *model* was re-capped earlier, but the stage before it was still unbounded:
+`read_stream_to_string` buffered a search subprocess's *entire* stdout into one `String`, and
+`parse` then built a `ResultRow` per line into a `Vec` — both before the 5000-row model cap applied.
+So `grep . /` could OOM at ingestion regardless of the model cap (the lesson from the re-cap entry,
+finished one stage upstream).
+
+Bounded the whole pipeline so no stage can blow up:
+- **The read is byte-capped** (`MAX_SEARCH_BYTES` = 8 MiB). `read_stream_to_string` →
+  `read_stream_capped`, returning `(String, truncated)`; on overflow it stops *and closes the pipe*
+  (`stream.close`) so a still-running producer gets `EPIPE` and exits instead of blocking on a full
+  pipe. A truncated read can stop mid-line, so the partial tail (after the last `\n`) is dropped
+  before parsing.
+- **`parse` stops storing past `MAX_ROWS`** but keeps counting, returning `(rows, total)` — the
+  intermediate `Vec` is now bounded too, while the title still reports the true total.
+- **Truncation is surfaced**: `SearchDone` carries `truncated`; the results title reads
+  `N+ results (output truncated)` and the log summary matches, so a capped search is honest rather
+  than silently partial.
+
+Same reader is reused (capped) for stderr. Closes the BACKLOG "bound the search stdout read" item.
+
+---
+
 ## 2026-06-23 — Removed stale HANDOFF.md
 
 `HANDOFF.md` (from `52082ea`) was a handoff for two "feel" features — the treemap **zoom animation**

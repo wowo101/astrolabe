@@ -314,8 +314,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
       **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob
       show paths. The `GtkListView` virtualises the *widgets* (only on-screen rows are built); the
-      *model* is capped at the first **5000** rows (with an `N of M results` note) so a
-      match-everything search can't allocate millions of objects at ingestion. **stdout** becomes
+      *model* is capped at the first **5000** rows (with an `N of M results` note), the **parse** stops
+      storing past that cap, and the **upstream stdout read is byte-capped** (8 MiB → the pipe is
+      closed, the producer gets `EPIPE`, and the title flags the output as truncated) — so a
+      match-everything search (`grep . /`) can't OOM at any stage of ingestion. **stdout** becomes
       the list (empty on no matches);
       **stderr** (errors) goes to the transcript,
       not the list, and the pane stays closed. The command + a `N results` summary are recorded in the
