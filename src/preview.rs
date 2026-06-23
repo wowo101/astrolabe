@@ -352,6 +352,16 @@ impl Preview {
                 return;
             }
         }
+        #[cfg(feature = "pdf")]
+        if content_type == "application/pdf" {
+            if let Some(texture) = render_pdf_first_page(file) {
+                self.picture.set_paintable(Some(&texture));
+                self.zoom.set(1.0);
+                self.picture.set_size_request(-1, -1);
+                self.stack.set_visible_child_name("image");
+                return;
+            }
+        }
         if let Some(gicon) = info.as_ref().and_then(|i| i.icon()) {
             self.icon.set_from_gicon(&gicon);
         }
@@ -490,6 +500,47 @@ fn apply_content_inset(
     if image.margin_top() != panel + PAD {
         image.set_margin_top(panel + PAD);
     }
+}
+
+/// Render a PDF's first page to a texture for the (zoomable) image preview. The
+/// render scale targets ~1600px on the long edge — crisp without an outsized
+/// surface. `None` on any failure (not a PDF, encrypted, broken) → icon fallback.
+#[cfg(feature = "pdf")]
+fn render_pdf_first_page(file: &gio::File) -> Option<gtk::gdk::Texture> {
+    use gtk::cairo;
+    let path = file.path()?;
+    let doc = poppler::PopplerDocument::new_from_file(&path, None).ok()?;
+    let page = doc.get_page(0)?;
+    let (w, h) = page.get_size();
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let scale = (1600.0_f64 / w.max(h)).clamp(0.5, 3.0);
+    let (sw, sh) = ((w * scale) as i32, (h * scale) as i32);
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).ok()?;
+    {
+        let cr = cairo::Context::new(&surface).ok()?;
+        cr.set_source_rgb(1.0, 1.0, 1.0); // PDFs assume a white page
+        cr.paint().ok()?;
+        cr.scale(scale, scale);
+        page.render(&cr);
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface.data().ok()?;
+    let bytes = gtk::glib::Bytes::from(&data[..]);
+    drop(data);
+    // cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
+    Some(
+        gtk::gdk::MemoryTexture::new(
+            sw,
+            sh,
+            gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+            &bytes,
+            stride,
+        )
+        .upcast(),
+    )
 }
 
 /// Is this file Markdown (by content type or extension)?

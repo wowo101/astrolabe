@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — PDF document preview (poppler)
+
+PDFs preview as their rendered first page (behind a `pdf` feature, since it needs the poppler-glib
+system library). `render_pdf_first_page` opens the doc (`poppler` crate — the old 0.6 binding, the
+only one on crates.io; its cairo-rs unifies with gtk4-rs's 0.20), renders page 0 onto a cairo
+`ImageSurface` at a scale targeting ~1600px on the long edge, and wraps the surface bytes in a
+`gdk::MemoryTexture` (cairo ARGB32 = BGRA-premultiplied on little-endian). It reuses the **image**
+page, so a PDF is **pinch-zoomable** for free. Any failure (not a PDF, encrypted, broken) falls
+through to the icon. Enabling `render` on the poppler crate was required (its `Page::render` is
+feature-gated). `run-map` now includes `pdf`. Verified: a real PDF rendered to a 1131×1600 texture,
+no crash; base builds (no `pdf`) unaffected.
+
+This completes preview steps 4–7 (Markdown, JSON, broad-language highlighting, PDF, pinch-zoom).
+A code review of the whole run is next.
+
+---
+
 ## 2026-06-23 — Pinch-to-zoom for image previews
 
 Image previews can now be pinch-zoomed (touchpad). The picture lives in a ScrolledWindow (so it

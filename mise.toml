@@ -16,8 +16,8 @@ description = "Run with the chat-style command surface (WIP) + syntax highlighti
 run = "cargo run --features console,syntax"
 
 [tasks.run-map]
-description = "Run with the command surface + treemap insight view"
-run = "cargo run --features console,syntax,treemap"
+description = "Run with the command surface + treemap insight view + PDF preview (needs: pacman -S poppler-glib)"
+run = "cargo run --features console,syntax,treemap,pdf"
 
 [tasks.build]
 description = "Debug build"
