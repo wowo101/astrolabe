@@ -286,6 +286,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       a temporal axis, unlike the per-directory transcript), and undo/redo elevate via `pkexec` like
       any action. (Can't resurrect a file an overwriting copy/move clobbered — see the overwrite
       confirmation below; and a known limit of command-based undo without snapshots.)
+- [x] **Overwrite confirmation**: a copy or move (paste **or** drag-drop) into a directory that
+      already holds a same-named entry first raises a modal **Replace / Cancel** dialog
+      (`adw::AlertDialog`) naming the collisions — so overwriting is never silent. Replace proceeds;
+      Cancel aborts (and a cancelled move keeps its held set). This is the front-end answer to the
+      one thing undo can't reverse — a clobbered original isn't in the trash.
 - [x] **Trash** (the first core action): moves the selection to the trash via a real `gio trash`
       command routed through the normal execution path — so it streams, is recorded in the
       directory's history, and honours its context (P3). No confirmation (trash is reversible).

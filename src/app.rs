@@ -313,6 +313,18 @@ pub enum AppMsg {
     /// and re-run its forward command.
     #[cfg(feature = "console")]
     ActionRedo,
+    /// Paste into `dest` after the user confirmed overwriting existing items (skips
+    /// the conflict check that `ActionPaste` runs first).
+    #[cfg(feature = "console")]
+    PasteConfirmed(PathBuf),
+    /// Drop after the user confirmed overwriting (`srcs` already filtered to the
+    /// movable set; skips the conflict check `ColumnDropped` runs first).
+    #[cfg(feature = "console")]
+    DropConfirmed {
+        srcs: Vec<PathBuf>,
+        dest: PathBuf,
+        copy: bool,
+    },
     /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
     #[cfg(feature = "console")]
     ClipboardCancel,
@@ -658,6 +670,38 @@ impl App {
         self.update_action_bar();
     }
 
+    /// Ask before overwriting: a modal Replace/Cancel dialog listing the conflicts.
+    /// On **Replace** it sends `proceed` (a `*Confirmed` message that re-runs the
+    /// operation without re-checking); **Cancel** does nothing. So an overwrite is
+    /// never silent — the gap undo can't close (a clobbered original isn't in the
+    /// trash) is closed at the front instead.
+    #[cfg(feature = "console")]
+    fn confirm_overwrite(
+        &self,
+        conflicts: &[PathBuf],
+        proceed: AppMsg,
+        sender: &ComponentSender<Self>,
+    ) {
+        use adw::prelude::{AdwDialogExt, AlertDialogExt};
+        let dialog = adw::AlertDialog::new(Some("Replace existing items?"), None);
+        dialog.set_body(&overwrite_body(conflicts));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("replace", "Replace");
+        dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let input = sender.input_sender().clone();
+        let proceed = RefCell::new(Some(proceed));
+        dialog.connect_response(None, move |_, resp| {
+            if resp == "replace" {
+                if let Some(msg) = proceed.borrow_mut().take() {
+                    let _ = input.send(msg);
+                }
+            }
+        });
+        dialog.present(Some(&self.console.widget));
+    }
+
     /// Run a reversible action: execute its forward command (elevated if its write
     /// target isn't user-writable) and, on success, record it as undoable.
     #[cfg(feature = "console")]
@@ -698,12 +742,24 @@ impl App {
     }
 
     /// Paste the held set into `dest` as a real `cp -r`/`mv` (P8). A move clears the
-    /// clipboard only on success (deferred to `CommandDone`).
+    /// clipboard only on success (deferred to `CommandDone`). Unless `confirmed`,
+    /// pasting over existing items first asks Replace/Cancel.
     #[cfg(feature = "console")]
-    fn paste_into(&self, dest: &Path, sender: &ComponentSender<Self>) {
+    fn paste_into(&self, dest: &Path, confirmed: bool, sender: &ComponentSender<Self>) {
         let held = self.clipboard.borrow().clone();
         if held.is_empty() {
             return;
+        }
+        if !confirmed {
+            let conflicts = overwrite_conflicts(&held, dest);
+            if !conflicts.is_empty() {
+                self.confirm_overwrite(
+                    &conflicts,
+                    AppMsg::PasteConfirmed(dest.to_path_buf()),
+                    sender,
+                );
+                return;
+            }
         }
         let mode = self.clip_mode.get();
         let verb = if mode == ClipMode::Move { "mv" } else { "cp -r" };
@@ -724,6 +780,45 @@ impl App {
             (undo_move_into(&held, dest), dirs)
         } else {
             (undo_copy_into(&held, dest), vec![dest.to_path_buf()])
+        };
+        self.run_reversible(
+            Reversible {
+                forward,
+                inverse,
+                write_dirs,
+            },
+            sender,
+        );
+    }
+
+    /// Move (or copy, with `copy`) the already-filtered `movable` set into `dest` as
+    /// a reversible `mv`/`cp -r` (P8). The conflict check happens at the call sites
+    /// (so a confirmed drop can skip it).
+    #[cfg(feature = "console")]
+    fn run_drop(
+        &self,
+        movable: Vec<PathBuf>,
+        dest: &Path,
+        copy: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        if movable.is_empty() {
+            return;
+        }
+        let verb = if copy { "cp -r" } else { "mv" };
+        let forward = format!(
+            "{verb} -- {} {}",
+            quote_paths(&movable),
+            shell_quote(&dest.to_string_lossy())
+        );
+        // Inverse: a move goes back to the sources' parents; a copy trashes the
+        // copies dropped in `dest`.
+        let (inverse, write_dirs) = if copy {
+            (undo_copy_into(&movable, dest), vec![dest.to_path_buf()])
+        } else {
+            let mut dirs = parent_dirs(&movable);
+            dirs.push(dest.to_path_buf());
+            (undo_move_into(&movable, dest), dirs)
         };
         self.run_reversible(
             Reversible {
@@ -1741,28 +1836,19 @@ impl SimpleComponent for App {
                     .into_iter()
                     .filter(|s| s.parent() != Some(dest.as_path()))
                     .collect();
-                if !movable.is_empty() {
-                    let verb = if copy { "cp -r" } else { "mv" };
-                    let forward = format!(
-                        "{verb} -- {} {}",
-                        quote_paths(&movable),
-                        shell_quote(&dest.to_string_lossy())
-                    );
-                    // Writes into `dest`; a move also removes from each source's
-                    // parent (and its inverse moves back there). Inverse: a move goes
-                    // back to the sources' parents; a copy trashes the copies in `dest`.
-                    let (inverse, write_dirs) = if copy {
-                        (undo_copy_into(&movable, &dest), vec![dest.clone()])
-                    } else {
-                        let mut dirs = parent_dirs(&movable);
-                        dirs.push(dest.clone());
-                        (undo_move_into(&movable, &dest), dirs)
-                    };
-                    self.run_reversible(
-                        Reversible {
-                            forward,
-                            inverse,
-                            write_dirs,
+                if movable.is_empty() {
+                    return;
+                }
+                let conflicts = overwrite_conflicts(&movable, &dest);
+                if conflicts.is_empty() {
+                    self.run_drop(movable, &dest, copy, &sender);
+                } else {
+                    self.confirm_overwrite(
+                        &conflicts,
+                        AppMsg::DropConfirmed {
+                            srcs: movable,
+                            dest,
+                            copy,
                         },
                         &sender,
                     );
@@ -1806,8 +1892,20 @@ impl SimpleComponent for App {
             AppMsg::ActionPaste(target) => {
                 let dest = target.or_else(|| self.nav.deepest());
                 if let Some(dest) = dest {
-                    self.paste_into(&dest, &sender);
+                    self.paste_into(&dest, false, &sender);
                 }
+            }
+
+            // The user confirmed overwriting → paste without re-checking.
+            #[cfg(feature = "console")]
+            AppMsg::PasteConfirmed(dest) => {
+                self.paste_into(&dest, true, &sender);
+            }
+
+            // The user confirmed overwriting a drop → run it without re-checking.
+            #[cfg(feature = "console")]
+            AppMsg::DropConfirmed { srcs, dest, copy } => {
+                self.run_drop(srcs, &dest, copy, &sender);
             }
 
             #[cfg(feature = "console")]
@@ -2239,6 +2337,41 @@ fn undo_copy_into(srcs: &[PathBuf], dest: &Path) -> String {
     format!("gio trash -- {}", quote_paths(&copies))
 }
 
+/// Of the items that would land in `dest` (one per `src`, at `dest/<basename>`),
+/// those whose target path already exists — i.e. a copy/move there would overwrite.
+#[cfg(feature = "console")]
+fn overwrite_conflicts(srcs: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
+    srcs.iter()
+        .map(|s| dest_path(dest, s))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// Body text for the overwrite confirmation: names the colliding items (a few,
+/// then elided) and warns the replace can't be undone.
+#[cfg(feature = "console")]
+fn overwrite_body(conflicts: &[PathBuf]) -> String {
+    let names: Vec<String> = conflicts
+        .iter()
+        .take(5)
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut list = names.join(", ");
+    if conflicts.len() > names.len() {
+        list.push_str(", …");
+    }
+    let head = if conflicts.len() == 1 {
+        format!("“{list}” already exists here.")
+    } else {
+        format!("{} items already exist here: {list}.", conflicts.len())
+    };
+    format!("{head} Replacing overwrites them — this can’t be undone.")
+}
+
 /// Inverse of trashing `targets`: restore each from the trash to where it came
 /// from. `gio trash --restore` only takes a `trash:///` URI, not an original path,
 /// so we look the URI up at restore time — `gio trash --list` is tab-separated
@@ -2444,5 +2577,26 @@ mod console_tests {
         assert!(cmd.contains("gio trash --list"));
         assert!(cmd.contains("[ \"$rest\" = '/home/me/a b.txt' ]"));
         assert!(cmd.contains("gio trash --restore \"$u\""));
+    }
+
+    #[test]
+    fn overwrite_conflicts_flags_only_existing_targets() {
+        let dir = std::env::temp_dir().join(format!("se_conflict_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("here.txt"), b"x").unwrap();
+        // One source whose name already exists in `dir`, one that doesn't.
+        let srcs = [PathBuf::from("/elsewhere/here.txt"), PathBuf::from("/elsewhere/new.txt")];
+        let conflicts = super::overwrite_conflicts(&srcs, &dir);
+        assert_eq!(conflicts, vec![dir.join("here.txt")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn overwrite_body_singular_and_plural() {
+        let one = super::overwrite_body(&[PathBuf::from("/a/x.txt")]);
+        assert!(one.contains("“x.txt” already exists"));
+        assert!(one.contains("can’t be undone"));
+        let many = super::overwrite_body(&[PathBuf::from("/a/x"), PathBuf::from("/a/y")]);
+        assert!(many.contains("2 items already exist"));
     }
 }

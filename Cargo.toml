@@ -29,6 +29,9 @@ relm4 = { version = "0.9", features = ["libadwaita"] }
 # Direct dep only to enable the GTK 4.12 API feature (ListView::scroll_to); we
 # still use gtk via `relm4::gtk`. Cargo unifies the feature across the graph.
 gtk4 = { version = "0.9", features = ["v4_12"] }
+# Likewise, only to enable the libadwaita 1.5 API (adw::AlertDialog, used for the
+# overwrite-confirmation dialog); we still use adw via `relm4::adw`.
+libadwaita = { version = "0.7", features = ["v1_5"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Structural previews: Markdown rendered to styled text, JSON pretty-printed.

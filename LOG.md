@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Overwrite confirmation: the one dialog we keep
+
+Undo can't reverse a *silent overwrite* — a forward `cp`/`mv` that clobbered a same-named file
+doesn't put the original in the trash, so there's nothing to restore (the snapshot-less limit noted
+in the redo entry). The user's framing was the right one: the fix isn't to make undo magically
+restore it, it's that **overwriting shouldn't happen silently**. So copy/move (paste *and* drag-drop)
+now check, before running, whether any item would land on an existing entry (`overwrite_conflicts`:
+`dest/<basename>` that already `exists()`); if so they raise a modal **Replace / Cancel**
+(`adw::AlertDialog`) naming the collisions. Replace re-issues the op via a `*Confirmed` message that
+skips the re-check (so no dialog loop); Cancel does nothing, and since a move only clears its held set
+on success, a cancelled move keeps the set.
+
+This is a deliberate exception to P8's "trash is reversible, so no confirmation" — and it *proves* the
+rule rather than breaking it: confirmation is warranted exactly where the act **isn't** reversible.
+Trashing asks nothing (it's undoable); overwriting asks (it isn't). The dialog's body even says so
+("…can't be undone").
+
+`adw::AlertDialog` is the adaptive, non-deprecated dialog (vs. the deprecated `MessageDialog`), but
+it's gated behind libadwaita's `v1_5` feature, which `relm4`'s `adw` dep doesn't turn on. Enabled it
+the same way the project already enables GTK 4.12: a direct `libadwaita = { features = ["v1_5"] }`
+dep purely to flip the feature (Cargo unifies it into `relm4::adw`); we still use `relm4::adw`. The
+system libadwaita is 1.7, so the 1.5 API is present at runtime.
+
+---
+
 ## 2026-06-23 — Redo, and the scope question: undo is global, the transcript is per-directory
 
 Asked for redo, plus: should undo/redo be per-directory like the log? **No — and answering it well

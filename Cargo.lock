@@ -881,6 +881,7 @@ name = "space-explorer"
 version = "0.0.0"
 dependencies = [
  "gtk4",
+ "libadwaita",
  "poppler",
  "pulldown-cmark",
  "relm4",

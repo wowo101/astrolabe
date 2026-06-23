@@ -244,7 +244,12 @@ the right-clicked column's dir); a move clears the held set **only once it succe
 it. The held set has a **single source of truth** (`hold_clipboard`/`clear_clipboard`), so the
 derived "is something held" flag and the cut dimming can't drift. **Drag & drop is the
 direct-manipulation twin** — drop to move, hold **Ctrl** to copy (GDK's native copy modifier, so the
-cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it).
+cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it). **Neither overwrites
+silently:** if an item would land on a same-named entry, both paste and drop first raise a modal
+Replace/Cancel dialog naming the collisions — the one confirmation we *do* keep, because the
+alternative isn't a tidier UI but lost data that undo can't bring back (a clobbered file never
+reached the trash). It's the deliberate exception to "trash is reversible, so no confirmation": that
+holds where the act is reversible; an overwrite isn't.
 
 **Open is double-click; rename is a slow single click.** Double-click (or Enter) opens a file with
 its default handler — the OS owns "what opens this." Renaming a selected file is a *delayed* single
