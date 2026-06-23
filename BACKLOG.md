@@ -4,14 +4,6 @@ Tracked work not yet done. Rationale for each lives in `LOG.md` (dated entries);
 `README.md` is the current state, `DESIGN.md` the principles. Roughly priority-ordered
 within each group. Surfaced by the post-feature code review (2026-06-23).
 
-## Maintainability
-
-- [ ] **Unify the preview floating-panel inset.** `apply_content_inset` (`src/preview.rs`)
-  reserves the panel's height three times — `text_view.top_margin`, `icon.margin_top`
-  (`panel + PAD*2`), `image.margin_top` (`panel + PAD`) — with drifting constants; a new preview
-  page must remember its own margin or render under the panel. Reserve the panel height once
-  (top inset on the stack container, or have the overlay measure/reserve).
-
 ## Optional / lower
 
 - [ ] **Markdown: suppress stray bullet for empty list items.** `render_markdown` emits `"• "`

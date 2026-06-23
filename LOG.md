@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Unify the preview floating-panel inset (reserve the panel height once)
+
+`apply_content_inset` reserved the panel's height *three times* with drifting constants —
+`text_view.top_margin` = `PAD + panel`, `image.margin_top` = `panel + PAD`, `icon.margin_top` =
+`panel + PAD*2`. Worse, the reservation was per-named-widget, so any **new** page had to remember to
+add its own margin — and the render spinner page I'd just added did exactly the wrong thing (no
+inset; I'd hidden the bug by centring it). That's the smell the review named: a new page silently
+renders under the panel.
+
+Reworked it to reserve the height **once** (`inset = panel + PAD`) and apply it by *kind*, not by
+name:
+- the **text page** (the only one that scrolls *under* the panel) takes the inset as the text view's
+  internal top margin, as before (realized-only, to avoid the `validate_onscreen` abort);
+- **every other page** takes the inset as its widget top margin, applied by **walking the stack's
+  pages** and skipping the text scroller — so image, icon, the spinner, *and anything added later*
+  are covered automatically with no per-page constant.
+
+`apply_content_inset` now takes `(stack, meta, text_view)` instead of the explicit
+`(meta, text_view, icon, image)`; the `image_scroll` model field fell out as dead (the zoom gesture
+uses the init-local). Builds on all three feature configs. Closes the BACKLOG inset item.
+
+---
+
 ## 2026-06-23 — Dedup preview/column helpers (review #3)
 
 Three duplications the review flagged, each a latent bug rather than mere noise:

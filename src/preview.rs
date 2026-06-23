@@ -34,8 +34,6 @@ pub struct Preview {
     visible: bool,
     stack: gtk::Stack,
     picture: gtk::Picture,
-    /// Scroller wrapping the picture — the "image" page; pans when pinch-zoomed.
-    image_scroll: gtk::ScrolledWindow,
     /// Current image zoom (1.0 = fit). Reset on each new image.
     zoom: Rc<Cell<f64>>,
     /// Bumped on every `render`; an off-thread render (PDF) checks it on completion
@@ -192,8 +190,9 @@ impl SimpleComponent for Preview {
         stack.add_named(&icon, Some("none"));
 
         // Loading page: a centred spinner + label, shown while an off-thread render
-        // (PDF) is in flight. Centred, so the floating metadata panel can't occlude
-        // it (no inset needed). The spinner animates only while this page is mapped.
+        // (PDF) is in flight. Like the other non-scrolling pages it picks up the
+        // panel inset automatically (see `apply_content_inset`). The spinner animates
+        // only while this page is mapped.
         let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
         loading.set_halign(gtk::Align::Center);
         loading.set_valign(gtk::Align::Center);
@@ -230,34 +229,32 @@ impl SimpleComponent for Preview {
         // (its hadjustment page-size) tracks the pane width — the same width-change
         // signal the breadcrumb uses to re-elide.
         if let Some(scroll) = stack.child_by_name("text").and_downcast::<gtk::ScrolledWindow>() {
+            let stack = stack.clone();
             let meta = meta.clone();
             let text_view = text_view.clone();
-            let icon = icon.clone();
-            let image = image_scroll.clone();
             scroll
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
                     // Defer out of the allocation pass this notify fires within —
                     // mutating margins synchronously here re-enters layout.
-                    let (meta, text_view, icon, image) =
-                        (meta.clone(), text_view.clone(), icon.clone(), image.clone());
+                    let (stack, meta, text_view) =
+                        (stack.clone(), meta.clone(), text_view.clone());
                     gtk::glib::idle_add_local_once(move || {
-                        apply_content_inset(&meta, &text_view, &icon, &image);
+                        apply_content_inset(&stack, &meta, &text_view);
                     });
                 });
         }
         // Re-apply the inset once the text view is realized: `apply_content_inset`
-        // skips the top margin while unrealized (setting it then trips a GtkTextView
-        // assertion), so the first preview shown before realization would otherwise
-        // never get tucked below the panel until an unrelated resize fired.
+        // skips the text top margin while unrealized (setting it then trips a
+        // GtkTextView assertion), so the first preview shown before realization would
+        // otherwise never get tucked below the panel until an unrelated resize fired.
         {
+            let stack = stack.clone();
             let meta = meta.clone();
-            let icon = icon.clone();
-            let image = image_scroll.clone();
             text_view.connect_map(move |tv| {
-                let (meta, tv, icon, image) = (meta.clone(), tv.clone(), icon.clone(), image.clone());
+                let (stack, meta, tv) = (stack.clone(), meta.clone(), tv.clone());
                 gtk::glib::idle_add_local_once(move || {
-                    apply_content_inset(&meta, &tv, &icon, &image);
+                    apply_content_inset(&stack, &meta, &tv);
                 });
             });
         }
@@ -266,7 +263,6 @@ impl SimpleComponent for Preview {
             visible: false,
             stack,
             picture,
-            image_scroll,
             zoom,
             render_gen: Rc::new(Cell::new(0)),
             icon,
@@ -478,12 +474,11 @@ impl Preview {
     /// depends on its allocated width, which (on the first preview) is only known
     /// once it's been allocated.
     fn sync_content_inset(&self) {
+        let stack = self.stack.clone();
         let meta = self.meta.clone();
         let text_view = self.text_view.clone();
-        let icon = self.icon.clone();
-        let image = self.image_scroll.clone();
         gtk::glib::idle_add_local_once(move || {
-            apply_content_inset(&meta, &text_view, &icon, &image);
+            apply_content_inset(&stack, &meta, &text_view);
         });
     }
 
@@ -540,36 +535,48 @@ impl Preview {
 }
 
 /// Tuck every content page below the floating metadata panel by the panel's
-/// measured height. The text page scrolls *under* the panel (its top margin is the
-/// inset, so the first line sits just below the panel then slides behind it); the
-/// image and icon pages don't scroll, so the same top margin keeps them fully
-/// below the panel rather than occluded by it.
-fn apply_content_inset(
-    meta: &gtk::Box,
-    text_view: &gtk::TextView,
-    icon: &gtk::Image,
-    image: &gtk::ScrolledWindow,
-) {
+/// measured height — reserved **once** as `inset` and applied uniformly, so a new
+/// stack page can't drift out of register or render under the panel.
+///
+/// Two ways a page honours the inset, by whether it scrolls:
+/// - The **text page** scrolls *under* the panel, so the inset is the text view's
+///   own top margin (the first line sits below the panel, then slides behind it as
+///   you scroll).
+/// - Every **other page** (image, icon, the render spinner, …) just sits below the
+///   panel, so it takes the inset as its widget top margin. We apply it by walking
+///   the stack's pages and skipping the text scroller — so a page added later is
+///   covered automatically, with no per-page constant to remember.
+fn apply_content_inset(stack: &gtk::Stack, meta: &gtk::Box, text_view: &gtk::TextView) {
     let width = if meta.width() > 0 { meta.width() } else { WIDTH };
     let panel = meta.measure(gtk::Orientation::Vertical, width).1;
+    let inset = panel + PAD;
 
-    // Set the text view's top margin only when the view is *realized*: changing it
-    // while unrealized leaves the text layout unvalidated and trips GTK's
-    // `gtk_text_view_validate_onscreen` assertion (a hard abort). The first preview
-    // applies once the view maps (the resize hook below fires post-realization).
-    //
     // Set each margin only when it actually changes: a top-margin change can add a
     // vertical scrollbar → the viewport width changes → the resize hook fires again,
     // so an unconditional set would feed back into an endless re-apply loop.
-    let top = PAD + panel;
-    if text_view.is_realized() && text_view.top_margin() != top {
-        text_view.set_top_margin(top);
+
+    // The text page's inset is the view's internal top margin. Set it only when the
+    // view is *realized*: changing it while unrealized leaves the text layout
+    // unvalidated and trips GTK's `gtk_text_view_validate_onscreen` assertion (a hard
+    // abort). The first preview applies once the view maps (the map hook fires
+    // post-realization).
+    if text_view.is_realized() && text_view.top_margin() != inset {
+        text_view.set_top_margin(inset);
     }
-    if icon.margin_top() != panel + PAD * 2 {
-        icon.set_margin_top(panel + PAD * 2);
-    }
-    if image.margin_top() != panel + PAD {
-        image.set_margin_top(panel + PAD);
+
+    // Every non-scrolling page sits below the panel: give each the inset as its
+    // widget top margin. The text page (the scroller holding `text_view`) is the one
+    // exception — it scrolls under the panel — so skip it.
+    let text_page = text_view.ancestor(gtk::ScrolledWindow::static_type());
+    let mut child = stack.first_child();
+    while let Some(page) = child {
+        child = page.next_sibling();
+        if text_page.as_ref() == Some(&page) {
+            continue;
+        }
+        if page.margin_top() != inset {
+            page.set_margin_top(inset);
+        }
     }
 }
 
