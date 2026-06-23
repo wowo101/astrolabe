@@ -123,16 +123,39 @@ impl SimpleComponent for Preview {
                 let zoom = zoom.clone();
                 let picture = picture.clone();
                 let scroll = image_scroll.clone();
-                gesture.connect_scale_changed(move |_, scale| {
+                gesture.connect_scale_changed(move |g, scale| {
                     let z = (base.get() * scale).clamp(1.0, 8.0);
                     zoom.set(z);
                     if z <= 1.001 {
                         picture.set_size_request(-1, -1); // fit the viewport
-                    } else {
-                        let w = (scroll.width() as f64 * z) as i32;
-                        let h = (scroll.height() as f64 * z) as i32;
-                        picture.set_size_request(w.max(1), h.max(1));
+                        return;
                     }
+                    // Keep the pinch's focal point pinned to the same spot in the
+                    // image as it zooms. The gesture's bounding-box centre is the
+                    // pinch point in scroller (viewport) coordinates; turn it into a
+                    // fraction of the *current* content, resize, then (after the new
+                    // size is laid out) re-anchor the adjustments to that fraction.
+                    let hadj = scroll.hadjustment();
+                    let vadj = scroll.vadjustment();
+                    let (fx, fy) = g.bounding_box_center().unwrap_or((
+                        scroll.width() as f64 / 2.0,
+                        scroll.height() as f64 / 2.0,
+                    ));
+                    let frac = |adj: &gtk::Adjustment, f: f64| {
+                        if adj.upper() > 0.0 {
+                            (adj.value() + f) / adj.upper()
+                        } else {
+                            0.0
+                        }
+                    };
+                    let (frac_x, frac_y) = (frac(&hadj, fx), frac(&vadj, fy));
+                    let w = (scroll.width() as f64 * z) as i32;
+                    let h = (scroll.height() as f64 * z) as i32;
+                    picture.set_size_request(w.max(1), h.max(1));
+                    gtk::glib::idle_add_local_once(move || {
+                        hadj.set_value(frac_x * hadj.upper() - fx);
+                        vadj.set_value(frac_y * vadj.upper() - fy);
+                    });
                 });
             }
             image_scroll.add_controller(gesture);

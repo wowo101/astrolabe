@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — UI/preview polish (feedback round), part 1
+
+A batch of small fixes from hands-on feedback:
+
+- **Action-bar grouping.** A separator now sits between back/forward and undo/redo, so the bar reads
+  as three groups: navigate · undo/redo · object actions.
+- **Button affordances.** The header's icon buttons (action bar + view toggles) get a **hand cursor**
+  (set in code via `set_cursor_from_name` — GTK gives buttons none, and its CSS has no `cursor`
+  property) and a clearer **hover highlight** (`styles.css`), gated on `:not(:disabled)`.
+- **Row highlight vs. line-height — drift made impossible.** The cross-modal hover (and cut/drop/
+  search) backgrounds paint the row's body box, but the extra line-height was a *margin* on that box
+  — *outside* the background — so the highlight left a gap top and bottom. Moved line-height into
+  *padding* on the same box (a `.row-body` class), *inside* the background: every row-state highlight
+  now fills the whole row, and the number lives once, in CSS. Structurally it can't drift again
+  (padding is always covered by the box's own background). Padding stays on *our* box, never the
+  GTK-owned `row` node (which would break virtualisation).
+- **Pinch-zoom focal point.** The image preview's pinch zoom resized around the top-left, not the
+  pinch point. Now each scale step reads the gesture's bounding-box centre, converts it to a fraction
+  of the current content, resizes, then re-anchors the scroll adjustments to that fraction (deferred
+  to idle so the new content size is laid out first) — so the point under your fingers stays put.
+
+---
+
 ## 2026-06-23 — Redo re-decides a copy/move (closes the replay-overwrite gap)
 
 The overwrite confirmation guarded the *forward* path but redo replayed the recorded command
