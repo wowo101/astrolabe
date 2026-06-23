@@ -50,9 +50,11 @@ porting Pantheon's Vala/GTK3.
   rows sliding under it isn't a hover).
 - `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
   appends the next column (for a directory) or a **preview pane** (for a file).
-- Container is a horizontally-scrolling `GtkScrolledWindow` with **fixed/min column width +
+- Container is a horizontally-scrolling `GtkScrolledWindow` with a **default column width +
   auto-scroll** to keep the active and preview columns visible — the standard fix for the
-  Miller-columns "deep nesting → narrow columns" failure mode.
+  Miller-columns "deep nesting → narrow columns" failure mode. Each column is **resizable**: drag
+  the thin handle on its right edge (which also carries the inter-column separator), or
+  **double-click** it to fit the column to its content.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable

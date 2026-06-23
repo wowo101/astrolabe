@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Resizable columns (drag handle + double-click-to-fit)
+
+Columns were a fixed `WIDTH`. Made each one resizable without converting the dynamic column stack to
+nested `Paned`s: the column root became a horizontal box of [content (hexpand) | a thin
+`.column-resize` handle], and the handle owns the inter-column separator (moved off `.column`), a
+`col-resize` cursor, and two gestures — a `GestureDrag` that sets the column root's `width_request`
+from the drag offset (clamped `MIN_WIDTH`..`MAX_WIDTH`), and a double-click that fits the column to
+its content. "Fit" measures the **list view** directly, not the column, because the row scroller has
+`hscrollbar Never` and doesn't propagate its child's natural width. The scroll/hover/click
+controllers were all on the scroller/list/rows, not the root, so wrapping the root didn't disturb
+them. (Fit reflects the widest *realised* row — virtualisation means off-screen rows aren't measured;
+acceptable for "expand to read this.")
+
+---
+
 ## 2026-06-23 — Root is the system root; navigation just jumps within one tree
 
 The browser used to be rooted at the *start directory* (`path[0]`), so you couldn't go above where

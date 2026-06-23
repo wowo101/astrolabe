@@ -1,6 +1,12 @@
-/* Thin separators between Miller columns. */
-.columns > .column {
+/* The thin drag handle on each column's right edge carries the inter-column
+   separator (1px) and a small grab strip; it brightens on hover to invite a drag.
+   Double-click it to fit the column to its content. */
+.columns > .column > .column-resize {
+    min-width: 5px;
     border-right: 1px solid alpha(currentColor, 0.12);
+}
+.columns > .column > .column-resize:hover {
+    background-color: alpha(currentColor, 0.12);
 }
 
 /* The columns pane uses the view background, so empty space past the last column

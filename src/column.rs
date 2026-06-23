@@ -25,6 +25,9 @@ use relm4::gtk::{self, gio, pango, prelude::*};
 /// narrow columns" failure mode; horizontal auto-scroll keeps the active edge
 /// visible instead of shrinking columns.
 const WIDTH: i32 = 240;
+/// Bounds for a user-resized column (drag handle / double-click-to-fit).
+const MIN_WIDTH: i32 = 140;
+const MAX_WIDTH: i32 = 900;
 
 /// Search hits routed into the browser: which files matched, and how many matches
 /// live under each ancestor directory — so a column can badge directories with a
@@ -205,29 +208,42 @@ impl FactoryComponent for Column {
     type Widgets = ColumnWidgets;
 
     view! {
+        // Horizontal: the column content fills the width, with a thin drag handle on
+        // the right edge for resizing (double-click it to fit the content). The
+        // width_request — the column's resizable width — lives on this root box.
         gtk::Box {
-            set_orientation: gtk::Orientation::Vertical,
+            set_orientation: gtk::Orientation::Horizontal,
             set_width_request: WIDTH,
             add_css_class: "column",
 
-            #[name = "header"]
-            gtk::Label {
-                add_css_class: "column-header",
-                set_xalign: 0.0,
-                set_single_line_mode: true,
-                set_ellipsize: pango::EllipsizeMode::End,
+            gtk::Box {
+                set_orientation: gtk::Orientation::Vertical,
+                set_hexpand: true,
+
+                #[name = "header"]
+                gtk::Label {
+                    add_css_class: "column-header",
+                    set_xalign: 0.0,
+                    set_single_line_mode: true,
+                    set_ellipsize: pango::EllipsizeMode::End,
+                },
+
+                #[name = "scroller"]
+                gtk::ScrolledWindow {
+                    set_hscrollbar_policy: gtk::PolicyType::Never,
+                    set_vexpand: true,
+
+                    #[name = "list_view"]
+                    gtk::ListView {
+                        set_single_click_activate: false,
+                    }
+                },
             },
 
-            #[name = "scroller"]
-            gtk::ScrolledWindow {
-                set_hscrollbar_policy: gtk::PolicyType::Never,
-                set_vexpand: true,
-
-                #[name = "list_view"]
-                gtk::ListView {
-                    set_single_click_activate: false,
-                }
-            }
+            #[name = "resize_handle"]
+            gtk::Box {
+                add_css_class: "column-resize",
+            },
         }
     }
 
@@ -1017,6 +1033,42 @@ impl FactoryComponent for Column {
                         cause.set(SelectionCause::User);
                     });
                 });
+        }
+
+        // Resize handle (right edge): drag to set this column's width; double-click
+        // to fit the content. The width_request lives on the column root.
+        {
+            widgets
+                .resize_handle
+                .set_cursor_from_name(Some("col-resize"));
+            let drag = gtk::GestureDrag::new();
+            let start = Rc::new(Cell::new(0));
+            {
+                let root = root.clone();
+                let start = start.clone();
+                drag.connect_drag_begin(move |_, _, _| start.set(root.width().max(MIN_WIDTH)));
+            }
+            {
+                let root = root.clone();
+                drag.connect_drag_update(move |_, ox, _| {
+                    let w = (start.get() + ox as i32).clamp(MIN_WIDTH, MAX_WIDTH);
+                    root.set_width_request(w);
+                });
+            }
+            widgets.resize_handle.add_controller(drag);
+
+            // Double-click → fit the content. Measure the *list view* directly (the
+            // scroller doesn't propagate its child's natural width), clamped.
+            let click = gtk::GestureClick::new();
+            let root = root.clone();
+            let list_view = widgets.list_view.clone();
+            click.connect_pressed(move |_, n, _, _| {
+                if n == 2 {
+                    let natural = list_view.measure(gtk::Orientation::Horizontal, -1).1;
+                    root.set_width_request(natural.clamp(MIN_WIDTH, MAX_WIDTH));
+                }
+            });
+            widgets.resize_handle.add_controller(click);
         }
 
         widgets
