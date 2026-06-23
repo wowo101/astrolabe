@@ -26,6 +26,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -925,10 +926,30 @@ fn build_children(dir: &Path, sizes: &HashMap<PathBuf, u64>) -> Result<Vec<Node>
     }
 }
 
-/// Recursive disk usage of `root`, recording **every** directory's total in
-/// `out` (so one walk populates the whole subtree cache), skipping symlinks
-/// (loop-safe). Pure + `Send` — runs on a worker thread.
+/// The standard Linux pseudo-filesystem mount points — never real storage, slow to
+/// walk (`/proc`, `/sys` are huge), and `/proc` reports fake sizes. Excluded from
+/// the disk-usage walk. (Real mounts like a separate `/home` are *not* here, so
+/// they're still counted — only virtual filesystems are dropped.)
+fn is_pseudo_fs(path: &Path) -> bool {
+    matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run"))
+}
+
+/// Recursive disk usage of `root`, recording **every** directory's total in `out`
+/// (so one walk populates the whole subtree cache), skipping symlinks (loop-safe).
+/// Pure + `Send` — runs on a worker thread.
+///
+/// Reflects **real storage**, two corrections:
+/// - **Allocated size, not apparent.** We sum `blocks * 512` (what each file
+///   actually occupies), not `len()` (the reported `st_size`). Sparse files and
+///   especially `/proc` entries (e.g. `/proc/kcore` *reports* ~128 TB but allocates
+///   nothing) otherwise swamp the map with space that doesn't exist.
+/// - **Skip pseudo-filesystems** (see `is_pseudo_fs`) — virtual, not storage, and
+///   the slow part of a root-level walk.
 fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>) -> u64 {
+    if is_pseudo_fs(root) {
+        out.insert(root.to_path_buf(), 0);
+        return 0;
+    }
     let mut total = 0u64;
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
@@ -941,7 +962,7 @@ fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>) -> u64 {
             if file_type.is_dir() {
                 total += walk_sizes(&entry.path(), out);
             } else if let Ok(meta) = entry.metadata() {
-                total += meta.len();
+                total += meta.blocks() * 512;
             }
         }
     }

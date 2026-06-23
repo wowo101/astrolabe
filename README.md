@@ -244,7 +244,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       *This completes the map feature.*
 - [x] **Off-thread `du` sizing**: a directory whose child sizes aren't cached shows "Computing…"
       while a worker thread walks them (caching every descendant), then renders — the UI never
-      blocks on first visit to a huge tree. Cached levels still render instantly (and animate).
+      blocks on first visit to a huge tree. Cached levels still render instantly (and animate). Sizes
+      are **real (allocated) storage** — `blocks × 512`, not the apparent `st_size` — so a sparse or
+      pseudo file (`/proc/kcore` *reports* ~128 TB but allocates nothing) doesn't swamp the map; and
+      the **pseudo-filesystems** `/proc`, `/sys`, `/dev`, `/run` are skipped (virtual, not storage,
+      and the slow part of a root walk — real mounts like a separate `/home` are still counted).
 
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on

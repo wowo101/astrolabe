@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Treemap shows *real* storage; skips pseudo-filesystems
+
+At `/` the map was slow and `/proc` swamped it with ~128 TB. Two causes, both fixed in `walk_sizes`:
+- **Reported vs. real size.** It summed `meta.len()` — the *apparent* `st_size`. `/proc/kcore`
+  reports ~128 TB (verified: `apparent=140737471590400, blocks=0`) but allocates nothing. Switched to
+  **allocated** size, `blocks() × 512` (the `du` default) — sparse and pseudo files now count as what
+  they actually occupy. So yes, we needed to distinguish reported from real, and "real" is the right
+  one for a disk-usage map.
+- **Pseudo-filesystems.** `/proc` and `/sys` are huge and virtual; walking them is the slow part of a
+  root walk and pointless. Skip `/proc`, `/sys`, `/dev`, `/run` outright (`is_pseudo_fs`).
+  *Considered* a `du -x`-style "don't cross filesystems" via `st_dev`, but rejected it: this machine
+  has `/home` on a separate device (dev 56 vs `/`'s 38), so crossing-skip would hide the user's home
+  at root — exactly the real storage they want to see. A pseudo-fs path list counts real mounts while
+  dropping only the virtual ones.
+
+---
+
 ## 2026-06-23 — A jump reveals the trail, not the deepest column
 
 Clicking a favourite (or breadcrumb segment) to a deep location scrolled the columns hard right —
