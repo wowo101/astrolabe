@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, prelude::*};
+use relm4::gtk::{self, gdk, pango, prelude::*};
 
 use crate::complete;
 
@@ -22,6 +22,10 @@ pub type History = Rc<RefCell<HashMap<PathBuf, Vec<String>>>>;
 /// How many history matches / token completions to offer at most.
 const HISTORY_MAX: usize = 8;
 const TOKEN_MAX: usize = 30;
+/// Fixed dropdown width — so it can be left-aligned with the token (see `point_at`:
+/// the pointing-to rect is made this wide so GtkPopover's centring leaves the
+/// dropdown's left edge at the token rather than clamping it to the line start).
+const POPOVER_WIDTH: i32 = 260;
 
 #[derive(Clone)]
 struct Candidate {
@@ -71,7 +75,7 @@ impl Completer {
         let scroll = gtk::ScrolledWindow::builder()
             .max_content_height(240)
             .propagate_natural_height(true)
-            .propagate_natural_width(true)
+            .width_request(POPOVER_WIDTH) // fixed width → deterministic left-align
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&list)
             .build();
@@ -360,6 +364,7 @@ impl Completer {
             let label = gtk::Label::builder()
                 .label(&cand.display)
                 .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::Middle)
                 .css_classes(["monospace"])
                 .build();
             let row = gtk::ListBoxRow::new();
@@ -381,8 +386,17 @@ impl Completer {
         let (x, y) =
             self.view
                 .buffer_to_window_coords(gtk::TextWindowType::Widget, strong.x(), strong.y());
-        self.popover
-            .set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, strong.height())));
+        // GtkPopover *centres* on the pointing-to rect, so a narrow rect at the
+        // token centres the (wider) dropdown over it — which clamps to the line
+        // start for tokens near the left. Make the rect as wide as the (fixed-width)
+        // dropdown so its centre sits half a width right of the token, leaving the
+        // dropdown's *left edge* aligned with the token.
+        self.popover.set_pointing_to(Some(&gdk::Rectangle::new(
+            x,
+            y,
+            POPOVER_WIDTH,
+            strong.height(),
+        )));
     }
 }
 

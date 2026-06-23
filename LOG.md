@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Autocomplete dropdown left-aligns with the token
+
+The dropdown still appeared at the line start, not the word being completed — even though
+`point_at` computed the right anchor x (verified: token after `cd ` → x=26). The cause was
+GtkPopover: it *centres* on the pointing-to rect, and a wide dropdown centred on a left-ish token
+clamps its left edge to 0 (the line start). Fix: give the dropdown a **fixed width**
+(`POPOVER_WIDTH`, content ellipsised so it can't grow past it) and make the pointing-to rect that
+same width — so the popover's centre lands half a width right of the token, leaving its left edge
+exactly at the token. (Measuring the popover to size the rect didn't work — it reports 0 before
+realization.)
+
+---
+
 ## 2026-06-23 — Search results routed into the browser (directory badges)
 
 Built the "results into the browser" idea. The objection that motivated the design — *you can't
