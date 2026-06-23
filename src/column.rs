@@ -462,7 +462,7 @@ impl FactoryComponent for Column {
                     // — but only after a short delay so a double-click (open) wins.
                     // We don't claim the event, so the ListView still sees the
                     // double-click and emits `activate`.
-                    if info.file_type() != gio::FileType::Directory {
+                    if !crate::util::is_dir(&info) {
                         #[cfg(feature = "console")]
                         {
                             if let Some(id) = timer.borrow_mut().take() {
@@ -608,7 +608,7 @@ impl FactoryComponent for Column {
             } else {
                 lock.set_icon_name(Some("changes-prevent-symbolic"));
             }
-            if info.file_type() == gio::FileType::Directory {
+            if crate::util::is_dir(&info) {
                 arrow.set_icon_name(Some("go-next-symbolic"));
             } else {
                 arrow.set_icon_name(None);
@@ -622,7 +622,7 @@ impl FactoryComponent for Column {
                     .symlink_target()
                     .map(|t| t.display().to_string())
                     .unwrap_or_default();
-                let broken = info.file_type() == gio::FileType::SymbolicLink;
+                let broken = crate::util::is_broken_link(&info);
                 if broken {
                     row.add_css_class("broken-symlink");
                 } else {
@@ -756,7 +756,7 @@ impl FactoryComponent for Column {
                     id.remove();
                 }
                 if let Some(info) = selection.item(pos).and_downcast::<gio::FileInfo>() {
-                    if info.file_type() != gio::FileType::Directory {
+                    if !crate::util::is_dir(&info) {
                         if let Some(file) = crate::util::file_of(&info) {
                             let _ = gio::AppInfo::launch_default_for_uri(
                                 &file.uri(),
@@ -911,7 +911,7 @@ impl FactoryComponent for Column {
                             if let Some(info) =
                                 selection.item(set.nth(i)).and_downcast::<gio::FileInfo>()
                             {
-                                if info.file_type() != gio::FileType::Directory {
+                                if !crate::util::is_dir(&info) {
                                     total_size += info.size().max(0) as u64;
                                 }
                                 if let Some(p) =
@@ -950,7 +950,7 @@ impl FactoryComponent for Column {
 
                     *desired.borrow_mut() = path;
                     cause.set(SelectionCause::User);
-                    let is_dir = info.file_type() == gio::FileType::Directory;
+                    let is_dir = crate::util::is_dir(&info);
                     let _ = sender.output(ColumnOutput::Selected {
                         index: index.current_index(),
                         file,
@@ -1382,7 +1382,7 @@ struct HeaderCounts {
 /// Fold one entry into the tally (used both for the full recount and the
 /// incremental per-burst add, so they can't disagree).
 fn add_to_header(c: &mut HeaderCounts, info: &gio::FileInfo) {
-    if info.file_type() == gio::FileType::Directory {
+    if crate::util::is_dir(info) {
         c.dirs += 1;
     } else {
         c.files += 1;
@@ -1416,8 +1416,8 @@ fn file_sorter() -> gtk::Sorter {
     gtk::CustomSorter::new(|a, b| {
         let a = a.downcast_ref::<gio::FileInfo>().unwrap();
         let b = b.downcast_ref::<gio::FileInfo>().unwrap();
-        let a_dir = a.file_type() == gio::FileType::Directory;
-        let b_dir = b.file_type() == gio::FileType::Directory;
+        let a_dir = crate::util::is_dir(a);
+        let b_dir = crate::util::is_dir(b);
         match (a_dir, b_dir) {
             (true, false) => gtk::Ordering::Smaller,
             (false, true) => gtk::Ordering::Larger,

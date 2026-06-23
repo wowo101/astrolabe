@@ -20,12 +20,6 @@ within each group. Surfaced by the post-feature code review (2026-06-23).
   page must remember its own margin or render under the panel. Reserve the panel height once
   (top inset on the stack container, or have the overlay measure/reserve).
 
-- [ ] **Encode the symlink "type follows the link" GIO invariant in one place.** Broken-symlink
-  detection (`file_type() == SymbolicLink`), the drill arrow, the dir checks, and the sorter all
-  silently depend on `GtkDirectoryList` following links so a working link reports its *target's*
-  type. Capture it in one documented helper (`is_dir` / `is_broken_link`) or an explicit attribute
-  so the invariant is checkable, not folklore across ~6 sites.
-
 ## Optional / lower
 
 - [ ] **Markdown: suppress stray bullet for empty list items.** `render_markdown` emits `"• "`

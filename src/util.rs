@@ -27,6 +27,26 @@ pub fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
         .and_downcast::<gio::File>()
 }
 
+/// Whether a listing item is a directory — *including a working symlink to one*.
+///
+/// This is the one place that encodes the **type-follows-the-link** invariant:
+/// `GtkDirectoryList` enumerates with follow-symlinks, so a *working* link reports
+/// its **target's** `standard::type` (a link to a directory is `Directory`, hence
+/// drillable). The drill arrow, every dir/file branch, and the dirs-first sorter
+/// all rest on this — they call `is_dir` rather than re-deriving
+/// `file_type() == Directory`, so the invariant is checkable here, not folklore
+/// scattered across the column code. See also [`is_broken_link`].
+pub fn is_dir(info: &gio::FileInfo) -> bool {
+    info.file_type() == gio::FileType::Directory
+}
+
+/// Whether a listing item is a **broken** symlink. GIO followed the link during
+/// enumeration; if the type still comes back `SymbolicLink`, the target couldn't
+/// be resolved (a working link would report its target's type — see [`is_dir`]).
+pub fn is_broken_link(info: &gio::FileInfo) -> bool {
+    info.file_type() == gio::FileType::SymbolicLink
+}
+
 /// The themed icon for a listing item, derived from `standard::fast-content-type`
 /// (we don't request the expensive `standard::icon` — see `DIR_ATTRS`). A
 /// directory's fast type is `inode/directory`, which maps to the folder icon, so

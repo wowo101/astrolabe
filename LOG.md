@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Encode the type-follows-the-link invariant in one helper
+
+Nine sites across `column.rs` open-coded `info.file_type() == FileType::Directory` (drill arrow,
+the open/rename/launch file branches, the multiselect size tally, the `Selected` output, the header
+tally, and the dirs-first sorter), plus one `== SymbolicLink` for broken-link detection. Every one
+silently depended on a `GtkDirectoryList` property — it enumerates *following* symlinks, so a
+working link reports its **target's** type (a link to a dir is `Directory`, hence drillable) and
+only a *broken* link reports `SymbolicLink`. That invariant lived nowhere; it was folklore re-derived
+at each site, so a reader couldn't tell the dir checks and the broken-link check were the same
+assumption, and a future enumeration-flag change would have to be found in all ten places.
+
+Captured it in two documented helpers in `util.rs` — `is_dir(info)` and `is_broken_link(info)` —
+whose doc-comments state the follow-symlinks dependency, and routed all ten sites through them. Pure
+refactor (no behaviour change, no principle moved — the design simply names what it relied on);
+builds clean on base / `console,syntax,treemap,pdf` / `terminal,syntax`. Closes the BACKLOG item.
+
+---
+
 ## 2026-06-23 — Render PDF off the main thread (P1: don't jank selection)
 
 The PDF preview rendered poppler + cairo *synchronously on the UI thread*. Size-capped, but an
