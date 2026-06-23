@@ -11,9 +11,9 @@ of the machine, not to be a full file-operations manager.
 > `console` feature) with live autocomplete, history recall, and a search→results pane whose hits
 > also **badge the columns**; a co-visible **treemap** disk-usage view; symlink awareness; and an
 > optional embedded **terminal** (the alternative `terminal` feature) that matches the user's
-> Ghostty and stays cwd-synced. Open: Phase-4 insight features (graph navigation, bookmarks) and the
-> polish/cleanups tracked in `LOG.md`. This file is the *current state*; see
-> [`DESIGN.md`](./DESIGN.md) for the design principles and [`LOG.md`](./LOG.md) for the reasoning.
+> Ghostty and stays cwd-synced. Open work is in [`BACKLOG.md`](./BACKLOG.md). This file is the
+> *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
+> [`LOG.md`](./LOG.md) for the reasoning.
 
 ## What it is
 

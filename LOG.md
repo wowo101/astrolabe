@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Added BACKLOG.md (durable handover of open follow-ups)
+
+The post-review follow-ups were only in the ephemeral in-session task list, which doesn't survive
+into the repo or a fresh session — a weak handover. Captured them in a committed `BACKLOG.md`
+(perf/robustness: bound the search read, off-thread PDF; maintainability: dedup helpers, unify the
+preview inset, encode the symlink-follow invariant; optional: empty-bullet fix, collapsible JSON
+tree), each pointing back to its `LOG.md` rationale. README's status block now links to it. The
+three-doc model gains a fourth: README = current state, DESIGN = principles, LOG = history,
+**BACKLOG = open work**.
+
+---
+
 ## 2026-06-23 — Doc reconciliation (review findings #4/#5)
 
 The review found the docs out of sync after ~20 commits advanced the project through Phase 6:
