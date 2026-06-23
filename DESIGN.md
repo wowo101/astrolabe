@@ -338,12 +338,16 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   to that one column (and the previously-hovered one is cleared) — not a `SetHover` walk of every
   column's rows. (The treemap likewise resolves the hovered path to a node index once per change,
   so the per-frame draw is an index lookup, not an O(n) path compare.)
-- **Revealing a column is an explicit act of *descent*, not a side effect of width.** When
-  navigation opens a column (drill-in or a breadcrumb/`cd` jump) the deepest column is scrolled
-  into view; collapsing, deselecting, or any unrelated width change leaves the horizontal scroll
-  where the user left it. (Earlier this was a `notify::upper` hook that snapped to the right edge
-  on *every* width change — so collapsing a column yanked the view right. Tying the reveal to the
-  navigation intent, not the geometry, is the right altitude.)
+- **Revealing is an explicit act of navigation, not a side effect of width — and what it reveals
+  depends on the *kind* of navigation.** A **descent** (drill-in, terminal `cd`, back/forward, a
+  result/map selection) scrolls the new **deepest** column into view — that's the column you asked
+  for. A **jump** (a favourite, a breadcrumb segment) instead reveals the **trail**: it scrolls to
+  the *leading* directories, because teleporting across the tree and landing scrolled hard right —
+  the path that shows *where you are* pushed off the left — is disorienting; seeing the route in is
+  the point of jumping to a place. (A path that fits is fully shown either way.) Collapsing,
+  deselecting, or any unrelated width change leaves the scroll where the user left it. (Earlier a
+  `notify::upper` hook snapped to the right edge on *every* width change — so collapsing yanked the
+  view right. Tying the reveal to the navigation *intent*, not the geometry, is the right altitude.)
 - **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
   full path as a tooltip, and **copies that path on right-click** (directly — no menu for a
   one-item action), confirmed by a transient tooltip-styled "Copied" flash. It's the generic

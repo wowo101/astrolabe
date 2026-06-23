@@ -30,6 +30,14 @@ struct NavState {
     focused: usize,
 }
 
+/// What a navigation scrolls into view: the new deepest column (a descent) or the
+/// leading trail (a jump — a favourite/breadcrumb, where seeing the path matters
+/// more than landing at the far right).
+enum Reveal {
+    Deepest,
+    Trail,
+}
+
 impl NavState {
     fn root(&self) -> &Path {
         &self.path[0]
@@ -437,10 +445,25 @@ fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
 }
 
 impl App {
-    /// Move the column stack to `target`, mutating only the columns that differ
-    /// from what's already shown — shared left columns stay put (no flicker) —
-    /// and refresh the breadcrumb. Used by the breadcrumb and the terminal cd.
+    /// Navigate the column stack to `target` revealing the **deepest** column — the
+    /// descent case (drill-in, terminal `cd`, back/forward, result/map selection):
+    /// the new rightmost column is what you asked for, so scroll it into view.
     fn go_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
+        self.navigate(target, Reveal::Deepest, sender);
+    }
+
+    /// Navigate to `target` revealing the **trail** — the *jump* case (a favourite,
+    /// a breadcrumb segment): you teleport across the tree, so show the leading
+    /// directories (the path *to* the destination), scrolled from the root, rather
+    /// than scrolling all the way to the deepest column and hiding how you got there.
+    fn jump_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
+        self.navigate(target, Reveal::Trail, sender);
+    }
+
+    /// Move the column stack to `target`, mutating only the columns that differ
+    /// from what's already shown — shared left columns stay put (no flicker) — and
+    /// refresh the breadcrumb. `reveal` decides what gets scrolled into view.
+    fn navigate(&mut self, target: &Path, reveal: Reveal, sender: &ComponentSender<Self>) {
         let chain = dir_chain(self.nav.root(), target);
         let common = self
             .nav
@@ -475,7 +498,10 @@ impl App {
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
 
-        self.reveal_deepest_column();
+        match reveal {
+            Reveal::Deepest => self.reveal_deepest_column(),
+            Reveal::Trail => self.reveal_trail(),
+        }
 
         // Landing on a directory selects nothing in its (new, deepest) column, so
         // the action bar has no target until the user picks one.
@@ -495,6 +521,15 @@ impl App {
     fn reveal_deepest_column(&self) {
         if let Some(adj) = &self.columns_hadj {
             crate::util::scroll_to_end(adj);
+        }
+    }
+
+    /// Scroll the columns to the start, so the leading directories (the trail *to*
+    /// a jumped-to location) are visible rather than scrolled off the left. Used by
+    /// favourite/breadcrumb jumps; a path that fits is fully shown either way.
+    fn reveal_trail(&self) {
+        if let Some(adj) = &self.columns_hadj {
+            crate::util::scroll_to_start(adj);
         }
     }
 
@@ -1822,7 +1857,9 @@ impl SimpleComponent for App {
             }
 
             AppMsg::NavigateTo(path) => {
-                self.go_to(&path, &sender);
+                // A jump (favourite / breadcrumb segment): reveal the trail, so the
+                // directories leading to the destination are in view, not scrolled off.
+                self.jump_to(&path, &sender);
                 self.preview.emit(PreviewMsg::Hide);
                 self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
                 #[cfg(feature = "terminal")]

@@ -60,7 +60,9 @@ porting Pantheon's Vala/GTK3.
 feature) holds folder shortcuts — click one to **jump there**, right-click to remove. It
 starts with **Home** and **Trash** and is grown by **"Add to Favourites"** (a directory's
 right-click menu), which opens an **icon picker** drawn from the app's own symbolic icon
-set. The list **persists** across sessions (tab-separated lines under the XDG config dir).
+set. Clicking a favourite is a **jump** — it reveals the *trail* (scrolls so the leading
+directories that lead to the destination are in view), rather than scrolling hard right to the
+deepest column. The list **persists** across sessions (tab-separated lines under the XDG config dir).
 Styled like the action bar; a favourite is just a saved jump target in the one tree.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible

@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — A jump reveals the trail, not the deepest column
+
+Clicking a favourite (or breadcrumb segment) to a deep location scrolled the columns hard right —
+verified by instrumenting the reveal: opening a 6-deep path, `upper=1440`, viewport `page=922`, so
+`scroll_to_end` landed at `value=518`, showing the *deepest* three columns and pushing the leading
+directories (`/`, `home`, `wowo101`) off the left. So you teleported somewhere and couldn't see how
+you got there.
+
+Split the reveal by *intent*. `go_to` now delegates to `navigate(target, Reveal, …)`: a **descent**
+(drill-in, `cd`, back/forward, result/map selection — still `go_to`) reveals the **deepest** column
+(the one you opened); a **jump** (`jump_to`, used by `NavigateTo` = favourites + breadcrumb) reveals
+the **trail** by scrolling to the start (`scroll_to_start`), so the leading directories are in view.
+A path that fits is fully shown either way; only deep jumps differ. Init still uses `go_to` (opening
+*at* a dir is a descent — show its contents). Tiny change (one enum, two wrappers, one new scroll
+helper); the column-building is untouched.
+
+---
+
 ## 2026-06-23 — Columns hold a standard width again (stop the hexpand leak)
 
 Resizable columns regressed the fixed width: columns shrank as more opened. Cause — the resizable

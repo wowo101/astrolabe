@@ -68,6 +68,13 @@ pub fn scroll_to_end(adj: &gtk::Adjustment) {
     gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
 }
 
+/// Scroll an adjustment to its start (reveal the *leftmost* content). Deferred to
+/// idle for the same reason as [`scroll_to_end`].
+pub fn scroll_to_start(adj: &gtk::Adjustment) {
+    let adj = adj.clone();
+    gtk::glib::idle_add_local_once(move || adj.set_value(0.0));
+}
+
 /// Human-readable byte size (e.g. `1.5 MB`).
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
