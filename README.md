@@ -279,7 +279,9 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
       each mutating action is a reversible pair of commands, so undo runs its **inverse as a normal
       command** (P8) — trash → restore from trash, move/rename → move back, copy → trash the copies,
-      new-folder → `rmdir`, compress → trash the archive — and redo re-runs the forward. The entry
+      new-folder → `rmdir`, compress → trash the archive — and redo re-runs the forward (a copy/move
+      **re-decides** — re-checking for overwrites against the current filesystem, so a redo can't
+      silently clobber a file that appeared since). The entry
       moves between an undo and a redo stack, committed **only when its command succeeds** (a failed
       or polkit-cancelled step changes neither stack); a fresh action clears the redo branch. Both
       stacks are **global, not per-directory** (undo means "reverse my last action, wherever I am" —

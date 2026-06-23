@@ -196,7 +196,10 @@ takes only a `trash:///` URI, so the inverse looks the URI up by original path a
 (`gio trash --list`) rather than assuming one — and undo cannot resurrect data a forward `cp`/`mv`
 silently *overwrote*. (We close that specific gap not with snapshots but by refusing to overwrite
 *silently*: copy/move into a directory that already holds a same-named entry first asks
-**Replace / Cancel**.) A typed command is **not** auto-undoable: the user is driving the shell
+**Replace / Cancel** — and **redo re-decides** rather than replaying blindly: a copy/move carries its
+*intent* (sources + destination), so redoing it re-runs the overwrite check against the *current*
+filesystem, asking again if a collision has appeared since. Other actions, with nothing to clobber,
+just replay their forward command.) A typed command is **not** auto-undoable: the user is driving the shell
 directly and can type the inverse themselves; undo is for the GUI actions, which otherwise hide their
 command form.
 

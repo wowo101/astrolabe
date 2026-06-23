@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Redo re-decides a copy/move (closes the replay-overwrite gap)
+
+The overwrite confirmation guarded the *forward* path but redo replayed the recorded command
+verbatim — so: move A→B (no conflict, no prompt), undo, *something else* lands at B, redo → the raw
+`mv` silently clobbered it. Replaying a command isn't the same as re-deciding an action.
+
+Fixed by giving each `Reversible` a `RedoKind`: `Command` (replay `forward` verbatim — trash, mkdir,
+rename, compress, which have nothing to clobber) or `CopyMove { srcs, dest }` (carry the *intent*).
+`ActionRedo` now **peeks** the top; for a `CopyMove` it re-runs `overwrite_conflicts(srcs, dest)`
+against the *current* filesystem and, if it now collides, shows Replace/Cancel — Replace sends
+`RedoConfirmed` which pops and runs, Cancel leaves the entry on the redo stack (so a declined redo
+isn't lost). No conflict (or a `Command` redo) pops and runs straight away (`redo_top`). The command
+that runs is still the recorded `forward`; only the *decision* to run it is re-made. Peek-then-pop
+(rather than pop-then-maybe-restore) keeps the stack correct when the dialog is cancelled.
+
+The symmetric gap on *undo* (its inverse `mv` could clobber a file that reappeared at the original
+location) is left for now — narrower, and the inverse is per-item to several parents rather than one
+dest, so the check is messier; noted here so it isn't forgotten.
+
+---
+
 ## 2026-06-23 — Overwrite confirmation: the one dialog we keep
 
 Undo can't reverse a *silent overwrite* — a forward `cp`/`mv` that clobbered a same-named file

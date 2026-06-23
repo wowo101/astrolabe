@@ -204,6 +204,21 @@ pub(crate) struct Reversible {
     forward: String,
     inverse: String,
     write_dirs: Vec<PathBuf>,
+    /// How to *redo* this. Most actions just replay `forward`; a copy/move instead
+    /// re-decides (re-checks for overwrites) so a redo can't silently clobber a
+    /// file that appeared at the destination after the original run.
+    redo: RedoKind,
+}
+
+/// How a reversible action is redone. `Command` replays `forward` verbatim;
+/// `CopyMove` carries the operation's *intent* (the sources and destination) so
+/// redo can re-run the overwrite check — the forward command is still what runs,
+/// but only after Replace/Cancel if the destination now collides.
+#[cfg(feature = "console")]
+#[derive(Debug, Clone)]
+pub(crate) enum RedoKind {
+    Command,
+    CopyMove { srcs: Vec<PathBuf>, dest: PathBuf },
 }
 
 /// What a finished command means for the undo/redo stacks (carried through
@@ -325,6 +340,9 @@ pub enum AppMsg {
         dest: PathBuf,
         copy: bool,
     },
+    /// Redo after the user confirmed overwriting — pop the redo stack and run it.
+    #[cfg(feature = "console")]
+    RedoConfirmed,
     /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
     #[cfg(feature = "console")]
     ClipboardCancel,
@@ -702,6 +720,23 @@ impl App {
         dialog.present(Some(&self.console.widget));
     }
 
+    /// Pop the top of the redo stack and re-run its forward command (elevated if
+    /// needed). On success it returns to the undo stack; on failure, back to redo
+    /// (handled in `CommandDone`). Callers do any overwrite re-check first.
+    #[cfg(feature = "console")]
+    fn redo_top(&self, sender: &ComponentSender<Self>) {
+        let entry = self.redo_stack.borrow_mut().pop();
+        if let Some(r) = entry {
+            let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+            sender.input(AppMsg::RunCommand {
+                cmd,
+                reveal: false,
+                commit: Some(UndoCommit::Redo(r)),
+            });
+        }
+        self.update_action_bar();
+    }
+
     /// Run a reversible action: execute its forward command (elevated if its write
     /// target isn't user-writable) and, on success, record it as undoable.
     #[cfg(feature = "console")]
@@ -727,6 +762,7 @@ impl App {
                 forward: format!("mkdir -- {quoted}"),
                 inverse: format!("rmdir -- {quoted}"),
                 write_dirs: vec![dir.to_path_buf()],
+                redo: RedoKind::Command,
             },
             sender,
         );
@@ -786,6 +822,12 @@ impl App {
                 forward,
                 inverse,
                 write_dirs,
+                // Redo re-checks the destination so it can't silently clobber a
+                // same-named file that appeared there after the original paste.
+                redo: RedoKind::CopyMove {
+                    srcs: held,
+                    dest: dest.to_path_buf(),
+                },
             },
             sender,
         );
@@ -825,6 +867,11 @@ impl App {
                 forward,
                 inverse,
                 write_dirs,
+                // Redo re-checks the destination (see `paste_into`).
+                redo: RedoKind::CopyMove {
+                    srcs: movable,
+                    dest: dest.to_path_buf(),
+                },
             },
             sender,
         );
@@ -1678,21 +1725,28 @@ impl SimpleComponent for App {
                 self.update_action_bar();
             }
 
-            // Redo: pop the top of the redo stack and re-run its forward command.
-            // On success it returns to the undo stack; on failure, back to redo.
+            // Redo: re-run the top of the redo stack. A copy/move first re-checks the
+            // destination (peek, don't pop): if it would now overwrite, confirm —
+            // Replace runs it (RedoConfirmed pops + runs), Cancel leaves it on the
+            // stack. Everything else just replays its forward command.
             #[cfg(feature = "console")]
             AppMsg::ActionRedo => {
-                let entry = self.redo_stack.borrow_mut().pop();
-                if let Some(r) = entry {
-                    let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
-                    sender.input(AppMsg::RunCommand {
-                        cmd,
-                        reveal: false,
-                        commit: Some(UndoCommit::Redo(r)),
-                    });
+                let top = self.redo_stack.borrow().last().cloned();
+                if let Some(r) = top {
+                    if let RedoKind::CopyMove { srcs, dest } = &r.redo {
+                        let conflicts = overwrite_conflicts(srcs, dest);
+                        if !conflicts.is_empty() {
+                            self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed, &sender);
+                            return;
+                        }
+                    }
+                    self.redo_top(&sender);
                 }
-                self.update_action_bar();
             }
+
+            // The user confirmed overwriting on redo → pop and run the top.
+            #[cfg(feature = "console")]
+            AppMsg::RedoConfirmed => self.redo_top(&sender),
 
             // Trash the selection by routing a real `gio trash` command through the
             // normal execution path — so it streams, is recorded in the directory's
@@ -1710,6 +1764,7 @@ impl SimpleComponent for App {
                             forward: format!("gio trash -- {}", quote_paths(&targets)),
                             inverse: undo_trash(&targets),
                             write_dirs: parent_dirs(&targets),
+                            redo: RedoKind::Command,
                         },
                         &sender,
                     );
@@ -1799,6 +1854,7 @@ impl SimpleComponent for App {
                                 shell_quote(&archive_path.to_string_lossy())
                             ),
                             write_dirs: vec![parent.clone()],
+                            redo: RedoKind::Command,
                         },
                         &sender,
                     );
@@ -1821,6 +1877,7 @@ impl SimpleComponent for App {
                             forward: format!("mv -- {old_q} {new_q}"),
                             inverse: format!("mv -- {new_q} {old_q}"),
                             write_dirs: vec![parent.to_path_buf()],
+                            redo: RedoKind::Command,
                         },
                         &sender,
                     );
