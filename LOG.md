@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Symlinks are recognised and marked
+
+Symlinks were a gap — the `standard::is-symlink` attribute had even been dropped during the perf
+pass (nothing consumed it). Re-added `is-symlink` + `symlink-target` to `DIR_ATTRS` (no measurable
+load cost — verified on `/usr/bin`'s ~3.3k entries with many links: 72→70 ms).
+
+Empirically checked how GIO surfaces them through the default (follow) enumeration: a working link
+reports its *target's* type (so a link to a dir is already drillable, a link to a file previews),
+while a **broken** link reports `type == symbolic-link` — that's the broken tell. So:
+- The column row italicises a link's name (`.symlink`) and sets a `→ target` tooltip; a broken link
+  is additionally dimmed (`.broken-symlink`) and its tooltip says `(broken)`. Classes/tooltip reset
+  on recycle.
+- The preview shows a **Link target** metadata row, read via a separate `NOFOLLOW` lstat (the main
+  render query follows the link, so it describes the target, not the link).
+- `symlink_target()` is only called when `is_symlink()` — calling it otherwise trips a GLib-GIO
+  CRITICAL ("should not be reached"); verified none appear.
+
+Verified against a scratch dir of links (dir/file/broken): all three detected correctly
+(`broken=true` only for the dangling one; real files not flagged), no crash, no criticals.
+Following links *as graph columns* (`beyond trees`) stays a separate Phase-4 idea.
+
+---
+
 ## 2026-06-23 — Results pane is a virtualised GtkListView (no row cap)
 
 The results pane was a `GtkListBox`, which builds a widget per row and isn't virtualised — so a

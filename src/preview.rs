@@ -348,6 +348,23 @@ impl Preview {
             .unwrap_or_default();
         add_meta_row(&self.meta, "Name", &name);
 
+        // If this is a symlink, show where it points. The render query follows the
+        // link (so its `info` describes the target), so lstat it separately
+        // (NOFOLLOW) to read the link itself — this also surfaces a broken link.
+        if let Ok(link) = file.query_info(
+            "standard::is-symlink,standard::symlink-target",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        ) {
+            if link.is_symlink() {
+                let target = link
+                    .symlink_target()
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                add_meta_row(&self.meta, "Link target", &target);
+            }
+        }
+
         if let Some(info) = info {
             if let Some(ct) = info.content_type() {
                 add_meta_row(&self.meta, "Type", &ct);

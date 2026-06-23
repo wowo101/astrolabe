@@ -37,6 +37,15 @@
     opacity: 0.4;
 }
 
+/* Symlinks: the name in italic (font-style inherits to the row's label); a broken
+   link (target unreachable) is additionally dimmed. */
+.column listview .symlink {
+    font-style: italic;
+}
+.column listview .broken-symlink {
+    opacity: 0.55;
+}
+
 /* Autocompletion dropdown: a tight rectangle aligned with the typed token. */
 .completion-popover > contents {
     padding: 0;

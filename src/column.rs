@@ -580,6 +580,28 @@ impl FactoryComponent for Column {
             } else {
                 arrow.set_icon_name(None);
             }
+            // Symlinks: italicise the name (`.symlink`) and show the target in a
+            // tooltip; a link whose type resolves to `symbolic-link` is broken
+            // (target unreachable) → dim it (`.broken-symlink`). (Reset on recycle.)
+            if info.is_symlink() {
+                row.add_css_class("symlink");
+                let target = info
+                    .symlink_target()
+                    .map(|t| t.display().to_string())
+                    .unwrap_or_default();
+                let broken = info.file_type() == gio::FileType::SymbolicLink;
+                if broken {
+                    row.add_css_class("broken-symlink");
+                } else {
+                    row.remove_css_class("broken-symlink");
+                }
+                let suffix = if broken { "  (broken)" } else { "" };
+                row.set_tooltip_text(Some(&format!("→ {target}{suffix}")));
+            } else {
+                row.remove_css_class("symlink");
+                row.remove_css_class("broken-symlink");
+                row.set_tooltip_text(None);
+            }
             // Dim hidden files.
             if info.is_hidden() {
                 row.add_css_class("hidden");

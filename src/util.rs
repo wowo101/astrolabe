@@ -11,8 +11,14 @@ use relm4::gtk::{self, gio, prelude::*};
 /// ~4.7k files, vs ~70 ms without — a 12× difference). Instead we ask for the
 /// cheap name/extension-based `standard::fast-content-type` and derive the icon
 /// from it ourselves at bind time (only for the handful of visible rows).
+///
+/// `is-symlink`/`symlink-target` mark + describe links; they're cheap (an lstat
+/// the enumerator already does, plus a `readlink` for the rare symlink). The type
+/// of a working link is its *target's* (so a link to a dir is drillable); a link
+/// whose type reports back as `symbolic-link` is **broken** (target unresolvable).
 pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::type,\
-standard::is-hidden,standard::fast-content-type,standard::size,access::can-write";
+standard::is-hidden,standard::fast-content-type,standard::size,access::can-write,\
+standard::is-symlink,standard::symlink-target";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it
 /// as the synthetic `"standard::file"` attribute on each `GFileInfo`.

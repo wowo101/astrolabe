@@ -135,6 +135,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       header-bar switch to show/hide them (the future home for sorting options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
+- [x] **Symlinks** are marked: the name is **italic** with the target in a tooltip (`→ target`),
+      and a **broken** link (target unreachable) is dimmed and labelled. A link to a directory is
+      drillable (it resolves to the target); a link's target also shows in the preview metadata.
+      (Following links *as graph columns* — `beyond trees` — remains a separate Phase-4 idea.)
 - [x] **Multiselect**: a column's selection can be a *set* (`GtkMultiSelection`; Ctrl/Shift-click).
       Non-navigating (you can't descend into many things) — a multi-selection collapses the columns
       to its right and shows a "N items · total size" summary in the preview pane. The target for
