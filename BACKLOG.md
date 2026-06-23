@@ -6,10 +6,6 @@ within each group. Surfaced by the post-feature code review (2026-06-23).
 
 ## Optional / lower
 
-- [ ] **Markdown: suppress stray bullet for empty list items.** `render_markdown` emits `"• "`
-  on `Tag::Item` start; an item with no `Text`/`Code` event (image-only or empty) leaves a bare
-  bullet. Buffer the bullet until the item has content. (Cosmetic.)
-
 - [ ] **Collapsible JSON tree.** JSON currently previews as pretty-printed + syntax-highlighted
   text (the minimal-code structural view). A fully collapsible tree (expand/collapse via
   `GtkTreeListModel` + `ListView`) was deferred as a sizeable widget build — pick up if the

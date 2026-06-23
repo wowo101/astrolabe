@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Markdown: don't render a bare bullet for an empty list item
+
+`render_markdown` inserted the `"• "` (plus its leading newline) the instant a `Tag::Item` started,
+so an item with no `Text`/`Code` event — an image-only item, or a genuinely empty one — left a stray
+bullet on its own line. Buffered it instead: the bullet is held in a `pending_bullet` cell at item
+start and *flushed* by the first thing that proves the item has content (a content insert, a nested
+block, or a nested list); `End(Item)` drops it if nothing flushed it. Non-empty items render
+identically (the flush reproduces the old newline-then-bullet order); empty ones now render nothing.
+Cosmetic; closes the BACKLOG item.
+
+---
+
 ## 2026-06-23 — Unify the preview floating-panel inset (reserve the panel height once)
 
 `apply_content_inset` reserved the panel's height *three times* with drifting constants —

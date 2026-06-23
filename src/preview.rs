@@ -714,8 +714,24 @@ fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
     let quote = tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32), ("foreground", &"#9aa0a6")]);
     let link = tag(buffer, "md-link", &[("foreground", &"#5aa2ff"), ("underline", &gtk::pango::Underline::Single)]);
 
+    // A list item's bullet is *buffered* until the item actually produces content,
+    // so an empty or image-only item (no `Text`/`Code` event) doesn't leave a bare
+    // "• " behind. Any content insert, nested block, or nested list flushes it.
+    let pending_bullet: std::cell::RefCell<Option<String>> = Default::default();
+    let flush_bullet = || {
+        if let Some(bullet) = pending_bullet.borrow_mut().take() {
+            if buffer.char_count() > 0 {
+                let mut end = buffer.end_iter();
+                buffer.insert(&mut end, "\n");
+            }
+            let mut end = buffer.end_iter();
+            buffer.insert(&mut end, &bullet);
+        }
+    };
+
     // Insert `s`, applying the currently-active tags to it.
     let insert = |active: &[gtk::TextTag], s: &str| {
+        flush_bullet();
         let off = buffer.end_iter().offset();
         let mut end = buffer.end_iter();
         buffer.insert(&mut end, s);
@@ -727,6 +743,7 @@ fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
     };
     // Ensure a blank line separates the previous block from the next.
     let block_break = || {
+        flush_bullet();
         if buffer.char_count() > 0 {
             let mut end = buffer.end_iter();
             buffer.insert(&mut end, "\n\n");
@@ -766,14 +783,21 @@ fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
             Event::End(TagEnd::BlockQuote(_)) => {
                 active.pop();
             }
-            Event::Start(Tag::List(_)) => list_depth += 1,
+            Event::Start(Tag::List(_)) => {
+                // A list nested directly in an item flushes the item's bullet first
+                // (the outer item had only this sub-list as its content).
+                flush_bullet();
+                list_depth += 1;
+            }
             Event::End(TagEnd::List(_)) => list_depth = list_depth.saturating_sub(1),
             Event::Start(Tag::Item) => {
-                let mut end = buffer.end_iter();
-                if buffer.char_count() > 0 {
-                    buffer.insert(&mut end, "\n");
-                }
-                insert(&[], &format!("{}• ", "    ".repeat(list_depth.saturating_sub(1))));
+                // Buffer the bullet; the first content event flushes it.
+                *pending_bullet.borrow_mut() =
+                    Some(format!("{}• ", "    ".repeat(list_depth.saturating_sub(1))));
+            }
+            Event::End(TagEnd::Item) => {
+                // No content arrived → drop the bullet rather than render a bare one.
+                pending_bullet.borrow_mut().take();
             }
             Event::Code(s) => insert(std::slice::from_ref(&code), &s),
             Event::Text(s) => insert(&active, &s),
