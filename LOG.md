@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Reveal-deepest (not trail), auto-fit columns, exact favourite highlight
+
+Three browser-display fixes from feedback:
+- **Jumps reveal the destination, not the trail.** The trail-reveal (scroll to start) left the
+  *target* off-screen — clicking "Trash" (`~/.local/share/Trash/files`, 7 deep) showed `/ home
+  wowo101 .local` but not Trash. Reverted to reveal-**deepest** for every navigation (and removed the
+  `Reveal`/`jump_to`/`reveal_trail`/`scroll_to_start` machinery — simpler): you land seeing the
+  place you went, with `.local/share/Trash` trailing left. (The focus-steal that made the scroll
+  unreliable is still removed, so it's deterministic now.)
+- **Columns auto-fit the window.** Replaced fixed-240-and-scroll with `resize_columns`: each column
+  is `viewport / n` clamped to `[MIN_WIDTH, WIDTH]`, recomputed on every count change (`go_to`,
+  drill/collapse in `ColumnSelected`, `ColumnDeselected`) and on viewport resize (a new
+  `ColumnsViewportChanged`, from the scroller hadjustment's `page-size` notify). So few columns sit
+  at the default and more shrink to share the width; it scrolls only past the floor. Default 240 ≈ 4
+  columns in a half-screen window, as requested. Manual drag/double-click still overrides until the
+  next auto-fit.
+- **Favourite highlight is exact.** Lights up only when its folder *is* the current dir, not when
+  it's merely an ancestor.
+
+---
+
 ## 2026-06-24 — Context menu: Open / Open With, lighter weight
 
 Added **Open** (launch the default handler) and **Open With…** (a child popover of the apps from

@@ -338,16 +338,25 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   to that one column (and the previously-hovered one is cleared) — not a `SetHover` walk of every
   column's rows. (The treemap likewise resolves the hovered path to a node index once per change,
   so the per-frame draw is an index lookup, not an O(n) path compare.)
-- **Revealing is an explicit act of navigation, not a side effect of width — and what it reveals
-  depends on the *kind* of navigation.** A **descent** (drill-in, terminal `cd`, back/forward, a
-  result/map selection) scrolls the new **deepest** column into view — that's the column you asked
-  for. A **jump** (a favourite, a breadcrumb segment) instead reveals the **trail**: it scrolls to
-  the *leading* directories, because teleporting across the tree and landing scrolled hard right —
-  the path that shows *where you are* pushed off the left — is disorienting; seeing the route in is
-  the point of jumping to a place. (A path that fits is fully shown either way.) Collapsing,
-  deselecting, or any unrelated width change leaves the scroll where the user left it. (Earlier a
-  `notify::upper` hook snapped to the right edge on *every* width change — so collapsing yanked the
-  view right. Tying the reveal to the navigation *intent*, not the geometry, is the right altitude.)
+- **Revealing is an explicit act of navigation, not a side effect of width.** Any navigation
+  (drill-in, jump to a favourite/breadcrumb, terminal `cd`, back/forward, result/map selection)
+  scrolls the **deepest** column into view — the place you navigated to — with its near-context
+  filling leftward; a path that fits shows whole. (A first cut scrolled *jumps* to the leading trail
+  instead, on the theory that seeing the route in matters more; but it hid the *destination* you
+  jumped to — e.g. clicking "Trash" left Trash off-screen — so reveal-deepest is right: land seeing
+  where you went, ancestors trailing left.) Collapsing, deselecting, or any unrelated width change
+  leaves the scroll where the user left it. (Earlier a `notify::upper` hook snapped to the right edge
+  on *every* width change — so collapsing yanked the view right. Tying the reveal to the navigation
+  *intent*, not the geometry, is the right altitude.) Crucially the jump must not also *focus* the
+  deepest column: focusing it makes the scroller auto-scroll to it on its own, which raced the reveal
+  ("worked once, not twice"); a mouse jump leaves focus where it is.
+- **Columns auto-fit the window.** Each column is `viewport / n` clamped to `[MIN_WIDTH, WIDTH]`, so
+  a few sit at the default and more shrink to share the width — the stack scrolls only once even the
+  floor won't fit. Recomputed whenever the count or the viewport changes (the default is set so ~4
+  columns fill a half-screen window). A manual drag/double-click resize overrides until the next
+  auto-fit. (Subtlety that bit once: a child's `hexpand` propagates *up* to a container without its
+  own, so the column root must set `hexpand: false` explicitly or every column expands and they share
+  the viewport, shrinking as more open.)
 - **The breadcrumb is also where you copy a path.** Each segment navigates on click, shows its
   full path as a tooltip, and **copies that path on right-click** (directly — no menu for a
   one-item action), confirmed by a transient tooltip-styled "Copied" flash. It's the generic
@@ -359,8 +368,8 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   — and Trash is just the favourite pointing at the trash files dir, reachable like any folder.
   Adding goes through a directory's context menu or the rail's "+" (the target is that folder), and
   the icon picker reuses the app's own symbolic set so favourites read as part of the chrome (dimmed
-  at rest; the favourite *containing* the current location lights up, so the rail also shows position,
-  not just destinations).
+  at rest; the favourite whose folder *is* the current location lights up, so the rail also shows
+  position, not just destinations).
 - **Command surface (`console`)**: a fixed-height region above the browser — transcript
   (P5), the breadcrumb as the seam bar, a `❯` input pinned at the seam. Commands run via
   `gio::Subprocess` in the current dir; `cd` is intercepted (P4); FS changes flow back into

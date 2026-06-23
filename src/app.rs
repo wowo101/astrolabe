@@ -30,14 +30,6 @@ struct NavState {
     focused: usize,
 }
 
-/// What a navigation scrolls into view: the new deepest column (a descent) or the
-/// leading trail (a jump — a favourite/breadcrumb, where seeing the path matters
-/// more than landing at the far right).
-enum Reveal {
-    Deepest,
-    Trail,
-}
-
 impl NavState {
     fn root(&self) -> &Path {
         &self.path[0]
@@ -402,6 +394,8 @@ pub enum AppMsg {
     ClipboardCancel,
     /// A column's empty space was clicked — deselect it and collapse its children.
     ColumnDeselected { index: usize },
+    /// The columns viewport changed width (window/pane resize) — re-fit column widths.
+    ColumnsViewportChanged,
     /// A chunk of the running command's output (streamed live).
     #[cfg(feature = "console")]
     CommandOutput { output: String },
@@ -455,21 +449,6 @@ fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
 }
 
 impl App {
-    /// Navigate the column stack to `target` revealing the **deepest** column — the
-    /// descent case (drill-in, terminal `cd`, back/forward, result/map selection):
-    /// the new rightmost column is what you asked for, so scroll it into view.
-    fn go_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
-        self.navigate(target, Reveal::Deepest, sender);
-    }
-
-    /// Navigate to `target` revealing the **trail** — the *jump* case (a favourite,
-    /// a breadcrumb segment): you teleport across the tree, so show the leading
-    /// directories (the path *to* the destination), scrolled from the root, rather
-    /// than scrolling all the way to the deepest column and hiding how you got there.
-    fn jump_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
-        self.navigate(target, Reveal::Trail, sender);
-    }
-
     /// If `target`'s path passes through a hidden directory (a dot-name), turn on
     /// show-hidden — otherwise that ancestor is filtered out of its parent column and
     /// the chain looks broken (e.g. Trash lives under `.local`). General: every
@@ -497,10 +476,11 @@ impl App {
         }
     }
 
-    /// Move the column stack to `target`, mutating only the columns that differ
-    /// from what's already shown — shared left columns stay put (no flicker) — and
-    /// refresh the breadcrumb. `reveal` decides what gets scrolled into view.
-    fn navigate(&mut self, target: &Path, reveal: Reveal, sender: &ComponentSender<Self>) {
+    /// Move the column stack to `target`, mutating only the columns that differ from
+    /// what's already shown — shared left columns stay put (no flicker) — refresh the
+    /// breadcrumb, and scroll the **deepest** column into view (the place you
+    /// navigated to, with its near-context filling leftward).
+    fn go_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
         // Show hidden ancestors first, so a hidden dir in the path can be selected
         // in its parent column (built below) rather than filtered out.
         self.reveal_hidden_in_path(target);
@@ -532,16 +512,17 @@ impl App {
 
         self.nav.focused = self.nav.path.len().saturating_sub(1);
 
+        // Fit the (possibly new) column count to the window before revealing, so the
+        // scroll-to-end sees the final widths.
+        self.resize_columns();
+
         // Highlight the trail: select each child in its parent column.
         for i in 0..self.nav.path.len().saturating_sub(1) {
             self.columns
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
 
-        match reveal {
-            Reveal::Deepest => self.reveal_deepest_column(),
-            Reveal::Trail => self.reveal_trail(),
-        }
+        self.reveal_deepest_column();
 
         // Landing on a directory selects nothing in its (new, deepest) column, so
         // the action bar has no target until the user picks one.
@@ -555,21 +536,35 @@ impl App {
         self.show_map_pane();
     }
 
-    /// Explicitly scroll the columns so the deepest (rightmost) column is visible.
-    /// Called only on *descent* (navigation / drilling into a directory), so
-    /// collapsing or deselecting leaves the horizontal scroll where it was.
+    /// Explicitly scroll the columns so the deepest (rightmost) column is visible —
+    /// the place just navigated to, with its near-context filling leftward (a path
+    /// that fits is fully shown). Called only on *navigation* (drill-in, jump,
+    /// back/forward, …), so collapsing/deselecting leaves the scroll where it was.
     fn reveal_deepest_column(&self) {
         if let Some(adj) = &self.columns_hadj {
             crate::util::scroll_to_end(adj);
         }
     }
 
-    /// Scroll the columns to the start, so the leading directories (the trail *to*
-    /// a jumped-to location) are visible rather than scrolled off the left. Used by
-    /// favourite/breadcrumb jumps; a path that fits is fully shown either way.
-    fn reveal_trail(&self) {
-        if let Some(adj) = &self.columns_hadj {
-            crate::util::scroll_to_start(adj);
+    /// Size the columns to fit the window: each gets `viewport / n` clamped to
+    /// `[MIN_WIDTH, WIDTH]`, so a few columns sit at the default and more shrink to
+    /// share the width — only past the floor (`MIN_WIDTH × n > viewport`) does the
+    /// stack scroll. Called whenever the column count or the viewport changes; a
+    /// manual drag-resize overrides until the next such recompute.
+    fn resize_columns(&self) {
+        let n = self.columns.len();
+        let Some(adj) = &self.columns_hadj else {
+            return;
+        };
+        let viewport = adj.page_size();
+        if n == 0 || viewport <= 0.0 {
+            return; // not laid out yet — resize fires again once it is
+        }
+        let w = ((viewport / n as f64) as i32).clamp(crate::column::MIN_WIDTH, crate::column::WIDTH);
+        let mut child = self.columns.widget().first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            c.set_width_request(w);
         }
     }
 
@@ -912,22 +907,14 @@ impl App {
         self.refresh_favourites_active();
     }
 
-    /// Highlight the rail button for the favourite that *contains* the current
-    /// location (the longest path that is a prefix of it) — so the rail shows where
-    /// you are. Cheap; called on every navigation.
+    /// Highlight the rail button for the favourite whose directory *is* the current
+    /// location (exact match, not an ancestor) — so it lights up only when you're
+    /// actually in that folder. Cheap; called on every navigation.
     #[cfg(feature = "console")]
     fn refresh_favourites_active(&self) {
         let here = self.nav.deepest().unwrap_or_else(|| self.nav.root().to_path_buf());
-        // The most specific favourite the current path sits within.
-        let active = self
-            .favourite_buttons
-            .borrow()
-            .iter()
-            .filter(|(p, _)| here.starts_with(p))
-            .map(|(p, _)| p.clone())
-            .max_by_key(|p| p.as_os_str().len());
         for (path, btn) in self.favourite_buttons.borrow().iter() {
-            if Some(path) == active.as_ref() {
+            if *path == here {
                 btn.add_css_class("active");
             } else {
                 btn.remove_css_class("active");
@@ -1483,6 +1470,19 @@ impl SimpleComponent for App {
         // snapped to the right edge on *every* width change (including collapse).
         model.columns_hadj = Some(widgets.columns_scroller.hadjustment());
 
+        // Re-fit the columns when the viewport width changes (window/pane resize):
+        // the scroller's hadjustment `page-size` *is* the viewport width. (Setting
+        // column widths changes `upper`, not `page-size`, so there's no feedback.)
+        {
+            let input = sender.input_sender().clone();
+            widgets
+                .columns_scroller
+                .hadjustment()
+                .connect_notify_local(Some("page-size"), move |_, _| {
+                    let _ = input.send(AppMsg::ColumnsViewportChanged);
+                });
+        }
+
         // Without a terminal/console, the powerline sits below the columns.
         #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
         widgets.outer.append(&model.powerline.widget);
@@ -1855,6 +1855,9 @@ impl SimpleComponent for App {
                     }
                 }
                 self.nav.path.truncate(depth);
+                // Re-fit the columns to the new count (drill widened the stack, or a
+                // collapse narrowed it).
+                self.resize_columns();
 
                 // A directory opens a new column (or keeps the open one), a file
                 // keeps its parent column as deepest.
@@ -1959,13 +1962,13 @@ impl SimpleComponent for App {
             }
 
             AppMsg::NavigateTo(path) => {
-                // A jump (favourite / breadcrumb segment): reveal the trail, so the
-                // directories leading to the destination are in view, not scrolled off.
-                // Deliberately *don't* focus the deepest column: focusing it makes the
-                // scroller auto-scroll right to it, which fought the trail scroll
-                // (the unreliable "works once, not twice"). A mouse jump leaves focus
-                // where it is.
-                self.jump_to(&path, &sender);
+                // A jump (favourite / breadcrumb segment) reveals the destination
+                // (deepest), with its near-context filling leftward — so you land
+                // *seeing* the place you jumped to. Deliberately *don't* focus the
+                // deepest column: focusing it makes the scroller auto-scroll to it on
+                // its own, which raced the reveal (the unreliable "works once, not
+                // twice"). A mouse jump leaves focus where it is.
+                self.go_to(&path, &sender);
                 self.preview.emit(PreviewMsg::Hide);
                 #[cfg(feature = "terminal")]
                 self.terminal.set_directory(&path);
@@ -2317,6 +2320,8 @@ impl SimpleComponent for App {
 
             // A column's empty space was clicked: drop everything to its right and
             // clear the action target (the column itself stays, with no selection).
+            AppMsg::ColumnsViewportChanged => self.resize_columns(),
+
             AppMsg::ColumnDeselected { index } => {
                 {
                     let mut guard = self.columns.guard();
@@ -2326,6 +2331,8 @@ impl SimpleComponent for App {
                 }
                 self.nav.path.truncate(index + 1);
                 self.nav.focused = index;
+                // Fewer columns now → re-fit them wider.
+                self.resize_columns();
                 #[cfg(feature = "console")]
                 self.selection.borrow_mut().clear();
                 #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]

@@ -50,23 +50,23 @@ porting Pantheon's Vala/GTK3.
   rows sliding under it isn't a hover).
 - `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
   appends the next column (for a directory) or a **preview pane** (for a file).
-- Container is a horizontally-scrolling `GtkScrolledWindow` with a **default column width +
-  auto-scroll** to keep the active and preview columns visible — the standard fix for the
-  Miller-columns "deep nesting → narrow columns" failure mode. Each column is **resizable**: drag
-  the thin handle on its right edge (which also carries the inter-column separator), or
-  **double-click** it to fit the column to its content.
+- Container is a horizontally-scrolling `GtkScrolledWindow`. Columns **auto-fit the window**: each
+  is `viewport / n` clamped to `[140 px, 240 px]`, so a few columns sit at the default width and more
+  shrink to share the width — the stack only scrolls once even the floor won't fit (the default is
+  calibrated so ~4 columns fill a half-screen window). A column can still be **resized** by dragging
+  the thin handle on its right edge (which carries the inter-column separator) or **double-clicked**
+  to fit its content; that override lasts until the next auto-fit (a navigation or window resize).
 
 **Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
 feature), a **slim, full-height** strip down the left of the content area, holds folder
 shortcuts — click one to **jump there**, right-click to remove. Icons are dimmed at rest
-(it's chrome) and brighten on hover; the favourite **containing the current location** is
-shown full-strength with an accent. It starts with **Home** and **Trash**, is grown by the
-rail's bottom **"+"** (favourite the current folder) or **"Add to Favourites"** (a directory's
-right-click menu) — both open an **icon picker** drawn from the app's own symbolic icon set —
-and **persists** across sessions (tab-separated lines under the XDG config dir). Clicking a
-favourite is a **jump**: it reveals the *trail* (scrolls so the leading directories are in view)
-rather than scrolling hard right to the deepest column. A favourite is just a saved jump target
-in the one tree.
+(it's chrome) and brighten on hover; the favourite **whose folder you're currently in** is
+shown full-strength with an accent (exact match, not an ancestor). It starts with **Home** and
+**Trash**, is grown by the rail's bottom **"+"** (favourite the current folder) or **"Add to
+Favourites"** (a directory's right-click menu) — both open an **icon picker** drawn from the app's
+own symbolic icon set — and **persists** across sessions (tab-separated lines under the XDG config
+dir). Clicking a favourite reveals the **destination** (the deepest column, with its near-context
+filling leftward); a favourite is just a saved jump target in the one tree.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable
