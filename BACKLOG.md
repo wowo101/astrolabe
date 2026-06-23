@@ -4,14 +4,6 @@ Tracked work not yet done. Rationale for each lives in `LOG.md` (dated entries);
 `README.md` is the current state, `DESIGN.md` the principles. Roughly priority-ordered
 within each group. Surfaced by the post-feature code review (2026-06-23).
 
-## Performance / robustness
-
-- [ ] **Render PDF off the main thread.** `render_pdf_first_page` (`src/preview.rs`) runs
-  poppler + cairo synchronously on the UI thread. It's size-capped (`MAX_PDF_BYTES = 100 MB`),
-  but a complex in-cap PDF still janks on selection (and arrow-keying through a folder of PDFs
-  renders each). Move to a worker thread/async with a "rendering…" placeholder. — see LOG
-  "PDF size cap + preview inset retry".
-
 ## Maintainability
 
 - [ ] **Dedup preview/column helpers.** (a) Extract `show_texture(&self, &Texture)` — the image

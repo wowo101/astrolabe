@@ -22,9 +22,9 @@ const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// but on GTK ≥ 4.20 image decoding runs in glycin's sandboxed, memory-limited
 /// loader, which is the backstop for those.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-/// Don't render PDFs past this size — poppler renders synchronously on the main
-/// thread, so a huge/hostile document would freeze the UI (over the cap, the icon
-/// shows instead). Rendering off-thread is a tracked follow-up.
+/// Don't render PDFs past this size. The render now runs on a worker thread (so it
+/// can't freeze the UI), but a giant document would still spend real CPU/memory
+/// decoding only to fill the preview pane — over the cap the icon shows instead.
 #[cfg(feature = "pdf")]
 const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
 /// Content inset, matching the columns' list padding.
@@ -38,6 +38,10 @@ pub struct Preview {
     image_scroll: gtk::ScrolledWindow,
     /// Current image zoom (1.0 = fit). Reset on each new image.
     zoom: Rc<Cell<f64>>,
+    /// Bumped on every `render`; an off-thread render (PDF) checks it on completion
+    /// and discards its result if the selection has since changed (so arrow-keying
+    /// through a folder of PDFs never shows a stale page).
+    render_gen: Rc<Cell<u64>>,
     icon: gtk::Image,
     #[cfg(feature = "syntax")]
     source_buffer: sourceview5::Buffer,
@@ -187,6 +191,21 @@ impl SimpleComponent for Preview {
         icon.add_css_class("dim-label");
         stack.add_named(&icon, Some("none"));
 
+        // Loading page: a centred spinner + label, shown while an off-thread render
+        // (PDF) is in flight. Centred, so the floating metadata panel can't occlude
+        // it (no inset needed). The spinner animates only while this page is mapped.
+        let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        loading.set_halign(gtk::Align::Center);
+        loading.set_valign(gtk::Align::Center);
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(32, 32);
+        spinner.set_spinning(true);
+        let loading_label = gtk::Label::new(Some("Rendering…"));
+        loading_label.add_css_class("dim-label");
+        loading.append(&spinner);
+        loading.append(&loading_label);
+        stack.add_named(&loading, Some("loading"));
+
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
@@ -249,6 +268,7 @@ impl SimpleComponent for Preview {
             picture,
             image_scroll,
             zoom,
+            render_gen: Rc::new(Cell::new(0)),
             icon,
             #[cfg(feature = "syntax")]
             source_buffer,
@@ -320,6 +340,10 @@ impl Preview {
     }
 
     fn render(&self, file: &gio::File) {
+        // Invalidate any in-flight off-thread render (a previous PDF): its
+        // completion handler compares this against the value it captured.
+        self.render_gen.set(self.render_gen.get().wrapping_add(1));
+
         let info = file
             .query_info(
                 "standard::content-type,standard::size,standard::display-name,standard::icon,time::modified,time::created",
@@ -374,11 +398,44 @@ impl Preview {
         }
         #[cfg(feature = "pdf")]
         if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
-            if let Some(texture) = render_pdf_first_page(file) {
-                self.picture.set_paintable(Some(&texture));
-                self.zoom.set(1.0);
-                self.picture.set_size_request(-1, -1);
-                self.stack.set_visible_child_name("image");
+            if let Some(path) = file.path() {
+                // poppler renders synchronously on the CPU; doing it on the UI
+                // thread janks selection (worse: arrow-keying through a folder of
+                // PDFs renders each in turn). Show a spinner now and render the
+                // pixels on a worker thread, building the texture back on the main
+                // thread. A generation guard drops the result if the selection
+                // changed meanwhile.
+                self.stack.set_visible_child_name("loading");
+                let gen = self.render_gen.get();
+                let handle = gio::spawn_blocking(move || render_pdf_pixels(&path));
+                let picture = self.picture.clone();
+                let stack = self.stack.clone();
+                let zoom = self.zoom.clone();
+                let icon = self.icon.clone();
+                let render_gen = self.render_gen.clone();
+                let gicon = info.as_ref().and_then(|i| i.icon());
+                gtk::glib::spawn_future_local(async move {
+                    let pixels = handle.await.ok().flatten();
+                    // Superseded by a newer selection → discard.
+                    if render_gen.get() != gen {
+                        return;
+                    }
+                    match pixels {
+                        Some(px) => {
+                            picture.set_paintable(Some(&pdf_texture(px)));
+                            zoom.set(1.0);
+                            picture.set_size_request(-1, -1);
+                            stack.set_visible_child_name("image");
+                        }
+                        None => {
+                            // Not a renderable PDF (encrypted, broken) → icon.
+                            if let Some(gicon) = gicon {
+                                icon.set_from_gicon(&gicon);
+                            }
+                            stack.set_visible_child_name("none");
+                        }
+                    }
+                });
                 return;
             }
         }
@@ -522,14 +579,25 @@ fn apply_content_inset(
     }
 }
 
-/// Render a PDF's first page to a texture for the (zoomable) image preview. The
+/// A PDF's first page rendered to raw BGRA pixels — everything needed to build a
+/// `gdk::Texture`, but only `Send` data (no GTK/poppler objects), so it can cross
+/// back from a worker thread.
+#[cfg(feature = "pdf")]
+struct PdfPixels {
+    data: Vec<u8>,
+    width: i32,
+    height: i32,
+    stride: usize,
+}
+
+/// Render a PDF's first page to raw pixels (poppler + cairo only — CPU work, no
+/// GTK objects), so this can run on a worker thread via `gio::spawn_blocking`. The
 /// render scale targets ~1600px on the long edge — crisp without an outsized
 /// surface. `None` on any failure (not a PDF, encrypted, broken) → icon fallback.
 #[cfg(feature = "pdf")]
-fn render_pdf_first_page(file: &gio::File) -> Option<gtk::gdk::Texture> {
+fn render_pdf_pixels(path: &std::path::Path) -> Option<PdfPixels> {
     use gtk::cairo;
-    let path = file.path()?;
-    let doc = poppler::PopplerDocument::new_from_file(&path, None).ok()?;
+    let doc = poppler::PopplerDocument::new_from_file(path, None).ok()?;
     let page = doc.get_page(0)?;
     let (w, h) = page.get_size();
     if w <= 0.0 || h <= 0.0 {
@@ -548,19 +616,30 @@ fn render_pdf_first_page(file: &gio::File) -> Option<gtk::gdk::Texture> {
     surface.flush();
     let stride = surface.stride() as usize;
     let data = surface.data().ok()?;
-    let bytes = gtk::glib::Bytes::from(&data[..]);
+    // Copy the surface bytes into an owned `Vec` so nothing cairo crosses threads.
+    let pixels = data.to_vec();
     drop(data);
-    // cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
-    Some(
-        gtk::gdk::MemoryTexture::new(
-            sw,
-            sh,
-            gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-            &bytes,
-            stride,
-        )
-        .upcast(),
+    Some(PdfPixels {
+        data: pixels,
+        width: sw,
+        height: sh,
+        stride,
+    })
+}
+
+/// Build the (zoomable image-page) texture from rendered pixels. Must run on the
+/// main thread. cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
+#[cfg(feature = "pdf")]
+fn pdf_texture(px: PdfPixels) -> gtk::gdk::Texture {
+    let bytes = gtk::glib::Bytes::from(&px.data[..]);
+    gtk::gdk::MemoryTexture::new(
+        px.width,
+        px.height,
+        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &bytes,
+        px.stride,
     )
+    .upcast()
 }
 
 /// Is this file Markdown (by content type or extension)?

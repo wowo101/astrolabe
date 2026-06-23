@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Render PDF off the main thread (P1: don't jank selection)
+
+The PDF preview rendered poppler + cairo *synchronously on the UI thread*. Size-capped, but an
+in-cap complex document still froze the frame on selection — and arrow-keying through a folder of
+PDFs rendered each one in turn, a sustained stutter. That's a direct P1 (native feel) violation: the
+central interaction (moving the selection) must stay smooth.
+
+Moved the render off-thread, mirroring the treemap's `du` pattern (`gio::spawn_blocking` +
+`glib::spawn_future_local` + a generation guard):
+- **Split the render at the GTK boundary.** `render_pdf_first_page` (built the `gdk::Texture`
+  inline) → `render_pdf_pixels(&Path) -> Option<PdfPixels>` (poppler/cairo only — CPU work,
+  returns owned `Vec<u8>` + dims, no GTK/poppler objects cross the thread) on the worker, and
+  `pdf_texture(PdfPixels)` (builds the `MemoryTexture`) on the main thread. Building the texture from
+  raw bytes on the main thread sidesteps any question of off-thread GTK-object construction.
+- **A spinner placeholder.** A new "loading" stack page (centred spinner + "Rendering…", so the
+  floating metadata panel can't occlude it — no inset needed) shows the instant a PDF is selected;
+  it swaps to the rendered page when the worker returns.
+- **A generation guard kills stale renders.** `render` bumps `render_gen` on every call; the PDF
+  completion handler discards its result if the generation moved on — so arrow-keying never paints a
+  page that's no longer selected (and a failed/encrypted PDF still falls back to the icon).
+
+Honors P1; no principle moved (the design caught up to it). Closes the BACKLOG "render PDF off the
+main thread" item. Verified: type-checks and the suite passes with `console,syntax,treemap,pdf`; the
+worker/spinner interaction itself needs a display + a real PDF to see (not headless-testable).
+
+---
+
 ## 2026-06-23 — Bound the search stdout read (close the last unbounded stage)
 
 The results *model* was re-capped earlier, but the stage before it was still unbounded:
