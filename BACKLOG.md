@@ -1,19 +1,16 @@
 # Backlog — open follow-ups
 
-Tracked work not yet done. Rationale for each lives in `LOG.md` (dated entries);
-`README.md` is the current state, `DESIGN.md` the principles. Roughly priority-ordered
-within each group. Surfaced by the post-feature code review (2026-06-23).
+`README.md` is the current state, `DESIGN.md` the principles, `LOG.md` the dated reasoning.
 
-## Optional / lower
+**The backlog is clear.** The post-review follow-ups (bound the search read, off-thread PDF
+render, the symlink-invariant helper, the dedup helpers, the unified preview inset, the empty
+markdown bullet) are all done, and `libadwaita` theming — the last roadmap piece we chose to
+pursue — has shipped. See `LOG.md` (2026-06-23 entries) for each.
 
-- [ ] **Collapsible JSON tree.** JSON currently previews as pretty-printed + syntax-highlighted
-  text (the minimal-code structural view). A fully collapsible tree (expand/collapse via
-  `GtkTreeListModel` + `ListView`) was deferred as a sizeable widget build — pick up if the
-  interactivity proves worth it.
+Everything else once tracked here or in the roadmap was **deliberately dropped** (recorded in
+`LOG.md`): the collapsible JSON tree (the pretty-printed + highlighted view is enough), Phase-4
+graph navigation over symlinks/tags/relations, bookmarks, the slim/transient shell prompt, the
+1px split-divider trim, kinetic-scroll speedup tuning, thumbnails/icon-theme integration, a
+dedicated "excellent highlighting" pass, in-app sudo elevation, and the full-screen-TUI guard.
 
-## Earlier roadmap items (pre-review, still open)
-
-Tracked in the `README.md` roadmap, not duplicated here: Phase-4 "insightful" features
-(graph navigation over symlinks/tags/relations, bookmarks, richer search), `libadwaita`
-theming, the slim/transient shell prompt, the 1px split-divider trim, and kinetic-scroll
-speedup tuning.
+New work starts from a fresh entry here, or directly in the roadmap.

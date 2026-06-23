@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Scope decision: close out the roadmap, drop the deferred extras
+
+With `libadwaita` theming done, we took stock and decided to **stop here on planned scope**: pursue
+nothing further beyond what's shipped. The roadmap and backlog carried a long tail of "someday"
+ideas; keeping them as open `[ ]` items misrepresents the project's state (it reads as unfinished
+when it's actually at a deliberate resting point). So they're **dropped**, not deferred — removed
+from the `README.md` roadmap (which is *current state*, no rejected paths) and recorded here:
+
+- **Phase 4 graph navigation** (follow symlinks/tags/relations as columns) and **bookmarks** — the
+  most ambitious "beyond trees" ideas; interesting, but not worth the build against current value.
+  (Search, the third "beyond trees" item, *did* ship as the Phase-6 results view.)
+- **Slim/transient shell prompt** — already obsolete once the console input became the prompt and
+  the powerline carried the path; just never struck from the list.
+- **Polish tail**: thumbnails / icon-theme integration, a dedicated "excellent highlighting" pass,
+  the 1px-hairline divider trim, kinetic-speedup tuning, overscroll bounce (already dropped).
+- **Collapsible JSON tree** — the pretty-printed + syntax-highlighted view is the intended
+  structural preview; a full `GtkTreeListModel` tree isn't worth the widget build.
+- **In-app sudo elevation** of actions and the **no-full-screen-TUI guard** — the padlock already
+  surfaces write permission; elevation and a TUI guard are scope we're choosing not to take on.
+
+Also tidied two stale checkboxes to match reality: the `euclio/fm` fork-vs-build decision (resolved:
+build fresh + borrow) and Phase 6's header ("in progress" → complete; share-via was dropped earlier).
+`BACKLOG.md` now reads as **clear**. This is the *experience → abstraction* loop applied to scope
+itself: the project is at reflective equilibrium, and the docs should say so.
+
+---
+
 ## 2026-06-23 — libadwaita theming: a proper Adwaita application foundation
 
 The app already *used* Adwaita widgets (`adw::ApplicationWindow`, `adw::HeaderBar`), `StyleManager`

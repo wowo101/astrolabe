@@ -4,15 +4,16 @@ A sleek & native-feeling **Miller-column file navigator** (macOS Finder "column 
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phases 0–6 implemented (Phase 4 "insightful" extras are the open frontier). A
+> **Status:** Phases 0–6 implemented; the planned roadmap is complete (the remaining "insightful"
+> extras — graph navigation, bookmarks — were deliberately **dropped**). A
 > GTK4/Rust Miller-column navigator with: keyboard (arrows + `hjkl`) and mouse navigation; a rich
 > file preview (image with pinch-zoom, PDF, rendered Markdown, pretty-printed JSON, broad-language
 > syntax highlighting) with a floating metadata panel; a chat-style **command surface** (the
 > `console` feature) with live autocomplete, history recall, and a search→results pane whose hits
 > also **badge the columns**; a co-visible **treemap** disk-usage view; symlink awareness; and an
 > optional embedded **terminal** (the alternative `terminal` feature) that matches the user's
-> Ghostty and stays cwd-synced. Open work is in [`BACKLOG.md`](./BACKLOG.md). This file is the
-> *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
+> Ghostty and stays cwd-synced. Small remaining ideas are in [`BACKLOG.md`](./BACKLOG.md). This file
+> is the *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
 > [`LOG.md`](./LOG.md) for the reasoning.
 
 ## What it is
@@ -123,9 +124,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] Embed a VTE4 terminal with **bidirectional cwd sync** (browse ⇄ shell), behind the
       `terminal` feature. Builds, renders, sync wired (verified via niri screenshot).
 - [x] **Native kinetic scroll feel on Wayland confirmed good** (the thing that set GPUI
-      aside) → the GTK4 bet is validated. Polish deferred to Phase 3: kinetic speedup, and a
-      macOS-style overscroll bounce.
-- [ ] Decide fork vs. build-fresh on `euclio/fm` (currently build-fresh + borrow).
+      aside) → the GTK4 bet is validated.
+- [x] **Decided: build fresh, borrowing from `euclio/fm`** (not a fork).
 
 **Phase 1 — Core column navigator (MVP)**
 - [x] Horizontal column stack: select → truncate-right → append next column. Re-selecting the
@@ -178,31 +178,25 @@ logic only (path chains, config parsing, formatting), no display server needed.
       shell. (Below the columns when there's no terminal.) Each segment shows its **full path** as a
       tooltip and **copies that path on right-click** (any depth — the deepest is the current dir),
       confirmed by a transient "Copied" flash.
-- [ ] Slim + transient prompt: drop the path from the live shell prompt (breadcrumb is the path)
-      while a transient prompt bakes it into scrollback so history keeps per-command context.
-      Opt-in; injects Starship config.
 
 **Phase 3 — Polish & feel**
 - [x] **Ownership / sudo awareness**: items the current user can't write show a **padlock** in the
       browser (via gio `access::can-write`) — a heads-up that operations will need elevated rights.
 - [x] The map's **bottom corners are rounded** to match the window (radius from niri's
       `geometry-corner-radius`, else 12px).
-- [ ] Thumbnails, icon-theme integration, richer preview/metadata.
-- [ ] Preview: **pinch-to-zoom** for images (and other zoomable media).
-- [ ] Structural preview (beyond highlighting): rendered Markdown, collapsible JSON tree.
-- [ ] **Excellent** preview syntax highlighting — a deliberate differentiator (broad language
-      coverage, accurate themes); worth a dedicated pass beyond the current GtkSourceView default.
 - [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
       base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
       `@accent_*` — resolve and the system **accent** flows in), with the colour scheme **forced
       dark** to match Ghostty via `StyleManager`.
-- [ ] Split divider still reads a touch thick — trim further toward a true 1px hairline.
-- [ ] Scroll feel: tune kinetic speedup. (Overscroll **bounce** is **dropped for now** — a
-      deliberate scope call; revisit if the column-stack edges start to feel dead.)
+
+(Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
+preview bullet. Other once-listed polish — thumbnails/icon-theme, a dedicated "excellent
+highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is **dropped**; see
+`LOG.md`.)
 
 **Phase 4 — "insightful" features**
-- [ ] Beyond trees: follow symlinks/tags/relations as columns (Miller columns generalize to
-      graphs), search, bookmarks.
+- [x] **Search** shipped as the Phase-6 search→results view. The rest of "beyond trees" —
+      following symlinks/tags/relations as graph columns, bookmarks — is **dropped** (see `LOG.md`).
 - [x] Navigation history: **back/forward** buttons (in the actions bar — see Phase 6).
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
@@ -270,9 +264,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       keeping the current dir), scrolling only as a fallback, so it never grows the window; **hovering
       a segment highlights that directory in the columns and map** (cross-modal hover).
 - [x] Results into the browser — **match badges + matched-file highlight** on the columns.
-- [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
-**Phase 6 — Acting on objects** (in progress)
+**Phase 6 — Acting on objects**
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation), with
       **`< >` back/forward navigation** at the leftmost. Its icon buttons are one step smaller than
@@ -353,7 +346,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **Syntax highlighting** in the input: with `syntax`, the command line is a `GtkSourceView` with
       the shell language + the app's dark scheme (plain `TextView` fallback otherwise). Ghost text is
       forced to stay dim above the highlighting (top tag priority).
-- [ ] **Ownership/sudo**: actions check the padlock state (already surfaced) and elevate when needed.
+
+(Once-listed but **dropped**: in-app sudo *elevation* of actions — the padlock already surfaces
+write permission; a full-screen-TUI guard for the console. See `LOG.md`.)
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**
