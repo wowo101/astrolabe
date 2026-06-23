@@ -123,6 +123,14 @@
     margin: 4px 2px;
     background-color: alpha(currentColor, 0.15);
 }
+/* The action-bar icon buttons, one step smaller (matching the view toggles):
+   smaller symbolic icon + tighter padding, min-size released to fit. */
+.action-bar button {
+    min-height: 0;
+    min-width: 0;
+    padding: 4px;
+    -gtk-icon-size: 14px;
+}
 /* The view toggles (history / treemap / show-hidden) — standard linked toggles,
    one step smaller than default header buttons: smaller symbolic icon and tighter
    padding (min-size released so the button shrinks to fit). */

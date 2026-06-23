@@ -259,7 +259,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 **Phase 6 — Acting on objects** (in progress)
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation), with
-      **`< >` back/forward navigation** at the leftmost. Back/forward walk a per-session history of
+      **`< >` back/forward navigation** at the leftmost. Its icon buttons are one step smaller than
+      default header buttons (matching the view toggles). Back/forward walk a per-session history of
       visited locations (a new visit truncates the forward branch, browser-style); buttons
       enable/disable with the history position. The **view toggles** are a linked icon group on the
       right of the header bar (one step smaller than default header buttons), ordered to mirror the

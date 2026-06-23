@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Action-bar icons one step smaller
+
+Shrunk the leftmost header buttons (nav + object actions) to match the view toggles: 14px symbolic
+icon + tight padding, min-size released (`.action-bar button`). The two header groups now read at
+the same lighter weight.
+
+---
+
 ## 2026-06-22 — Fix: preview crash (GtkTextView validate_onscreen abort)
 
 Running the app and selecting a text file aborted hard:
