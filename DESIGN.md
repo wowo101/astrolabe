@@ -205,11 +205,11 @@ cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it).
 its default handler — the OS owns "what opens this." Renaming a selected file is a *delayed* single
 click that a double-click cancels (the Finder model), so the two don't collide.
 
-*Status:* **in progress** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
+*Status:* **implemented** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
 (mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
 recycler is undisturbed; Enter → `mv`), **create folder** (`mkdir` → inline-rename the new row when
 the monitor delivers it), and **drag & drop** (drop onto a dir row, or a column's empty space, → `mv`,
-or `cp -r` with Alt; multi-item via the selection — the direct-manipulation twin of cut/paste). Every
+or `cp -r` with Ctrl; multi-item via the selection — the direct-manipulation twin of cut/paste). Every
 action is also reachable from a **right-click context menu** (object actions on the row, Paste when a
 set is held, New Folder always) that routes through the *same* `AppMsg::Action*` — one action path, three
 surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then

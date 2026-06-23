@@ -4,13 +4,16 @@ A sleek & native-feeling **Miller-column file navigator** (macOS Finder "column 
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
 of the machine, not to be a full file-operations manager.
 
-> **Status:** Phases 0–1 done. A GTK4/Rust Miller-column navigator: keyboard (arrows + `hjkl`)
-> and mouse navigation, a file preview pane (image / syntax-highlighted text / metadata), and an optional embedded
-> terminal that matches the user's Ghostty, starts at a clean fish prompt, and stays cwd-synced
-> both ways (incremental, path highlighted, won't clobber typing) in a resizable split. Next:
-> Phase 2 leftovers (terminal "catch up", `TerminalBackend` trait) and Phase 3 polish. This file
-> is the *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
-> [`LOG.md`](./LOG.md) for the reasoning and history.
+> **Status:** Phases 0–6 implemented (Phase 4 "insightful" extras are the open frontier). A
+> GTK4/Rust Miller-column navigator with: keyboard (arrows + `hjkl`) and mouse navigation; a rich
+> file preview (image with pinch-zoom, PDF, rendered Markdown, pretty-printed JSON, broad-language
+> syntax highlighting) with a floating metadata panel; a chat-style **command surface** (the
+> `console` feature) with live autocomplete, history recall, and a search→results pane whose hits
+> also **badge the columns**; a co-visible **treemap** disk-usage view; symlink awareness; and an
+> optional embedded **terminal** (the alternative `terminal` feature) that matches the user's
+> Ghostty and stays cwd-synced. Open: Phase-4 insight features (graph navigation, bookmarks) and the
+> polish/cleanups tracked in `LOG.md`. This file is the *current state*; see
+> [`DESIGN.md`](./DESIGN.md) for the design principles and [`LOG.md`](./LOG.md) for the reasoning.
 
 ## What it is
 
@@ -304,7 +307,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       bar. Right-click targets the row without navigating into it.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
-- [ ] **Quality-of-life**: **"share via"** (postponed).
+- [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).
 - [x] **Search → results view** (`results.rs`): a recognised search on the command line —
       `grep`/`rg`/`find`/`fd`, or a `glob <pattern>` convenience (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +

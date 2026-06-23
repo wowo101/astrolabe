@@ -239,7 +239,7 @@ pub enum AppMsg {
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
-    /// Paths were drag-and-dropped onto a directory — move (or copy, with Alt).
+    /// Paths were drag-and-dropped onto a directory — move (or copy, with Ctrl).
     #[cfg(feature = "console")]
     ColumnDropped {
         srcs: Vec<PathBuf>,

@@ -176,7 +176,7 @@ pub enum ColumnOutput {
     /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
     #[cfg(feature = "console")]
     Renamed { old_path: PathBuf, new_name: String },
-    /// Paths were dropped (drag & drop) onto `dest` (a directory). `copy` (Alt)
+    /// Paths were dropped (drag & drop) onto `dest` (a directory). `copy` (Ctrl)
     /// copies instead of moving.
     #[cfg(feature = "console")]
     Dropped {
@@ -498,7 +498,7 @@ impl FactoryComponent for Column {
 
             // Drag & drop: drag a row (or the whole selection it belongs to) out as
             // newline-joined paths; accept a drop into this row when it's a
-            // directory, else into the column's directory. Alt = copy.
+            // directory, else into the column's directory. Ctrl = copy.
             #[cfg(feature = "console")]
             {
                 let drag = gtk::DragSource::new();

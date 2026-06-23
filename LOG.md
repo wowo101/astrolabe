@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Doc reconciliation (review findings #4/#5)
+
+The review found the docs out of sync after ~20 commits advanced the project through Phase 6:
+- README's top **Status** block still said "Phases 0–1 done … Next: Phase 2 leftovers" — rewrote it
+  to the current state (Phases 0–6 implemented; rich preview, console + search badges, treemap,
+  symlinks, terminal; Phase-4 insight features the open frontier).
+- DESIGN's Phase-6 paragraph said "**Status: in progress**" while its closing line said "Phase 6 is
+  complete" — set the status to **implemented**.
+- **share-via** was "complete (dropped)" in DESIGN but an open "[ ] (postponed)" item in README —
+  reconciled to **dropped** in both.
+- Fixed a stale **Alt → Ctrl** drag-copy modifier in DESIGN and three code comments (the code uses
+  `CONTROL_MASK`; the comments predated the Alt→Ctrl switch).
+
+---
+
 ## 2026-06-23 — Code-review fixes: PDF size cap + preview inset retry on map
 
 Two preview robustness fixes from the review:
