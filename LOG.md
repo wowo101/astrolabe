@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Dedup preview/column helpers (review #3)
+
+Three duplications the review flagged, each a latent bug rather than mere noise:
+- **`show_texture`** (`preview.rs`). The image and PDF branches both did `set_paintable` +
+  `zoom.set(1.0)` + `set_size_request(-1, -1)` + `set_visible_child_name("image")`. Extracted one
+  helper; it takes the widgets (not `&self`) because the PDF path calls it from its worker-completion
+  closure, which holds clones.
+- **`extension_of`** (`preview.rs`). `is_markdown`/`is_json` repeated the `basename → extension →
+  ascii-lowercase → to_str` shape. One helper now returns the lowercased extension; both predicates
+  read it.
+- **`row_widgets`** (`column.rs`) — the important one. The row's positional sibling-walk
+  (icon · name stack · lock · badge · arrow) was open-coded in `bind`, `name_stack`, *and*
+  `row_badge`. Three independent copies meant reordering a row child would silently break badge
+  refresh while `bind` still worked. Collapsed to a single `RowWidgets` resolver that all three read
+  through, so the layout assumption lives in exactly one walk.
+
+Pure refactor; builds on base / `console,syntax,treemap,pdf` / `terminal,syntax`, suite green. Closes
+the BACKLOG dedup item.
+
+---
+
 ## 2026-06-23 — Encode the type-follows-the-link invariant in one helper
 
 Nine sites across `column.rs` open-coded `info.file_type() == FileType::Directory` (drill arrow,

@@ -362,10 +362,7 @@ impl Preview {
         let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
         if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
-                self.picture.set_paintable(Some(&texture));
-                self.zoom.set(1.0); // a new image starts fit-to-view
-                self.picture.set_size_request(-1, -1);
-                self.stack.set_visible_child_name("image");
+                show_texture(&self.picture, &self.zoom, &self.stack, &texture);
                 return;
             }
         }
@@ -422,10 +419,7 @@ impl Preview {
                     }
                     match pixels {
                         Some(px) => {
-                            picture.set_paintable(Some(&pdf_texture(px)));
-                            zoom.set(1.0);
-                            picture.set_size_request(-1, -1);
-                            stack.set_visible_child_name("image");
+                            show_texture(&picture, &zoom, &stack, &pdf_texture(px));
                         }
                         None => {
                             // Not a renderable PDF (encrypted, broken) → icon.
@@ -642,23 +636,41 @@ fn pdf_texture(px: PdfPixels) -> gtk::gdk::Texture {
     .upcast()
 }
 
+/// Show `texture` on the zoomable image page, reset to fit. Shared by the image
+/// and PDF render paths; the latter calls it from its worker-completion closure,
+/// which holds widget clones rather than `&self`, so this takes the widgets.
+fn show_texture(
+    picture: &gtk::Picture,
+    zoom: &Rc<Cell<f64>>,
+    stack: &gtk::Stack,
+    texture: &gtk::gdk::Texture,
+) {
+    picture.set_paintable(Some(texture));
+    zoom.set(1.0); // a new image starts fit-to-view
+    picture.set_size_request(-1, -1);
+    stack.set_visible_child_name("image");
+}
+
+/// A file's lowercased extension, if any (`README.MD` → `md`).
+fn extension_of(file: &gio::File) -> Option<String> {
+    let name = file.basename()?;
+    let ext = name.extension()?.to_ascii_lowercase();
+    ext.to_str().map(str::to_owned)
+}
+
 /// Is this file Markdown (by content type or extension)?
 fn is_markdown(content_type: &str, file: &gio::File) -> bool {
     content_type == "text/markdown"
-        || file
-            .basename()
-            .and_then(|b| b.extension().map(|e| e.to_ascii_lowercase()))
-            .is_some_and(|e| matches!(e.to_str(), Some("md" | "markdown" | "mdown" | "mkd")))
+        || extension_of(file)
+            .as_deref()
+            .is_some_and(|e| matches!(e, "md" | "markdown" | "mdown" | "mkd"))
 }
 
 /// Is this file JSON (by content type or extension)?
 fn is_json(content_type: &str, file: &gio::File) -> bool {
     content_type == "application/json"
         || content_type.ends_with("+json")
-        || file
-            .basename()
-            .and_then(|b| b.extension().map(|e| e.to_ascii_lowercase()))
-            .is_some_and(|e| e.to_str() == Some("json"))
+        || extension_of(file).as_deref() == Some("json")
 }
 
 /// Pretty-print JSON for a structural preview (indented, then syntax-highlighted

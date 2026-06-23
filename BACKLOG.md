@@ -6,14 +6,6 @@ within each group. Surfaced by the post-feature code review (2026-06-23).
 
 ## Maintainability
 
-- [ ] **Dedup preview/column helpers.** (a) Extract `show_texture(&self, &Texture)` — the image
-  and PDF branches duplicate `set_paintable` + `zoom.set(1.0)` + `set_size_request(-1,-1)` +
-  `set_visible_child_name("image")`. (b) Extract an extension helper for `is_markdown`/`is_json`
-  (same `basename → extension → lowercase` shape). (c) Extract **one** row child-navigation
-  helper shared by `column.rs` `bind` and `row_badge` — the positional sibling-walk is duplicated
-  and silently breaks badge refresh if a row child is reordered. (Optionally: a small
-  previewer-handler list if more file types land.)
-
 - [ ] **Unify the preview floating-panel inset.** `apply_content_inset` (`src/preview.rs`)
   reserves the panel's height three times — `text_view.top_margin`, `icon.margin_top`
   (`panel + PAD*2`), `image.margin_top` (`panel + PAD`) — with drifting constants; a new preview

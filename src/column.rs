@@ -586,15 +586,17 @@ impl FactoryComponent for Column {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
             let row = item.child().and_downcast::<gtk::Box>().unwrap();
-            let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
-            let name_stack = icon.next_sibling().and_downcast::<gtk::Stack>().unwrap();
+            let RowWidgets {
+                icon,
+                name_stack,
+                lock,
+                badge,
+                arrow,
+            } = row_widgets(&row).unwrap();
             let label = name_stack
                 .child_by_name("view")
                 .and_downcast::<gtk::Label>()
                 .unwrap();
-            let lock = name_stack.next_sibling().and_downcast::<gtk::Image>().unwrap();
-            let badge = lock.next_sibling().and_downcast::<gtk::Label>().unwrap();
-            let arrow = badge.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
             // Always set (icon_for has a fallback) so a recycled row can't keep the
             // previously-bound item's icon.
@@ -1201,12 +1203,38 @@ fn build_context_menu(
     pop
 }
 
-/// The name slot (label↔entry stack) of a row — the second child, after the icon.
-/// Centralised so a row-layout change only updates here.
+/// A bound row's child widgets, in the layout order `setup` builds them: icon ·
+/// name stack (label↔entry) · lock · badge · arrow. The positional sibling-walk
+/// lives **here only** — `bind`, `name_stack`, and `row_badge` all read the row
+/// back through this, so reordering a row child is a one-line change here instead
+/// of three silent breakages elsewhere.
+struct RowWidgets {
+    icon: gtk::Image,
+    name_stack: gtk::Stack,
+    lock: gtk::Image,
+    badge: gtk::Label,
+    arrow: gtk::Image,
+}
+
+fn row_widgets(row: &gtk::Box) -> Option<RowWidgets> {
+    let icon = row.first_child().and_downcast::<gtk::Image>()?;
+    let name_stack = icon.next_sibling().and_downcast::<gtk::Stack>()?;
+    let lock = name_stack.next_sibling().and_downcast::<gtk::Image>()?;
+    let badge = lock.next_sibling().and_downcast::<gtk::Label>()?;
+    let arrow = badge.next_sibling().and_downcast::<gtk::Image>()?;
+    Some(RowWidgets {
+        icon,
+        name_stack,
+        lock,
+        badge,
+        arrow,
+    })
+}
+
+/// The name slot (label↔entry stack) of a row. Reads through [`row_widgets`] so the
+/// layout assumption stays in one place.
 fn name_stack(row: &gtk::Box) -> Option<gtk::Stack> {
-    row.first_child()
-        .and_then(|icon| icon.next_sibling())
-        .and_downcast::<gtk::Stack>()
+    row_widgets(row).map(|w| w.name_stack)
 }
 
 /// Flip a row's name slot to its edit entry, focused, with the name stem
@@ -1340,11 +1368,7 @@ fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
 /// Only the (console-only) `RefreshSearch` path looks it up after binding.
 #[cfg(feature = "console")]
 fn row_badge(row: &gtk::Box) -> Option<gtk::Label> {
-    row.first_child() // icon
-        .and_then(|w| w.next_sibling()) // name_stack
-        .and_then(|w| w.next_sibling()) // lock
-        .and_then(|w| w.next_sibling()) // badge
-        .and_downcast::<gtk::Label>()
+    row_widgets(row).map(|w| w.badge)
 }
 
 /// Reflect the search hits on a row: a badge with the count of matches under a
