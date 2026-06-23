@@ -284,6 +284,20 @@ impl Completer {
         true
     }
 
+    /// Replace the whole input line *without* triggering completion — used for
+    /// history recall (↑/↓), where a popped dropdown would hijack the next arrow
+    /// key. The `applying` guard makes `on_changed` skip the resulting `changed`.
+    pub fn set_line(&self, text: &str) {
+        self.applying.set(true);
+        self.clear_ghost();
+        self.popover.popdown();
+        self.cands.borrow_mut().clear();
+        let buffer = self.view.buffer();
+        buffer.set_text(text);
+        buffer.place_cursor(&buffer.end_iter());
+        self.applying.set(false);
+    }
+
     /// Dismiss any suggestion (Escape, and before submit so ghost text isn't run).
     pub fn dismiss(&self) -> bool {
         let had = self.active();

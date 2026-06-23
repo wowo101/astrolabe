@@ -257,8 +257,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       breadcrumb **collapses from the left with a "…"** when it doesn't fit (root + … + the tail,
       keeping the current dir), scrolling only as a fallback, so it never grows the window; **hovering
       a segment highlights that directory in the columns and map** (cross-modal hover).
-- [x] Results into the browser — **match badges + matched-file highlight** on the columns (done).
-      Still open: a **filter mode** (show only matches + the dirs leading to them) on top of the index.
+- [x] Results into the browser — **match badges + matched-file highlight** on the columns.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
 **Phase 6 — Acting on objects** (in progress)
@@ -333,6 +332,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **History autosuggestion** — the directory's past **typed** commands (not action-issued ones)
       flow through the **same** ghost/dropdown surface: a line you've run before that extends what
       you've typed is offered (most-recent-first), merged ahead of token completions.
+- [x] **Command replay** — **↑** recalls the directory's previous commands (newest first), ready to
+      submit; **↓** walks back toward newer and restores the draft past the newest. (↑/↓ drive the
+      completion dropdown when it's open; recall takes over when it isn't.)
 - [x] **Syntax highlighting** in the input: with `syntax`, the command line is a `GtkSourceView` with
       the shell language + the app's dark scheme (plain `TextView` fallback otherwise). Ghost text is
       forced to stay dim above the highlighting (top tag priority).

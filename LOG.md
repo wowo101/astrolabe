@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Command replay: ↑/↓ recalls the directory's history
+
+↑ in the input now brings back the previous typed command (newest first), ready to submit; ↓ walks
+back toward newer and past the newest restores the live draft. Per-directory (reusing the same
+history that feeds autosuggestion), reset on a directory change and on any edit. ↑/↓ still drive the
+completion dropdown when it's open — recall only kicks in when it isn't.
+
+The fiddly bit was the interaction with completion: setting the recalled line would normally re-pop
+the dropdown, and then the next ↑ would navigate *that* instead of recalling further. Fixed with a
+new `Completer::set_line` that replaces the input under the `applying` guard (so `on_changed`
+skips it) and dismisses any suggestion. The index transitions (↑/↓/draft, clamping at the oldest)
+are a pure `recall_step` fn with unit tests, since the keystroke path is hard to drive in a test.
+
+---
+
 ## 2026-06-23 — Autocomplete dropdown left-aligns with the token
 
 The dropdown still appeared at the line start, not the word being completed — even though

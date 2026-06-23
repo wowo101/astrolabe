@@ -7,7 +7,7 @@
 //! browser). Enter submits; Shift+Enter inserts a newline. Submitted commands
 //! and their output are appended to the transcript.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -46,6 +46,9 @@ pub struct Console {
     /// The input's live completer — dismissed when the directory changes so a
     /// suggestion (esp. a path ghost resolved against the old dir) doesn't linger.
     completer: std::rc::Rc<crate::completion::Completer>,
+    /// Position in the current directory's history while recalling with ↑/↓
+    /// (`None` = at the live draft). Reset on a directory change.
+    recall_idx: Rc<Cell<Option<usize>>>,
     /// Re-run a command (the transcript's per-command repeat button) — same path
     /// as typing it and pressing Enter.
     on_submit: Rc<dyn Fn(String)>,
@@ -145,6 +148,7 @@ impl Console {
         // Live autocompletion: ghost text for one match, a dropdown for several.
         let completer =
             crate::completion::Completer::new(&input, current.clone(), history.clone());
+        let recall_idx: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
         {
             let completer = completer.clone();
             input.buffer().connect_changed(move |_| completer.on_changed());
@@ -156,12 +160,45 @@ impl Console {
         //   ↑/↓     — move the dropdown selection;
         //   Escape  — dismiss the suggestion.
         // Shift+Enter falls through to insert a newline.
+        // History recall (↑/↓ when the completion dropdown isn't showing): bring back
+        // the current directory's previous typed commands, newest first, ready to
+        // submit. `Down` past the newest restores the (empty) draft. Setting the
+        // line goes through `completer.set_line` so it doesn't pop a dropdown that
+        // would hijack the next arrow key.
+        let recall = {
+            let history = history.clone();
+            let current = current.clone();
+            let completer = completer.clone();
+            let recall_idx = recall_idx.clone();
+            move |delta: i32| -> bool {
+                let Some(dir) = current.borrow().clone() else {
+                    return false;
+                };
+                let lines = match history.borrow().get(&dir) {
+                    Some(l) if !l.is_empty() => l.clone(),
+                    _ => return false,
+                };
+                // Drop a stale index (e.g. carried from another directory).
+                let cur = recall_idx.get().filter(|&i| i < lines.len());
+                match recall_step(delta < 0, cur, lines.len()) {
+                    RecallStep::Stay => false,
+                    RecallStep::Go(idx) => {
+                        recall_idx.set(idx);
+                        let text = idx.and_then(|i| lines.get(i).cloned()).unwrap_or_default();
+                        completer.set_line(&text);
+                        true
+                    }
+                }
+            }
+        };
+
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let buffer = input.buffer();
             let completer = completer.clone();
             let on_submit = on_submit.clone();
+            let recall_idx = recall_idx.clone();
             keys.connect_key_pressed(move |_, keyval, _, state| match keyval {
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if !state.contains(gdk::ModifierType::SHIFT_MASK) =>
@@ -175,6 +212,7 @@ impl Console {
                     let (start, end) = buffer.bounds();
                     let text = buffer.text(&start, &end, false).trim().to_string();
                     buffer.set_text("");
+                    recall_idx.set(None);
                     if !text.is_empty() {
                         on_submit(text);
                     }
@@ -183,10 +221,17 @@ impl Console {
                 gdk::Key::Tab | gdk::Key::ISO_Left_Tab if completer.accept() => {
                     glib::Propagation::Stop
                 }
+                // ↑/↓ drive the dropdown if it's open, otherwise recall history.
                 gdk::Key::Down if completer.move_selection(1) => glib::Propagation::Stop,
                 gdk::Key::Up if completer.move_selection(-1) => glib::Propagation::Stop,
+                gdk::Key::Up if recall(-1) => glib::Propagation::Stop,
+                gdk::Key::Down if recall(1) => glib::Propagation::Stop,
                 gdk::Key::Escape if completer.dismiss() => glib::Propagation::Stop,
-                _ => glib::Propagation::Proceed,
+                _ => {
+                    // Any other key is editing → leave the recall chain.
+                    recall_idx.set(None);
+                    glib::Propagation::Proceed
+                }
             });
         }
         input.add_controller(keys);
@@ -212,6 +257,7 @@ impl Console {
             current,
             history,
             completer,
+            recall_idx,
             on_submit,
             spinner,
         }
@@ -255,8 +301,9 @@ impl Console {
             return;
         }
         // The directory changed: drop any in-flight suggestion (a path ghost was
-        // resolved against the old directory).
+        // resolved against the old directory) and reset the history-recall position.
         self.completer.dismiss();
+        self.recall_idx.set(None);
         {
             let mut transcripts = self.transcripts.borrow_mut();
             transcripts
@@ -462,6 +509,31 @@ fn command_entry(command: &str) -> gtk::Widget {
     label.upcast()
 }
 
+/// The outcome of an ↑/↓ history-recall keystroke.
+#[derive(Debug, PartialEq)]
+enum RecallStep {
+    /// Do nothing (↓ already at the live draft, or empty history).
+    Stay,
+    /// Show this position — `None` is the live draft (empty line), `Some(i)` is
+    /// `history[i]` (oldest = 0, newest = `len - 1`).
+    Go(Option<usize>),
+}
+
+/// Where ↑/↓ moves in history. `older` = ↑ (toward older); `cur` is the current
+/// position (`None` = at the live draft); `len` is the history length.
+fn recall_step(older: bool, cur: Option<usize>, len: usize) -> RecallStep {
+    if len == 0 {
+        return RecallStep::Stay;
+    }
+    match (older, cur) {
+        (true, None) => RecallStep::Go(Some(len - 1)),        // ↑ from draft → newest
+        (true, Some(i)) => RecallStep::Go(Some(i.saturating_sub(1))), // ↑ → older (clamp at 0)
+        (false, Some(i)) if i + 1 < len => RecallStep::Go(Some(i + 1)), // ↓ → newer
+        (false, Some(_)) => RecallStep::Go(None),             // ↓ past newest → draft
+        (false, None) => RecallStep::Stay,                    // ↓ at draft → nothing
+    }
+}
+
 /// Strip ANSI/VT escape sequences so captured output reads as plain text.
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -503,7 +575,7 @@ pub fn strip_ansi(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_ansi;
+    use super::{recall_step, strip_ansi, RecallStep};
 
     #[test]
     fn strips_csi_color_codes() {
@@ -513,5 +585,27 @@ mod tests {
     #[test]
     fn leaves_plain_text_untouched() {
         assert_eq!(strip_ansi("plain\nlines\there"), "plain\nlines\there");
+    }
+
+    #[test]
+    fn recall_walks_history_newest_first() {
+        // 3 commands: index 2 is newest. ↑ from draft → newest, then older, clamping at 0.
+        assert_eq!(recall_step(true, None, 3), RecallStep::Go(Some(2)));
+        assert_eq!(recall_step(true, Some(2), 3), RecallStep::Go(Some(1)));
+        assert_eq!(recall_step(true, Some(1), 3), RecallStep::Go(Some(0)));
+        assert_eq!(recall_step(true, Some(0), 3), RecallStep::Go(Some(0))); // clamp at oldest
+    }
+
+    #[test]
+    fn recall_down_returns_to_draft() {
+        assert_eq!(recall_step(false, Some(0), 3), RecallStep::Go(Some(1)));
+        assert_eq!(recall_step(false, Some(2), 3), RecallStep::Go(None)); // newest → draft
+        assert_eq!(recall_step(false, None, 3), RecallStep::Stay); // already at draft
+    }
+
+    #[test]
+    fn recall_empty_history_does_nothing() {
+        assert_eq!(recall_step(true, None, 0), RecallStep::Stay);
+        assert_eq!(recall_step(false, None, 0), RecallStep::Stay);
     }
 }
