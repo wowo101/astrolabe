@@ -230,10 +230,12 @@ deferred (it needs per-command knowledge — a future `carapace`-if-present laye
 but its *output* is a set of paths, so it routes to a **results pane** (between the console and the
 browser) instead of the transcript. The pane is not a Miller column; it's a flat, **virtualised**
 (`GtkListView`) list whose job is to be a **launchpad**: selecting a hit steers the browser to that
-file (directory + selection + preview). Virtualised because a search is unbounded — a
-match-everything grep must fill the pane without a row cap or a freeze (scale is a first-class case
-here too). This keeps the command line as the query interface (P4) while giving results the spatial
-follow-through the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
+file (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
+but virtualisation bounds only the *widgets*, so the *model* is capped (first 5000 rows, with an
+`N of M` note) — a search is unbounded and the parse/store would otherwise allocate per hit (scale
+is a first-class case here too; bounding the upstream stdout read is a tracked follow-up). This
+keeps the command line as the query interface (P4) while giving results the spatial follow-through
+the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
 
 *The results also route **into** the browser, lazily.* While the pane is open, the columns badge
 directories with a count of matches in their subtree and tint matched files — so the hits are

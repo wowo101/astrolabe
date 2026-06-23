@@ -14,6 +14,13 @@ use std::rc::Rc;
 use relm4::gtk::subclass::prelude::*;
 use relm4::gtk::{self, gio, glib, pango, prelude::*};
 
+/// Cap on rows materialised into the model. `GtkListView` virtualises the *widgets*,
+/// but the `ListStore` still holds one `ResultObject` per row, and the parse builds
+/// one `ResultRow` per hit — so a match-everything search would still allocate
+/// millions of objects synchronously. We show the first `MAX_ROWS` and report the
+/// true total. (Bounding the upstream stdout read is a separate follow-up.)
+const MAX_ROWS: usize = 5000;
+
 /// One result: a file, an optional line number (grep), and the matched text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
@@ -182,17 +189,22 @@ impl Results {
         }
     }
 
-    /// Replace the contents with `rows` (paths relative to `base` for display).
-    /// No cap: the `GtkListView` virtualises, so only on-screen rows are built.
-    pub fn set_rows(&self, query: &str, base: &Path, rows: Vec<ResultRow>) {
+    /// Replace the contents with `rows` (paths relative to `base` for display). At
+    /// most `MAX_ROWS` are materialised — the `GtkListView` virtualises the widgets,
+    /// but the model would still hold one object per row — and the title reports the
+    /// true total.
+    pub fn set_rows(&self, query: &str, base: &Path, mut rows: Vec<ResultRow>) {
         *self.base.borrow_mut() = base.to_path_buf();
-        let n = rows.len();
-        self.title.set_text(&format!(
-            "{n} result{} — {}",
-            if n == 1 { "" } else { "s" },
-            query.trim()
-        ));
+        let total = rows.len();
+        let shown = total.min(MAX_ROWS);
+        let count = if total > shown {
+            format!("{shown} of {total} results")
+        } else {
+            format!("{total} result{}", if total == 1 { "" } else { "s" })
+        };
+        self.title.set_text(&format!("{count} — {}", query.trim()));
         self.store.remove_all();
+        rows.truncate(shown);
         let objects: Vec<ResultObject> = rows.into_iter().map(ResultObject::new).collect();
         self.store.extend_from_slice(&objects);
     }

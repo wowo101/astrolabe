@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Code-review fix: re-cap the results model (virtualisation ≠ unbounded)
+
+Review caught a regression from the GtkListView rewrite: I'd removed the 5000-row cap believing
+virtualisation made it unnecessary. It doesn't — virtualisation bounds the *widgets*, not the
+*model*: `set_rows` still allocates a `ResultObject` per row into the `ListStore`, and `parse` builds
+a `ResultRow` per hit, all synchronously on the UI thread. A match-everything search moved the freeze
+from rendering to ingestion. Restored the cap at the model layer (first `MAX_ROWS` = 5000, with an
+`N of M results` note) and corrected the README/DESIGN "no cap" wording. The lesson: a virtualised
+view only fixes the render layer; backpressure on an unbounded data source has to be at the data
+layer. (Bounding the upstream stdout read — `read_stream_to_string` buffering the whole search output
+— is a tracked follow-up.)
+
+---
+
 ## 2026-06-23 — PDF document preview (poppler)
 
 PDFs preview as their rendered first page (behind a `pdf` feature, since it needs the poppler-glib

@@ -310,9 +310,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
       **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob
-      show paths. Being virtualised, it materialises only on-screen rows, so a match-everything
-      search (millions of hits) fills it without a cap or a freeze. **stdout** becomes the list
-      (empty on no matches);
+      show paths. The `GtkListView` virtualises the *widgets* (only on-screen rows are built); the
+      *model* is capped at the first **5000** rows (with an `N of M results` note) so a
+      match-everything search can't allocate millions of objects at ingestion. **stdout** becomes
+      the list (empty on no matches);
       **stderr** (errors) goes to the transcript,
       not the list, and the pane stays closed. The command + a `N results` summary are recorded in the
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
