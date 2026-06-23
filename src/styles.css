@@ -16,9 +16,17 @@
 .column listview {
     padding: 8px;
 }
-/* (Line-height is bumped via child-box margins in column.rs — padding on the
-   `row` node itself breaks GtkListView's virtualization geometry. Zebra
-   pin-striping is deferred: touching the GTK-owned row node crashed the view.) */
+/* Each row's body box (`.row-body`, set in column.rs) owns the line-height as
+   *vertical padding* — inside the box's background, so every row-state highlight
+   below (hover/cut/drop/search), which paints this same box, fills the whole row.
+   Line-height and highlight therefore share one number in one place and can't
+   drift. (Padding goes here, on our box — not on the GTK-owned `row` node, which
+   would break GtkListView's virtualization geometry. Zebra pin-striping is
+   deferred for the same reason: touching the row node crashed the view.) */
+.column listview .row-body {
+    padding-top: 3px;
+    padding-bottom: 3px;
+}
 
 /* Per-column summary header (folders / files / size). */
 .column-header {

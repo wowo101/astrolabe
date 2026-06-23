@@ -287,9 +287,14 @@ impl FactoryComponent for Column {
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            // A little more line-height (on the child box, not the row node).
-            row.set_margin_top(3);
-            row.set_margin_bottom(3);
+            // Line-height lives in CSS as *padding* on this box (`.row-body`), not as
+            // a margin here: padding is inside the box's background, so every
+            // row-state highlight (hover/cut/drop/search), which paints this same
+            // box, fills the full row height automatically — the line-height and the
+            // highlight can't drift apart because there's only one number, in one
+            // place. (Padding on the GTK-managed row node breaks virtualisation;
+            // this box is ours, so its padding is safe.)
+            row.add_css_class("row-body");
             let icon = gtk::Image::new();
             let label = gtk::Label::builder()
                 .ellipsize(pango::EllipsizeMode::Middle)
