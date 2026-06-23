@@ -1197,6 +1197,7 @@ impl SimpleComponent for App {
 
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("utilities-terminal-symbolic");
+            toggle.set_cursor_from_name(Some("pointer"));
             toggle.set_tooltip_text(Some("Toggle command history"));
             let input = sender.input_sender().clone();
             toggle.connect_toggled(move |b| {
@@ -1221,6 +1222,10 @@ impl SimpleComponent for App {
                 b.add_css_class("flat");
                 b.set_tooltip_text(Some(tip));
                 b.set_sensitive(false);
+                // A hand cursor signals "clickable" (GTK doesn't do this for
+                // buttons by default, and CSS has no `cursor`); the hover *highlight*
+                // is in styles.css.
+                b.set_cursor_from_name(Some("pointer"));
                 b
             };
             let wire = |b: &gtk::Button, msg_for: fn() -> AppMsg| {
@@ -1260,6 +1265,7 @@ impl SimpleComponent for App {
 
             action_bar.append(&back);
             action_bar.append(&forward);
+            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
             action_bar.append(&undo);
             action_bar.append(&redo);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -1329,6 +1335,7 @@ impl SimpleComponent for App {
 
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("view-grid-symbolic");
+            toggle.set_cursor_from_name(Some("pointer"));
             toggle.set_tooltip_text(Some("Toggle treemap (disk usage)"));
             let input = sender.input_sender().clone();
             toggle.connect_toggled(move |b| {
@@ -1384,6 +1391,7 @@ impl SimpleComponent for App {
         {
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("view-reveal-symbolic");
+            toggle.set_cursor_from_name(Some("pointer"));
             toggle.set_tooltip_text(Some("Show hidden files"));
             toggle.set_active(true);
             let input = sender.input_sender().clone();
