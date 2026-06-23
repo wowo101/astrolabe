@@ -5,6 +5,15 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Removed stale HANDOFF.md
+
+`HANDOFF.md` (from `52082ea`) was a handoff for two "feel" features — the treemap **zoom animation**
+(since **implemented**, DESIGN P7) and the browser **scroll bounce** (since **dropped**, a
+deliberate scope call). Both subjects are resolved, and open work now lives in `BACKLOG.md`, so the
+doc was obsolete. It was already deleted in the working tree; committed the removal.
+
+---
+
 ## 2026-06-23 — Added BACKLOG.md (durable handover of open follow-ups)
 
 The post-review follow-ups were only in the ephemeral in-session task list, which doesn't survive
