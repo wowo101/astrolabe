@@ -1079,8 +1079,12 @@ impl SimpleComponent for App {
         let mut model = App {
             columns,
             preview,
+            // The browser root is always the system root `/`; the start directory is
+            // reached by navigating there (below). So every location — including a
+            // favourite — is the same single tree, just shown from a different point;
+            // there's no per-session "root" that navigation is confined under.
             nav: NavState {
-                path: vec![root_path.clone()],
+                path: vec![PathBuf::from("/")],
                 focused: 0,
             },
             powerline,
@@ -1160,10 +1164,11 @@ impl SimpleComponent for App {
         let columns_box = model.columns.widget();
         let widgets = view_output!();
 
-        // The leftmost column is the starting directory.
+        // The leftmost column is always the system root `/`; `go_to` (at the end of
+        // init) expands the chain down to the starting directory.
         let show_hidden = model.show_hidden.clone();
         model.columns.guard().push_back(ColumnInit {
-            dir: gio::File::for_path(&root_path),
+            dir: gio::File::for_path("/"),
             show_hidden,
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
@@ -1476,7 +1481,11 @@ impl SimpleComponent for App {
         model.console.input.grab_focus();
         #[cfg(not(feature = "console"))]
         model.columns.send(0, ColumnInput::GrabFocus);
-        model.rebuild_breadcrumb(&sender);
+
+        // Expand from `/` down to the starting directory (builds the intermediate
+        // columns, selects the trail, refreshes the breadcrumb, and records the
+        // first history entry). When the start dir *is* `/` this is a no-op chain.
+        model.go_to(&root_path, &sender);
 
         ComponentParts { model, widgets }
     }

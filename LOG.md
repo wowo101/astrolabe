@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Root is the system root; navigation just jumps within one tree
+
+The browser used to be rooted at the *start directory* (`path[0]`), so you couldn't go above where
+you launched, and a "favourite" pointing elsewhere had no coherent home. Clamped the root to the
+system root `/`: `NavState` now starts as `["/"]` with a single `/` column, and init expands to the
+start directory by calling `go_to` (which builds the chain from the root). Because `go_to` already
+chains from `nav.root()`, making `path[0]` always `/` means *every* navigation — breadcrumb, `cd`,
+back/forward, a favourite — is just a jump to a point in the one tree, shown as the column chain from
+`/` down. No new navigation machinery; the change is entirely in what the root *is*. Aligns with the
+north star ("an explorer for the digital space that is your computer" — the whole space, not a
+subtree) and is the enabler for favourites (next): a favourite is simply a saved jump target.
+
+The CLI start arg now only chooses where the browser *opens*, not a boundary. Deep start dirs open
+with several columns (the horizontal scroller reveals the deepest, as on any descent).
+
+---
+
 ## 2026-06-23 — Rendered documents preview at 75% width + scroll
 
 A PDF was fitted whole-page into the viewport like a photo — fine for an image, wrong for a document

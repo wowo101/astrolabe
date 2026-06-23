@@ -56,7 +56,11 @@ porting Pantheon's Vala/GTK3.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable
-(hjkl/arrows) as well as mouse-driven.
+(hjkl/arrows) as well as mouse-driven. **The leftmost column is always the system root
+`/`** — there is no per-session root that navigation is confined under; the whole machine
+is one tree, and every move (including a favourite or the start directory) just jumps to a
+point in it, shown as the chain from `/` down. The CLI start argument only chooses where the
+browser opens, not a boundary.
 
 **Preview:** files show a preview column — text via `GtkSourceView`, images via
 `GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); scrolling text
