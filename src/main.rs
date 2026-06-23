@@ -16,6 +16,8 @@ mod console;
 #[cfg(feature = "console")]
 mod context;
 #[cfg(feature = "console")]
+mod favourites;
+#[cfg(feature = "console")]
 mod results;
 mod powerline;
 mod preview;

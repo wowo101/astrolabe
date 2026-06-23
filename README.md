@@ -56,6 +56,13 @@ porting Pantheon's Vala/GTK3.
   the thin handle on its right edge (which also carries the inter-column separator), or
   **double-click** it to fit the column to its content.
 
+**Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
+feature) holds folder shortcuts — click one to **jump there**, right-click to remove. It
+starts with **Home** and **Trash** and is grown by **"Add to Favourites"** (a directory's
+right-click menu), which opens an **icon picker** drawn from the app's own symbolic icon
+set. The list **persists** across sessions (tab-separated lines under the XDG config dir).
+Styled like the action bar; a favourite is just a saved jump target in the one tree.
+
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable
 (hjkl/arrows) as well as mouse-driven. **The leftmost column is always the system root

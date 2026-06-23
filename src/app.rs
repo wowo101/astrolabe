@@ -115,6 +115,12 @@ pub struct App {
     action_undo: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_redo: Option<gtk::Button>,
+    /// Folder shortcuts shown in the left rail; persisted across sessions.
+    #[cfg(feature = "console")]
+    favourites: RefCell<Vec<crate::favourites::Favourite>>,
+    /// The left rail's button container, rebuilt when the set changes.
+    #[cfg(feature = "console")]
+    favourites_bar: Option<gtk::Box>,
     #[cfg(feature = "console")]
     action_forward: Option<gtk::Button>,
     #[cfg(feature = "console")]
@@ -343,6 +349,15 @@ pub enum AppMsg {
     /// Redo after the user confirmed overwriting — pop the redo stack and run it.
     #[cfg(feature = "console")]
     RedoConfirmed,
+    /// Add `dir` to the favourites rail — opens the icon picker first.
+    #[cfg(feature = "console")]
+    AddFavourite(PathBuf),
+    /// The icon picker chose `icon` for the pending favourite `path` — commit it.
+    #[cfg(feature = "console")]
+    FavouriteChosen { path: PathBuf, icon: String },
+    /// Remove the favourite for `path` from the rail (its right-click menu).
+    #[cfg(feature = "console")]
+    RemoveFavourite(PathBuf),
     /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
     #[cfg(feature = "console")]
     ClipboardCancel,
@@ -720,6 +735,97 @@ impl App {
         dialog.present(Some(&self.console.widget));
     }
 
+    /// Rebuild the favourites rail from the current set: one flat icon button per
+    /// favourite (click → jump there, right-click → remove). Called on startup and
+    /// whenever the set changes.
+    #[cfg(feature = "console")]
+    fn rebuild_favourites(&self, sender: &ComponentSender<Self>) {
+        let Some(bar) = &self.favourites_bar else {
+            return;
+        };
+        while let Some(child) = bar.first_child() {
+            bar.remove(&child);
+        }
+        for fav in self.favourites.borrow().iter() {
+            let btn = gtk::Button::from_icon_name(&fav.icon);
+            btn.add_css_class("flat");
+            btn.set_tooltip_text(Some(&fav.label));
+            btn.set_cursor_from_name(Some("pointer"));
+            {
+                let input = sender.input_sender().clone();
+                let path = fav.path.clone();
+                btn.connect_clicked(move |_| {
+                    let _ = input.send(AppMsg::NavigateTo(path.clone()));
+                });
+            }
+            // Right-click → a one-item "Remove from Favourites" popover.
+            let rc = gtk::GestureClick::new();
+            rc.set_button(gtk::gdk::BUTTON_SECONDARY);
+            let input = sender.input_sender().clone();
+            let path = fav.path.clone();
+            let btn_weak = btn.downgrade();
+            rc.connect_pressed(move |_, _, _, _| {
+                let pop = gtk::Popover::new();
+                pop.add_css_class("menu");
+                let item = gtk::Button::with_label("Remove from Favourites");
+                item.add_css_class("flat");
+                let input = input.clone();
+                let path = path.clone();
+                let pop_weak = pop.downgrade();
+                item.connect_clicked(move |_| {
+                    let _ = input.send(AppMsg::RemoveFavourite(path.clone()));
+                    if let Some(p) = pop_weak.upgrade() {
+                        p.popdown();
+                    }
+                });
+                pop.set_child(Some(&item));
+                if let Some(b) = btn_weak.upgrade() {
+                    pop.set_parent(&b);
+                    pop.popup();
+                }
+            });
+            btn.add_controller(rc);
+            bar.append(&btn);
+        }
+    }
+
+    /// Open the icon picker for a pending favourite at `path`: a popover grid of our
+    /// symbolic icons; choosing one commits the favourite (`FavouriteChosen`).
+    #[cfg(feature = "console")]
+    fn open_icon_picker(&self, path: PathBuf, sender: &ComponentSender<Self>) {
+        let Some(bar) = &self.favourites_bar else {
+            return;
+        };
+        let pop = gtk::Popover::new();
+        pop.add_css_class("icon-picker");
+        let grid = gtk::FlowBox::new();
+        grid.set_selection_mode(gtk::SelectionMode::None);
+        grid.set_min_children_per_line(6);
+        grid.set_max_children_per_line(6);
+        for icon in crate::favourites::ICON_CHOICES {
+            let b = gtk::Button::from_icon_name(icon);
+            b.add_css_class("flat");
+            b.set_cursor_from_name(Some("pointer"));
+            let input = sender.input_sender().clone();
+            let path = path.clone();
+            let icon = (*icon).to_string();
+            let pop_weak = pop.downgrade();
+            b.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::FavouriteChosen {
+                    path: path.clone(),
+                    icon: icon.clone(),
+                });
+                if let Some(p) = pop_weak.upgrade() {
+                    p.popdown();
+                }
+            });
+            grid.append(&b);
+        }
+        pop.set_child(Some(&grid));
+        pop.set_parent(bar);
+        pop.popup();
+    }
+
     /// Pop the top of the redo stack and re-run its forward command (elevated if
     /// needed). On success it returns to the undo stack; on failure, back to redo
     /// (handled in `CommandDone`). Callers do any overwrite re-check first.
@@ -1004,6 +1110,8 @@ impl SimpleComponent for App {
                         // Dir-scoped: act on the right-clicked column's directory.
                         Paste => AppMsg::ActionPaste(Some(dir)),
                         NewFolder => AppMsg::ActionNewFolder(Some(dir)),
+                        // `dir` here is the clicked folder (not the column's).
+                        AddFavourite => AppMsg::AddFavourite(dir),
                     }
                 }
             });
@@ -1128,6 +1236,10 @@ impl SimpleComponent for App {
             action_undo: None,
             #[cfg(feature = "console")]
             action_redo: None,
+            #[cfg(feature = "console")]
+            favourites: RefCell::new(crate::favourites::load()),
+            #[cfg(feature = "console")]
+            favourites_bar: None,
             #[cfg(feature = "console")]
             action_forward: None,
             #[cfg(feature = "console")]
@@ -1424,6 +1536,27 @@ impl SimpleComponent for App {
             split.set_end_child(Some(&main));
             widgets.outer.append(&split);
             model.results_split = Some(split);
+        }
+
+        // Favourites rail: a narrow icon-only strip to the *left* of the browser
+        // region (mirrors the results-pane "wrap whatever's there" pattern, but
+        // horizontally). Click a favourite to jump there; right-click to remove;
+        // "Add to Favourites" (row context menu) adds via the icon picker.
+        #[cfg(feature = "console")]
+        {
+            let bar = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            bar.add_css_class("favourites-bar");
+            model.favourites_bar = Some(bar.clone());
+            if let Some(main) = widgets.outer.last_child() {
+                widgets.outer.remove(&main);
+                main.set_hexpand(true);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                row.set_vexpand(true);
+                row.append(&bar);
+                row.append(&main);
+                widgets.outer.append(&row);
+            }
+            model.rebuild_favourites(&sender);
         }
 
         // Keyboard navigation, scoped to the columns area so it never intercepts
@@ -1764,6 +1897,35 @@ impl SimpleComponent for App {
             // The user confirmed overwriting on redo → pop and run the top.
             #[cfg(feature = "console")]
             AppMsg::RedoConfirmed => self.redo_top(&sender),
+
+            // Add a folder to the favourites rail — pick an icon first.
+            #[cfg(feature = "console")]
+            AppMsg::AddFavourite(dir) => self.open_icon_picker(dir, &sender),
+
+            // Icon chosen → commit the favourite (skip if already present), persist,
+            // rebuild the rail.
+            #[cfg(feature = "console")]
+            AppMsg::FavouriteChosen { path, icon } => {
+                let label = crate::favourites::label_for(&path);
+                {
+                    let mut favs = self.favourites.borrow_mut();
+                    if !favs.iter().any(|f| f.path == path) {
+                        favs.push(crate::favourites::Favourite { path, icon, label });
+                        crate::favourites::save(&favs);
+                    }
+                }
+                self.rebuild_favourites(&sender);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::RemoveFavourite(path) => {
+                {
+                    let mut favs = self.favourites.borrow_mut();
+                    favs.retain(|f| f.path != path);
+                    crate::favourites::save(&favs);
+                }
+                self.rebuild_favourites(&sender);
+            }
 
             // Trash the selection by routing a real `gio trash` command through the
             // normal execution path — so it streams, is recorded in the directory's

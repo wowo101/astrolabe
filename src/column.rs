@@ -151,6 +151,9 @@ pub enum MenuAction {
     Compress,
     Paste,
     NewFolder,
+    /// Add the clicked directory to the favourites rail (the `dir` field of the
+    /// `Menu` output carries that directory, not the column's).
+    AddFavourite,
 }
 
 /// Emitted when this column's selection changes.
@@ -902,7 +905,11 @@ impl FactoryComponent for Column {
                         });
                     }
                 }
-                let menu = build_context_menu(on_path.is_some(), held.get(), &col_dir, &sender);
+                // "Add to Favourites" targets the clicked row only when it's a
+                // directory (favourites are folders).
+                let fav_dir = on_path.as_ref().filter(|p| p.is_dir()).cloned();
+                let menu =
+                    build_context_menu(on_path.is_some(), held.get(), &col_dir, fav_dir, &sender);
                 menu.set_parent(&list_view);
                 menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 menu.popup();
@@ -1219,6 +1226,7 @@ fn build_context_menu(
     on_row: bool,
     can_paste: bool,
     dir: &std::path::Path,
+    fav_dir: Option<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
     let pop = gtk::Popover::new();
@@ -1256,6 +1264,26 @@ fn build_context_menu(
         item("Paste", MenuAction::Paste);
     }
     item("New Folder", MenuAction::NewFolder);
+    // Only for a directory row: favourite *that* directory (the generic `item`
+    // would send the column's dir, so this one carries `fav_dir` explicitly).
+    if let Some(fav) = fav_dir {
+        let b = gtk::Button::with_label("Add to Favourites");
+        b.add_css_class("flat");
+        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
+            lbl.set_xalign(0.0);
+        }
+        let s = sender.clone();
+        b.connect_clicked(move |btn| {
+            let _ = s.output(ColumnOutput::Menu {
+                action: MenuAction::AddFavourite,
+                dir: fav.clone(),
+            });
+            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+                p.popdown();
+            }
+        });
+        menu.append(&b);
+    }
     pop.set_child(Some(&menu));
     pop
 }

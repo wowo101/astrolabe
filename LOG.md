@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Favourites rail (left of the browser)
+
+A narrow icon-only rail left of the browser with folder shortcuts: click to jump, right-click to
+remove, and "Add to Favourites" (a directory's row context menu) → an **icon picker** (a popover grid
+of our own symbolic icons) → committed. Persisted as `icon<TAB>label<TAB>path` lines under the XDG
+config dir (`favourites.rs`; defaults to Home + Trash when absent). Trash points at
+`~/.local/share/Trash/files` — a real path under `/`, so it navigates like any folder, which the
+root-clamp made coherent (a favourite is just a saved jump target in the one tree; that's *why* the
+root-clamp came first).
+
+Layout: reused the results-pane trick — wrap `outer.last_child()`, but **horizontally**
+(`[rail | browser]`) — so the rail sits left of the whole browser region (results + columns + map)
+without caring which build assembled it. Gated on `console` (so it rides with the action bar / context
+menu; the legacy terminal build has neither). The "Add" target is the *clicked* folder, carried in the
+`Menu` output's `dir` field (the generic items send the column's dir; this one overrides it). Styled
+to match the action bar.
+
+Decisions: remove is right-click (cheap to re-add, so no confirm); the picker reuses the shipped icon
+set rather than a free-form chooser (keeps favourites visually of-a-piece with the chrome). Persistence
+is best-effort and tab-delimited — no serde, no schema to version, and a corrupt/half-written line just
+drops.
+
+---
+
 ## 2026-06-23 — Resizable columns (drag handle + double-click-to-fit)
 
 Columns were a fixed `WIDTH`. Made each one resizable without converting the dynamic column stack to

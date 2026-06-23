@@ -186,6 +186,26 @@
     background-color: alpha(currentColor, 0.12);
 }
 
+/* Favourites rail: a narrow icon-only strip left of the browser, styled like the
+   action bar (flat icon buttons, a subtle ground and a separating right rule). */
+.favourites-bar {
+    padding: 4px 2px;
+    background-color: alpha(currentColor, 0.04);
+    border-right: 1px solid alpha(currentColor, 0.12);
+}
+.favourites-bar button {
+    min-height: 0;
+    min-width: 0;
+    padding: 6px;
+}
+.favourites-bar button:hover {
+    background-color: alpha(currentColor, 0.12);
+}
+/* Icon picker popover: a tight grid of our symbolic icons. */
+.icon-picker flowboxchild {
+    padding: 0;
+}
+
 /* The held copy/move set, shown faintly next to the paste button. */
 .action-clip {
     margin-left: 4px;
