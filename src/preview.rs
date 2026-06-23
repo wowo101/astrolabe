@@ -34,8 +34,14 @@ pub struct Preview {
     visible: bool,
     stack: gtk::Stack,
     picture: gtk::Picture,
-    /// Current image zoom (1.0 = fit). Reset on each new image.
+    /// The "image" page's scroller (holds `picture`); re-laid-out on resize.
+    image_scroll: gtk::ScrolledWindow,
+    /// Current image zoom (1.0 = fit / a doc's 75%-width base). Reset on each new image.
     zoom: Rc<Cell<f64>>,
+    /// `Some(height/width)` while a *rendered document* (PDF) is shown: it lays out
+    /// at 75% of the pane width and scrolls, rather than fitting the viewport like a
+    /// photo. `None` for images. Drives `layout_picture` (render, resize, zoom).
+    doc_aspect: Rc<Cell<Option<f64>>>,
     /// Bumped on every `render`; an off-thread render (PDF) checks it on completion
     /// and discards its result if the selection has since changed (so arrow-keying
     /// through a folder of PDFs never shows a stale page).
@@ -107,10 +113,30 @@ impl SimpleComponent for Preview {
         let image_scroll = gtk::ScrolledWindow::builder().child(&picture).build();
         stack.add_named(&image_scroll, Some("image"));
 
-        // Pinch-to-zoom (touchpad): scale the picture relative to the viewport; at
-        // 1.0 it just fits, above that it overflows and the scroller pans. The base
-        // zoom is captured at gesture start so the live scale multiplies it.
+        // `Some(aspect)` while a rendered document is shown (see `doc_aspect`).
         let zoom: Rc<Cell<f64>> = Rc::new(Cell::new(1.0));
+        let doc_aspect: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+
+        // Re-lay-out the image page when the pane width changes (the doc width is a
+        // fraction of it). Mirrors the inset's page-size hook; only docs need it
+        // (an image fits the viewport via content-fit and tracks resize for free).
+        {
+            let picture = picture.clone();
+            let zoom = zoom.clone();
+            let doc_aspect = doc_aspect.clone();
+            let scroll = image_scroll.clone();
+            image_scroll
+                .hadjustment()
+                .connect_notify_local(Some("page-size"), move |_, _| {
+                    if doc_aspect.get().is_some() {
+                        layout_picture(&scroll, &picture, zoom.get(), doc_aspect.get());
+                    }
+                });
+        }
+
+        // Pinch-to-zoom (touchpad): scale the picture relative to its base (the fit
+        // for an image, the 75% width for a doc). The base zoom is captured at
+        // gesture start so the live scale multiplies it.
         {
             let gesture = gtk::GestureZoom::new();
             let base = Rc::new(Cell::new(1.0f64));
@@ -123,18 +149,21 @@ impl SimpleComponent for Preview {
                 let zoom = zoom.clone();
                 let picture = picture.clone();
                 let scroll = image_scroll.clone();
+                let doc_aspect = doc_aspect.clone();
                 gesture.connect_scale_changed(move |g, scale| {
                     let z = (base.get() * scale).clamp(1.0, 8.0);
                     zoom.set(z);
-                    if z <= 1.001 {
-                        picture.set_size_request(-1, -1); // fit the viewport
+                    let aspect = doc_aspect.get();
+                    // An image fitted at z≈1 needs no pan-anchoring (it just fits).
+                    if aspect.is_none() && z <= 1.001 {
+                        layout_picture(&scroll, &picture, z, aspect);
                         return;
                     }
-                    // Keep the pinch's focal point pinned to the same spot in the
-                    // image as it zooms. The gesture's bounding-box centre is the
-                    // pinch point in scroller (viewport) coordinates; turn it into a
-                    // fraction of the *current* content, resize, then (after the new
-                    // size is laid out) re-anchor the adjustments to that fraction.
+                    // Keep the pinch's focal point pinned to the same spot as it
+                    // zooms: the gesture's bounding-box centre is the pinch point in
+                    // scroller (viewport) coords; turn it into a fraction of the
+                    // *current* content, resize, then (after layout) re-anchor the
+                    // adjustments to that fraction.
                     let hadj = scroll.hadjustment();
                     let vadj = scroll.vadjustment();
                     let (fx, fy) = g.bounding_box_center().unwrap_or((
@@ -149,9 +178,7 @@ impl SimpleComponent for Preview {
                         }
                     };
                     let (frac_x, frac_y) = (frac(&hadj, fx), frac(&vadj, fy));
-                    let w = (scroll.width() as f64 * z) as i32;
-                    let h = (scroll.height() as f64 * z) as i32;
-                    picture.set_size_request(w.max(1), h.max(1));
+                    layout_picture(&scroll, &picture, z, aspect);
                     gtk::glib::idle_add_local_once(move || {
                         hadj.set_value(frac_x * hadj.upper() - fx);
                         vadj.set_value(frac_y * vadj.upper() - fy);
@@ -286,7 +313,9 @@ impl SimpleComponent for Preview {
             visible: false,
             stack,
             picture,
+            image_scroll,
             zoom,
+            doc_aspect,
             render_gen: Rc::new(Cell::new(0)),
             icon,
             #[cfg(feature = "syntax")]
@@ -381,7 +410,15 @@ impl Preview {
         let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
         if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
-                show_texture(&self.picture, &self.zoom, &self.stack, &texture);
+                show_texture(
+                    &self.picture,
+                    &self.image_scroll,
+                    &self.zoom,
+                    &self.doc_aspect,
+                    &self.stack,
+                    &texture,
+                    None, // a photo fits the viewport
+                );
                 return;
             }
         }
@@ -425,8 +462,10 @@ impl Preview {
                 let gen = self.render_gen.get();
                 let handle = gio::spawn_blocking(move || render_pdf_pixels(&path));
                 let picture = self.picture.clone();
+                let scroll = self.image_scroll.clone();
                 let stack = self.stack.clone();
                 let zoom = self.zoom.clone();
+                let doc_aspect = self.doc_aspect.clone();
                 let icon = self.icon.clone();
                 let render_gen = self.render_gen.clone();
                 let gicon = info.as_ref().and_then(|i| i.icon());
@@ -438,7 +477,17 @@ impl Preview {
                     }
                     match pixels {
                         Some(px) => {
-                            show_texture(&picture, &zoom, &stack, &pdf_texture(px));
+                            // A PDF is a rendered document → 75%-width, scrolling.
+                            let aspect = px.height as f64 / px.width.max(1) as f64;
+                            show_texture(
+                                &picture,
+                                &scroll,
+                                &zoom,
+                                &doc_aspect,
+                                &stack,
+                                &pdf_texture(px),
+                                Some(aspect),
+                            );
                         }
                         None => {
                             // Not a renderable PDF (encrypted, broken) → icon.
@@ -666,18 +715,63 @@ fn pdf_texture(px: PdfPixels) -> gtk::gdk::Texture {
     .upcast()
 }
 
-/// Show `texture` on the zoomable image page, reset to fit. Shared by the image
-/// and PDF render paths; the latter calls it from its worker-completion closure,
-/// which holds widget clones rather than `&self`, so this takes the widgets.
+/// Fraction of the pane width a rendered document occupies at zoom 1.
+const DOC_WIDTH_FRAC: f64 = 0.75;
+
+/// Size `picture` within its `scroll` for the current `zoom` and mode:
+/// - a **rendered document** (`Some(aspect)` = height/width) takes
+///   `DOC_WIDTH_FRAC` of the viewport width (× zoom), aspect-correct height, and
+///   scrolls — `show_texture` centres it horizontally and top-aligns it;
+/// - an **image** (`None`) fits the viewport via content-fit at zoom 1, and only
+///   overflows (panning) above 1.
+fn layout_picture(
+    scroll: &gtk::ScrolledWindow,
+    picture: &gtk::Picture,
+    zoom: f64,
+    doc_aspect: Option<f64>,
+) {
+    match doc_aspect {
+        Some(aspect) => {
+            let w = (DOC_WIDTH_FRAC * scroll.width() as f64 * zoom).max(1.0);
+            let h = (w * aspect).max(1.0);
+            picture.set_size_request(w as i32, h as i32);
+        }
+        None if zoom <= 1.001 => picture.set_size_request(-1, -1), // fit
+        None => {
+            let w = (scroll.width() as f64 * zoom) as i32;
+            let h = (scroll.height() as f64 * zoom) as i32;
+            picture.set_size_request(w.max(1), h.max(1));
+        }
+    }
+}
+
+/// Show `texture` on the zoomable image page. `aspect` is `Some(height/width)` for
+/// a rendered document (75%-width, scrolling) or `None` for an image (fit). Shared
+/// by the image and PDF paths; the latter calls it from its worker-completion
+/// closure, which holds widget clones rather than `&self`, so this takes the widgets.
 fn show_texture(
     picture: &gtk::Picture,
+    scroll: &gtk::ScrolledWindow,
     zoom: &Rc<Cell<f64>>,
+    doc_aspect: &Rc<Cell<Option<f64>>>,
     stack: &gtk::Stack,
     texture: &gtk::gdk::Texture,
+    aspect: Option<f64>,
 ) {
     picture.set_paintable(Some(texture));
-    zoom.set(1.0); // a new image starts fit-to-view
-    picture.set_size_request(-1, -1);
+    zoom.set(1.0); // a new texture starts at its base (fit / 75%-width)
+    doc_aspect.set(aspect);
+    // A doc is a centred, top-anchored column; an image fills the viewport so
+    // content-fit can letterbox it. (The alignment difference is why a doc must not
+    // share the image's fill behaviour.)
+    if aspect.is_some() {
+        picture.set_halign(gtk::Align::Center);
+        picture.set_valign(gtk::Align::Start);
+    } else {
+        picture.set_halign(gtk::Align::Fill);
+        picture.set_valign(gtk::Align::Fill);
+    }
+    layout_picture(scroll, picture, 1.0, aspect);
     stack.set_visible_child_name("image");
 }
 

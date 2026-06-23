@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Rendered documents preview at 75% width + scroll
+
+A PDF was fitted whole-page into the viewport like a photo — fine for an image, wrong for a document
+you *read* (a tall page shrank to illegibility). Documents now show as a **column**: `DOC_WIDTH_FRAC`
+(75%) of the pane width, centred, aspect-correct height, scrolling vertically when taller than the
+pane. Generalised so the image page serves both: a `doc_aspect: Option<f64>` (height/width, `Some`
+for a rendered doc, `None` for an image) drives one `layout_picture` used by render, pane-resize, and
+pinch-zoom. Images keep their exact prior behaviour (fill + content-fit Contain + fit-at-zoom-1); the
+mode difference is just alignment (a doc is `Center`/`Start`; an image `Fill`/`Fill`) and sizing
+(75%·width·zoom vs. viewport·zoom). The pinch focal-anchoring from part 1 applies to both. Only PDF
+is a rendered document today, but the seam is type-agnostic for future ones.
+
+---
+
 ## 2026-06-23 — UI/preview polish (feedback round), part 1
 
 A batch of small fixes from hands-on feedback:

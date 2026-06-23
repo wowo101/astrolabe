@@ -155,7 +155,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (first page rendered via poppler **on a worker
       thread** — a spinner shows while it renders, and a stale render is discarded if the selection
       moves on, so arrow-keying through PDFs never janks or shows the wrong page — `pdf` feature,
-      reusing the zoomable image page), **Markdown rendered as styled text** (`pulldown-cmark`
+      reusing the zoomable image page, but shown as a **rendered document**: 75% of the pane width,
+      centred, scrolling vertically rather than fit-whole-page), **Markdown rendered as styled text** (`pulldown-cmark`
       → tags: headings, emphasis, code blocks, lists, quotes, links), **JSON pretty-printed +
       highlighted** (`serde_json`; minified blobs become readable), other text (UTF-8, capped), else a generic
       icon — with a metadata header on top. Width is robustly capped (scroller with hscroll Never +
