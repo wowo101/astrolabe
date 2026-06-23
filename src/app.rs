@@ -97,9 +97,15 @@ pub struct App {
     /// that command finishes successfully (a failed move keeps it).
     #[cfg(feature = "console")]
     clear_clipboard_on_success: Cell<bool>,
+    /// Inverse commands for the reversible actions performed this session, newest
+    /// last. `ActionUndo` pops and runs the top one.
+    #[cfg(feature = "console")]
+    undo_stack: RefCell<Vec<UndoEntry>>,
     /// Action-bar buttons; sensitivity tracks history position and selection.
     #[cfg(feature = "console")]
     action_back: Option<gtk::Button>,
+    #[cfg(feature = "console")]
+    action_undo: Option<gtk::Button>,
     #[cfg(feature = "console")]
     action_forward: Option<gtk::Button>,
     #[cfg(feature = "console")]
@@ -174,6 +180,18 @@ pub enum Nav {
     Down,
     Left,
     Right,
+}
+
+/// A reversible action's inverse: the command that undoes it, plus the directories
+/// that command writes to (so undo elevates via `pkexec` if needed, just like the
+/// forward action). Built when a mutating action is issued, but pushed onto the undo
+/// stack only once the action's command *succeeds* — so a failed or cancelled
+/// (e.g. polkit-dismissed) action leaves nothing to "undo".
+#[cfg(feature = "console")]
+#[derive(Debug, Clone)]
+pub(crate) struct UndoEntry {
+    command: String,
+    write_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -251,9 +269,22 @@ pub enum AppMsg {
     ColumnContextTarget { index: usize, path: PathBuf },
     /// Run a command. `reveal` opens the history immediately (typed commands);
     /// actions pass `false` so they don't barge the history open — it reveals
-    /// itself only if the command produces output (see `CommandOutput`).
+    /// itself only if the command produces output (see `CommandOutput`). `undo`, if
+    /// set, is pushed onto the undo stack once the command succeeds.
     #[cfg(feature = "console")]
-    RunCommand { cmd: String, reveal: bool },
+    RunCommand {
+        cmd: String,
+        reveal: bool,
+        undo: Option<UndoEntry>,
+    },
+    /// Undo the last reversible action (action bar / Ctrl+Z in the browser): pop
+    /// the undo stack and run the inverse command.
+    #[cfg(feature = "console")]
+    ActionUndo,
+    /// A succeeded action's inverse is now committed to the undo stack (sent from
+    /// the command's completion, so a failed action contributes nothing).
+    #[cfg(feature = "console")]
+    PushUndo(UndoEntry),
     /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
     #[cfg(feature = "console")]
     ClipboardCancel,
@@ -445,6 +476,9 @@ impl App {
         if let Some(b) = &self.action_forward {
             b.set_sensitive(cursor + 1 < len);
         }
+        if let Some(b) = &self.action_undo {
+            b.set_sensitive(!self.undo_stack.borrow().is_empty());
+        }
         let selection_len = self.selection.borrow().len();
         let has_selection = selection_len > 0;
         if let Some(b) = &self.action_trash {
@@ -594,12 +628,20 @@ impl App {
     #[cfg(feature = "console")]
     fn create_folder_in(&self, dir: &Path, sender: &ComponentSender<Self>) {
         let new_path = unique_path(dir, "untitled folder", "");
+        let quoted = shell_quote(&new_path.to_string_lossy());
         // mkdir writes into `dir` → elevate if it isn't user-writable.
-        let cmd = elevate_if_needed(
-            format!("mkdir -- {}", shell_quote(&new_path.to_string_lossy())),
-            &[dir.to_path_buf()],
-        );
-        sender.input(AppMsg::RunCommand { cmd, reveal: false });
+        let cmd = elevate_if_needed(format!("mkdir -- {quoted}"), &[dir.to_path_buf()]);
+        // Inverse: rmdir the new folder (safe — fails rather than recursing if the
+        // user has since put something in it). Writes its parent, `dir`.
+        let undo = Some(UndoEntry {
+            command: format!("rmdir -- {quoted}"),
+            write_dirs: vec![dir.to_path_buf()],
+        });
+        sender.input(AppMsg::RunCommand {
+            cmd,
+            reveal: false,
+            undo,
+        });
         let col = self
             .nav
             .path
@@ -630,12 +672,29 @@ impl App {
         // Both modes write into `dest`; a move *also* removes from each source's
         // parent, so those must be writable too → elevate if any isn't.
         let mut write_dirs = vec![dest.to_path_buf()];
-        if mode == ClipMode::Move {
+        // Inverse: a move goes back to the sources' parents; a copy trashes the
+        // copies dropped in `dest`.
+        let undo = if mode == ClipMode::Move {
             write_dirs.extend(parent_dirs(&held));
             self.clear_clipboard_on_success.set(true);
-        }
+            let mut dirs = parent_dirs(&held);
+            dirs.push(dest.to_path_buf());
+            Some(UndoEntry {
+                command: undo_move_into(&held, dest),
+                write_dirs: dirs,
+            })
+        } else {
+            Some(UndoEntry {
+                command: undo_copy_into(&held, dest),
+                write_dirs: vec![dest.to_path_buf()],
+            })
+        };
         let cmd = elevate_if_needed(cmd, &write_dirs);
-        sender.input(AppMsg::RunCommand { cmd, reveal: false });
+        sender.input(AppMsg::RunCommand {
+            cmd,
+            reveal: false,
+            undo,
+        });
     }
 }
 
@@ -799,7 +858,13 @@ impl SimpleComponent for App {
         let console = {
             let input = sender.input_sender().clone();
             crate::console::Console::new(&powerline.widget, move |cmd| {
-                let _ = input.send(AppMsg::RunCommand { cmd, reveal: true });
+                // A typed command isn't auto-undoable (the user drives the shell
+                // directly; they can type the inverse themselves).
+                let _ = input.send(AppMsg::RunCommand {
+                    cmd,
+                    reveal: true,
+                    undo: None,
+                });
             })
         };
 
@@ -870,7 +935,11 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             clear_clipboard_on_success: Cell::new(false),
             #[cfg(feature = "console")]
+            undo_stack: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
             action_back: None,
+            #[cfg(feature = "console")]
+            action_undo: None,
             #[cfg(feature = "console")]
             action_forward: None,
             #[cfg(feature = "console")]
@@ -981,6 +1050,8 @@ impl SimpleComponent for App {
             wire(&back, || AppMsg::NavBack);
             let forward = make_btn("go-next-symbolic", "Forward");
             wire(&forward, || AppMsg::NavForward);
+            let undo = make_btn("edit-undo-symbolic", "Undo last action (Ctrl+Z)");
+            wire(&undo, || AppMsg::ActionUndo);
             let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
             wire(&trash, || AppMsg::ActionTrash);
             let new_folder = make_btn("folder-new-symbolic", "New folder here");
@@ -1003,6 +1074,7 @@ impl SimpleComponent for App {
 
             action_bar.append(&back);
             action_bar.append(&forward);
+            action_bar.append(&undo);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
             action_bar.append(&new_folder);
             action_bar.append(&copy);
@@ -1016,6 +1088,7 @@ impl SimpleComponent for App {
             widgets.header_bar.pack_start(&action_bar);
             model.action_back = Some(back);
             model.action_forward = Some(forward);
+            model.action_undo = Some(undo);
             model.action_trash = Some(trash);
             model.action_compress = Some(compress);
             model.action_rename = Some(rename);
@@ -1158,12 +1231,23 @@ impl SimpleComponent for App {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let input = sender.input_sender().clone();
-            keys.connect_key_pressed(move |_, keyval, _, _| {
+            keys.connect_key_pressed(move |_, keyval, _, state| {
                 use gtk::gdk::Key;
+                // `state` (modifiers) is only consulted by the console-only shortcuts.
+                #[cfg(not(feature = "console"))]
+                let _ = &state;
                 // Escape cancels a held copy/move set (clears the cut dimming).
                 #[cfg(feature = "console")]
                 if keyval == Key::Escape {
                     let _ = input.send(AppMsg::ClipboardCancel);
+                }
+                // Ctrl+Z undoes the last action. Scoped to the browser (this
+                // controller is on the columns scroller), so it doesn't shadow text
+                // undo in the console input.
+                #[cfg(feature = "console")]
+                if keyval == Key::z && state.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                    let _ = input.send(AppMsg::ActionUndo);
+                    return glib::Propagation::Stop;
                 }
                 let nav = match keyval {
                     Key::Down | Key::j => Some(Nav::Down),
@@ -1428,6 +1512,31 @@ impl SimpleComponent for App {
                 }
             }
 
+            // Undo the last reversible action: pop its inverse and run it (elevating
+            // if the inverse's write target needs it). The inverse runs as a normal
+            // command — recorded, streamed, reflected via monitors — and carries no
+            // undo of its own (undo isn't itself redoable, for now).
+            #[cfg(feature = "console")]
+            AppMsg::ActionUndo => {
+                let entry = self.undo_stack.borrow_mut().pop();
+                if let Some(entry) = entry {
+                    let cmd = elevate_if_needed(entry.command, &entry.write_dirs);
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        undo: None,
+                    });
+                }
+                self.update_action_bar();
+            }
+
+            // An action succeeded → its inverse is now available to undo.
+            #[cfg(feature = "console")]
+            AppMsg::PushUndo(entry) => {
+                self.undo_stack.borrow_mut().push(entry);
+                self.update_action_bar();
+            }
+
             // Trash the selection by routing a real `gio trash` command through the
             // normal execution path — so it streams, is recorded in the directory's
             // history, and honours its context, exactly like a typed command (P3).
@@ -1441,7 +1550,18 @@ impl SimpleComponent for App {
                         format!("gio trash -- {}", quote_paths(&targets)),
                         &parent_dirs(&targets),
                     );
-                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                    // Inverse: restore each from the trash to its original location
+                    // (looked up by original path — see `undo_trash`). Writes back
+                    // into the parents.
+                    let undo = Some(UndoEntry {
+                        command: undo_trash(&targets),
+                        write_dirs: parent_dirs(&targets),
+                    });
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        undo,
+                    });
                 }
             }
 
@@ -1523,7 +1643,19 @@ impl SimpleComponent for App {
                     // The archive is written into `parent` → elevate if it isn't
                     // user-writable.
                     let cmd = elevate_if_needed(cmd, &[parent.clone()]);
-                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                    // Inverse: trash the archive we just created.
+                    let undo = Some(UndoEntry {
+                        command: format!(
+                            "gio trash -- {}",
+                            shell_quote(&archive_path.to_string_lossy())
+                        ),
+                        write_dirs: vec![parent.clone()],
+                    });
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        undo,
+                    });
                     self.columns
                         .send(self.nav.focused, ColumnInput::RenamePath(archive_path));
                 }
@@ -1534,11 +1666,21 @@ impl SimpleComponent for App {
             AppMsg::ColumnRenamed { old_path, new_name } => {
                 if let Some(parent) = old_path.parent() {
                     let dest = parent.join(&new_name);
-                    let cmd = format!("mv -- {} {}", shell_quote(&old_path.to_string_lossy()), shell_quote(&dest.to_string_lossy()));
+                    let old_q = shell_quote(&old_path.to_string_lossy());
+                    let new_q = shell_quote(&dest.to_string_lossy());
                     // Renaming rewrites an entry in the parent dir → elevate if it
                     // isn't user-writable.
-                    let cmd = elevate_if_needed(cmd, &[parent.to_path_buf()]);
-                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                    let cmd = elevate_if_needed(format!("mv -- {old_q} {new_q}"), &[parent.to_path_buf()]);
+                    // Inverse: rename back.
+                    let undo = Some(UndoEntry {
+                        command: format!("mv -- {new_q} {old_q}"),
+                        write_dirs: vec![parent.to_path_buf()],
+                    });
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        undo,
+                    });
                 }
             }
 
@@ -1561,11 +1703,28 @@ impl SimpleComponent for App {
                     // Writes into `dest`; a move also removes from each source's
                     // parent → elevate if any target dir isn't user-writable.
                     let mut write_dirs = vec![dest.clone()];
-                    if !copy {
+                    // Inverse: a move goes back to the sources' parents; a copy
+                    // trashes the copies dropped in `dest`.
+                    let undo = if copy {
+                        Some(UndoEntry {
+                            command: undo_copy_into(&movable, &dest),
+                            write_dirs: vec![dest.clone()],
+                        })
+                    } else {
                         write_dirs.extend(parent_dirs(&movable));
-                    }
+                        let mut dirs = parent_dirs(&movable);
+                        dirs.push(dest.clone());
+                        Some(UndoEntry {
+                            command: undo_move_into(&movable, &dest),
+                            write_dirs: dirs,
+                        })
+                    };
                     let cmd = elevate_if_needed(cmd, &write_dirs);
-                    sender.input(AppMsg::RunCommand { cmd, reveal: false });
+                    sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        undo,
+                    });
                 }
             }
 
@@ -1611,7 +1770,7 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::RunCommand { cmd, reveal } => {
+            AppMsg::RunCommand { cmd, reveal, undo } => {
                 // Only typed commands feed autosuggestion (not action-issued
                 // gio trash / cp / mv …).
                 if reveal {
@@ -1753,6 +1912,15 @@ impl SimpleComponent for App {
                         }
                         // stdout EOF ≠ process exit; await the status for success.
                         let success = proc.wait_check_future().await.is_ok();
+                        // Commit this action's inverse to the undo stack only now that
+                        // it succeeded (so a failed / polkit-cancelled action adds
+                        // nothing to undo). Per-command, so rapid actions can't
+                        // mis-associate their inverses.
+                        if success {
+                            if let Some(entry) = undo {
+                                let _ = input.send(AppMsg::PushUndo(entry));
+                            }
+                        }
                         let _ = input.send(AppMsg::CommandDone { success });
                     });
                 } else {
@@ -1977,6 +2145,64 @@ fn elevate_if_needed(cmd: String, write_dirs: &[PathBuf]) -> String {
     }
 }
 
+/// Where an item at `src` lands when moved/copied *into* `dir` (`dir/<basename>`).
+#[cfg(feature = "console")]
+fn dest_path(dir: &Path, src: &Path) -> PathBuf {
+    match src.file_name() {
+        Some(name) => dir.join(name),
+        None => dir.to_path_buf(),
+    }
+}
+
+/// Inverse of moving `srcs` into `dest`: move each back to where it came from
+/// (`dest/<basename>` → original full path). `&&`-chained so a botched step stops
+/// the rest rather than cascading.
+#[cfg(feature = "console")]
+fn undo_move_into(srcs: &[PathBuf], dest: &Path) -> String {
+    srcs.iter()
+        .map(|src| {
+            format!(
+                "mv -- {} {}",
+                shell_quote(&dest_path(dest, src).to_string_lossy()),
+                shell_quote(&src.to_string_lossy())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
+/// Inverse of copying `srcs` into `dest`: trash the freshly-created copies
+/// (`dest/<basename>`). (Like all our deletes this is itself reversible; it can't
+/// resurrect a file the copy happened to overwrite — a known limit of
+/// command-based undo without snapshots.)
+#[cfg(feature = "console")]
+fn undo_copy_into(srcs: &[PathBuf], dest: &Path) -> String {
+    let copies: Vec<PathBuf> = srcs.iter().map(|s| dest_path(dest, s)).collect();
+    format!("gio trash -- {}", quote_paths(&copies))
+}
+
+/// Inverse of trashing `targets`: restore each from the trash to where it came
+/// from. `gio trash --restore` only takes a `trash:///` URI, not an original path,
+/// so we look the URI up at restore time — `gio trash --list` is tab-separated
+/// `uri<TAB>original-path`, so a POSIX `read` loop matches each target's original
+/// path exactly (robust to spaces/metacharacters) and restores its URI. One pipeline
+/// per target, `;`-joined.
+#[cfg(feature = "console")]
+fn undo_trash(targets: &[PathBuf]) -> String {
+    targets
+        .iter()
+        .map(|p| {
+            // IFS is a literal tab; `$rest` is the (possibly tab-containing) path.
+            format!(
+                "gio trash --list | while IFS='\t' read -r u rest; do \
+                 [ \"$rest\" = {} ] && gio trash --restore \"$u\"; done",
+                shell_quote(&p.to_string_lossy())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Byte cap on a search subprocess's stream. A search is unbounded (`grep . /`,
 /// `find /`), and we buffer stdout into one `String` before the row cap applies —
 /// so without a cap a match-everything search could OOM at ingestion, before the
@@ -2131,5 +2357,34 @@ mod console_tests {
             parse_cd("cd does-not-exist", Path::new("/tmp")),
             Some(PathBuf::from("/tmp/does-not-exist"))
         );
+    }
+
+    #[test]
+    fn undo_move_reverses_each_item_to_its_origin() {
+        let srcs = [PathBuf::from("/a/x.txt"), PathBuf::from("/b/y.txt")];
+        let dest = Path::new("/dest");
+        // Each item, now at /dest/<base>, moves back to its original full path.
+        assert_eq!(
+            super::undo_move_into(&srcs, dest),
+            "mv -- '/dest/x.txt' '/a/x.txt' && mv -- '/dest/y.txt' '/b/y.txt'"
+        );
+    }
+
+    #[test]
+    fn undo_copy_trashes_the_made_copies() {
+        let srcs = [PathBuf::from("/a/x.txt")];
+        assert_eq!(
+            super::undo_copy_into(&srcs, Path::new("/dest")),
+            "gio trash -- '/dest/x.txt'"
+        );
+    }
+
+    #[test]
+    fn undo_trash_matches_original_path_and_quotes_safely() {
+        // A name with a space must stay a single shell token in the comparison.
+        let cmd = super::undo_trash(&[PathBuf::from("/home/me/a b.txt")]);
+        assert!(cmd.contains("gio trash --list"));
+        assert!(cmd.contains("[ \"$rest\" = '/home/me/a b.txt' ]"));
+        assert!(cmd.contains("gio trash --restore \"$u\""));
     }
 }

@@ -5,6 +5,47 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Undo, as inverse commands (and: the elevation report was Unix semantics)
+
+Two things from one report: "I deleted a padlocked file in ~/ without a pkexec box" and "we need
+undo."
+
+**The elevation wasn't broken — it's correct Unix semantics, no code change.** Whether you can
+*delete/rename/trash* a file is governed by write permission on its **containing directory**, not on
+the file. A padlock is `access::can-write` on the *file* (can't edit its contents); a read-only or
+foreign-owned file sitting in `~/` (which you own) can still be removed, and `gio trash` — a move
+within your home filesystem — needs write on the source dir and the trash dir, which you have. So no
+elevation was *needed*, and forcing a prompt there would be wrong. `elevate_if_needed` already keys
+on the right thing: the **parent** for trash/rename/move-removal, the **destination** for
+copy/mkdir/compress. It fires in `/usr`, `/etc`, … (verified `can-write: FALSE`), not for a locked
+file in your own home. The padlock is a *content-edit* heads-up; it doesn't imply deletion needs
+root. The real answer to "it's gone and I didn't expect that" is **undo**.
+
+**Undo = the inverse action as a command (P8), not a snapshot engine.** Each mutating action already
+builds a shell command; undo just builds and runs the *reverse* one through the same path, so it
+streams/records/reflects/elevates identically:
+- move/rename → move each item back to its origin; copy → trash the made copies; new-folder →
+  `rmdir`; compress → trash the archive.
+- **trash → restore**, the awkward one. `gio trash --restore` takes only a `trash:///` URI, *not* an
+  original path (verified: "Location given doesn't start with trash:///"), and `gio trash --list` is
+  `uri<TAB>/original/path`. So the inverse is a POSIX `read` loop that matches each target's original
+  path (robust to spaces/metacharacters) and restores its URI — looked up at restore time, since we
+  don't learn the URI when trashing. (Also learned `/tmp` is a "system internal mount" gio won't
+  trash to — orthogonal to us.)
+- **Pushed only on success**, threaded *per command* (the completion future sends `PushUndo` when the
+  forward exit is 0). So a failed or polkit-cancelled action leaves nothing to undo, and two quick
+  actions can't swap inverses (the bug a single `pending_undo` cell would have had). Mirrors — but is
+  cleaner than — the existing `clear_clipboard_on_success`.
+- Surfaced as an actions-bar button (next to `< >`) and **Ctrl+Z scoped to the browser** (the key
+  controller is on the columns scroller, so it doesn't shadow text-undo in the console input).
+
+Known limit, documented: command-based undo can't resurrect data a forward `cp`/`mv` silently
+*overwrote* — there's no snapshot. Typed commands aren't auto-undoable (you're driving the shell;
+type the inverse yourself). Verified end-to-end by running the exact generated trash/move command
+forms (with spaces in names) through a real round-trip, plus the unit tests on the inverse builders.
+
+---
+
 ## 2026-06-23 — Sudo elevation: un-dropped, and shipped (the padlock made actionable)
 
 We'd dropped in-app sudo elevation in the scope close-out earlier today; the user asked for it back,
