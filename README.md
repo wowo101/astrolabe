@@ -257,7 +257,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       breadcrumb **collapses from the left with a "…"** when it doesn't fit (root + … + the tail,
       keeping the current dir), scrolling only as a fallback, so it never grows the window; **hovering
       a segment highlights that directory in the columns and map** (cross-modal hover).
-- [ ] Results into the browser: `grep`/`find` highlight/filter columns instead of dumping text.
+- [x] Results into the browser — **match badges + matched-file highlight** on the columns (done).
+      Still open: a **filter mode** (show only matches + the dirs leading to them) on top of the index.
 - [ ] Constraint: no in-app full-screen TUIs (vim/top/…) — those launch an external terminal.
 
 **Phase 6 — Acting on objects** (in progress)
@@ -314,6 +315,12 @@ logic only (path chains, config parsing, formatting), no display server needed.
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
       command runs. **Selecting a row steers the browser** to that file (directory + selection +
       preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.
+- [x] **Results routed into the browser**: while the results pane is open, the columns show **match
+      badges** on directories (an accent pill counting the hits *inside* a directory's subtree) and a
+      **faint accent wash on matched files** — so the hits are also navigable spatially, not just as a
+      flat list. Computed from a shared index (matched paths + per-ancestor counts) built once per
+      search; consulted per *visible* row, so there's no cross-folder concurrency problem. Lives with
+      the results pane: cleared when it closes.
 - [x] **Console autocompletion** — **live as you type** (`complete.rs` logic, `completion.rs` UI):
       suggestions for the token under the cursor — **command names** (PATH executables + built-ins) in
       command position, **paths** (relative to the directory, `~`/hidden-aware) elsewhere. **One match**

@@ -46,6 +46,21 @@
     opacity: 0.55;
 }
 
+/* Search routing: a small accent pill counting matches under a directory, and a
+   faint accent wash on a row that is itself a match. */
+.match-badge {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-radius: 999px;
+    padding: 0 6px;
+    margin: 0 2px;
+    font-size: 0.78em;
+}
+.column listview .search-hit {
+    background-color: alpha(@accent_bg_color, 0.22);
+    border-radius: 5px;
+}
+
 /* Autocompletion dropdown: a tight rectangle aligned with the typed token. */
 .completion-popover > contents {
     padding: 0;

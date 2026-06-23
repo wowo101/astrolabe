@@ -12,8 +12,8 @@
 //! preview.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 #[cfg(feature = "console")]
 use std::time::Duration;
@@ -26,6 +26,20 @@ use relm4::gtk::{self, gio, pango, prelude::*};
 /// visible instead of shrinking columns.
 const WIDTH: i32 = 240;
 
+/// Search hits routed into the browser: which files matched, and how many matches
+/// live under each ancestor directory — so a column can badge directories with a
+/// count ("matches inside") and highlight matching files. Lives as long as the
+/// results pane: cleared when it closes. Empty = no active search.
+#[derive(Default, Debug)]
+pub struct SearchHits {
+    pub matches: HashSet<PathBuf>,
+    pub subtree: HashMap<PathBuf, usize>,
+}
+
+/// Shared between the app (which fills it from results) and every column (which
+/// reads it when binding/refreshing rows).
+pub type SharedSearch = Rc<RefCell<SearchHits>>;
+
 /// What a column needs to display a directory: the directory itself and the
 /// shared "show hidden files" flag (so the filter reacts to the global toggle).
 pub struct ColumnInit {
@@ -34,6 +48,8 @@ pub struct ColumnInit {
     /// Shared with the app: whether a copy/move set is held (gates the context
     /// menu's Paste item).
     pub clipboard_held: Rc<Cell<bool>>,
+    /// Shared search hits (badges + match highlight); empty when no search.
+    pub search: SharedSearch,
 }
 
 /// How the current `desired` selection was chosen. User selections emit a
@@ -75,6 +91,9 @@ pub struct Column {
     /// Pending "single-click on a selected file → rename" timer, cancelled if a
     /// double-click (open) arrives first.
     rename_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+    /// Shared search hits — badges (matches inside a directory) + matched-file
+    /// highlight; read in `bind` and on `RefreshSearch`.
+    search: SharedSearch,
     /// True while the list is actively scrolling (debounced off shortly after the
     /// last scroll step). Hover sync is a *pointer-intent* signal, but scrolling
     /// drags rows under a still pointer and synthesizes a storm of enter/leave
@@ -101,6 +120,10 @@ pub enum ColumnInput {
     /// already-open directory collapses back to it — deselect in place rather than
     /// tearing the column down and reloading it).
     Deselect,
+    /// Re-apply search badges/highlight to the realized rows (the shared `SearchHits`
+    /// changed — a search ran or the results pane closed). Search is console-only.
+    #[cfg(feature = "console")]
+    RefreshSearch,
     /// Highlight the row for this path on external (map) hover, or clear it.
     SetHover(Option<PathBuf>),
     /// The set of paths "cut" for a move — dim these rows (empty clears it).
@@ -237,6 +260,7 @@ impl FactoryComponent for Column {
             cut: Rc::new(RefCell::new(HashSet::new())),
             pending_rename: Rc::new(RefCell::new(None)),
             clipboard_held: init.clipboard_held,
+            search: init.search,
             rename_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
         }
@@ -288,10 +312,17 @@ impl FactoryComponent for Column {
                 .tooltip_text("Read-only — modifying this needs elevated permissions (sudo)")
                 .build();
             lock.add_css_class("dim-label");
+            // Search badge: count of matches under this directory (hidden unless a
+            // search routes hits here). Sits between the lock and the drill arrow.
+            let badge = gtk::Label::builder()
+                .css_classes(["match-badge"])
+                .visible(false)
+                .build();
             let arrow = gtk::Image::builder().halign(gtk::Align::End).build();
             row.append(&icon);
             row.append(&name_stack);
             row.append(&lock);
+            row.append(&badge);
             row.append(&arrow);
             item.set_child(Some(&row));
 
@@ -550,6 +581,7 @@ impl FactoryComponent for Column {
         let bind_hover = self.hover.clone();
         let bind_cut = self.cut.clone();
         let bind_pending = self.pending_rename.clone();
+        let bind_search = self.search.clone();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -561,7 +593,8 @@ impl FactoryComponent for Column {
                 .and_downcast::<gtk::Label>()
                 .unwrap();
             let lock = name_stack.next_sibling().and_downcast::<gtk::Image>().unwrap();
-            let arrow = lock.next_sibling().and_downcast::<gtk::Image>().unwrap();
+            let badge = lock.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let arrow = badge.next_sibling().and_downcast::<gtk::Image>().unwrap();
 
             // Always set (icon_for has a fallback) so a recycled row can't keep the
             // previously-bound item's icon.
@@ -631,6 +664,10 @@ impl FactoryComponent for Column {
                     let row = row.clone();
                     gtk::glib::idle_add_local_once(move || begin_edit(&row));
                 }
+                // Search badge / match highlight for this row.
+                apply_search_marks(&row, &badge, Some(&path), &bind_search.borrow());
+            } else {
+                apply_search_marks(&row, &badge, None, &bind_search.borrow());
             }
         });
 
@@ -1050,6 +1087,17 @@ impl FactoryComponent for Column {
                 self.selection.unselect_all();
                 self.cause.set(SelectionCause::User);
             }
+            #[cfg(feature = "console")]
+            ColumnInput::RefreshSearch => {
+                // The shared hits changed — re-apply badges/highlight to realized
+                // rows (newly-bound rows already read the hits in `bind`).
+                let hits = self.search.borrow();
+                for (path, row) in self.hover_rows.borrow().iter() {
+                    if let Some(badge) = row_badge(row) {
+                        apply_search_marks(row, &badge, Some(path), &hits);
+                    }
+                }
+            }
             ColumnInput::SetHover(path) => {
                 *self.hover.borrow_mut() = path.clone();
                 for (p, row) in self.hover_rows.borrow().iter() {
@@ -1288,6 +1336,41 @@ fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
 }
 
 /// Summarise a column's directory: folder/file counts and total file size.
+/// The search badge label of a row — the child after the lock image (see `setup`).
+/// Only the (console-only) `RefreshSearch` path looks it up after binding.
+#[cfg(feature = "console")]
+fn row_badge(row: &gtk::Box) -> Option<gtk::Label> {
+    row.first_child() // icon
+        .and_then(|w| w.next_sibling()) // name_stack
+        .and_then(|w| w.next_sibling()) // lock
+        .and_then(|w| w.next_sibling()) // badge
+        .and_downcast::<gtk::Label>()
+}
+
+/// Reflect the search hits on a row: a badge with the count of matches under a
+/// directory, and a `.search-hit` class on a matched file. Both reset when there
+/// are no hits for the path (so closing the results pane clears them on refresh).
+fn apply_search_marks(row: &gtk::Box, badge: &gtk::Label, path: Option<&Path>, hits: &SearchHits) {
+    let (count, is_match) = match path {
+        Some(p) => (
+            hits.subtree.get(p).copied().unwrap_or(0),
+            hits.matches.contains(p),
+        ),
+        None => (0, false),
+    };
+    if count > 0 {
+        badge.set_label(&count.to_string());
+        badge.set_visible(true);
+    } else {
+        badge.set_visible(false);
+    }
+    if is_match {
+        row.add_css_class("search-hit");
+    } else {
+        row.remove_css_class("search-hit");
+    }
+}
+
 /// The column header's running tally (folders / files / total file size).
 #[derive(Clone, Copy, Default)]
 struct HeaderCounts {

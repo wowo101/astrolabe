@@ -235,6 +235,15 @@ match-everything grep must fill the pane without a row cap or a freeze (scale is
 here too). This keeps the command line as the query interface (P4) while giving results the spatial
 follow-through the transcript can't. With it, **Phase 6 is complete** (share-via was dropped).
 
+*The results also route **into** the browser, lazily.* While the pane is open, the columns badge
+directories with a count of matches in their subtree and tint matched files — so the hits are
+navigable spatially, not just as a flat launchpad. The naïve reading ("highlight matches across
+folders") is incoherent: a search spans dozens of folders but only a few columns are on screen.
+The resolution: the result set is a **queryable index** (matched paths + per-ancestor counts), not
+a global highlight, consulted **per visible row** in `bind`/refresh — so there's no concurrency to
+reconcile; a column only ever marks what it's showing. Badges live with the results pane (cleared
+on close), so it's a mode you enter and leave, not persistent chrome.
+
 ---
 
 ## Architecture these shape

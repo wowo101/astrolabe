@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Search results routed into the browser (directory badges)
+
+Built the "results into the browser" idea. The objection that motivated the design — *you can't
+highlight matches across many folders at once* — is right, and the resolution is to not try:
+instead of a global highlight, a search builds a **queryable index** once (a `SearchHits` of matched
+paths + a per-ancestor `subtree` count map), shared with every column. Each column consults it **per
+visible row** in `bind`/refresh — a directory shows an accent pill counting the matches in its
+subtree, a matched file gets a faint accent wash — so a column only ever marks what it's showing.
+No cross-folder concurrency to reconcile; the badge trail simply leads you down to the hits.
+
+Tied to the results pane's lifetime (as agreed): the index is built on `SearchDone` (capped at
+200k results — beyond that the ancestor walk isn't worth it and badges aren't useful guidance) and
+**cleared on `CloseResults`**, each followed by a broadcast `RefreshSearch` so realized rows update;
+newly-bound rows (as you drill) read the index in `bind`. The flat virtualised list stays the
+launchpad; the badges add orientation — complementary, which is why the `GtkListView` rewrite wasn't
+wasted.
+
+Mechanics: a hidden badge `GtkLabel` per row (between the lock and the drill arrow); the `search`
+field/badge/`apply_search_marks` are non-gated (empty + invisible in non-console builds), while the
+`RefreshSearch` input and `row_badge` lookup are `console`-gated (search only exists there). Verified
+against a `grep` in the repo: the root column's `src` directory badged `count=231`, no crash.
+
+---
+
 ## 2026-06-23 — Symlinks are recognised and marked
 
 Symlinks were a gap — the `standard::is-symlink` attribute had even been dropped during the perf

@@ -10,9 +10,7 @@
 //! shell in both directions, and terminal-driven moves mutate only the columns
 //! that differ (no full rebuild — see `navigate_to`).
 
-use std::cell::Cell;
-#[cfg(feature = "console")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -127,6 +125,10 @@ pub struct App {
     /// be sent to just the owning column (and the previous one cleared) instead of
     /// broadcast to every column.
     last_hover_col: Cell<Option<usize>>,
+    /// Shared with every column: search hits routed into the browser (directory
+    /// badges + matched-file highlight). Filled while the results pane is open,
+    /// cleared when it closes. Empty in builds without the console/search.
+    search_hits: crate::column::SharedSearch,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
     /// Shared with every column: whether a copy/move set is held (the context
@@ -324,6 +326,7 @@ impl App {
                     dir: gio::File::for_path(dir),
                     show_hidden: self.show_hidden.clone(),
                     clipboard_held: self.clipboard_held.clone(),
+                    search: self.search_hits.clone(),
                 });
                 self.nav.path.push(dir.clone());
             }
@@ -496,6 +499,45 @@ impl App {
             if split.position() < 80 {
                 split.set_position(220);
             }
+        }
+    }
+
+    /// Build the routed-into-the-browser search index from the hits: the matched
+    /// files, and a count of matches under each ancestor directory (so a column can
+    /// badge directories that lead to hits). Skipped past a sane size — beyond that
+    /// the badges aren't useful guidance and the ancestor walk isn't worth it.
+    #[cfg(feature = "console")]
+    fn build_search_index(&self, rows: &[crate::results::ResultRow]) {
+        const MAX_INDEX: usize = 200_000;
+        let mut hits = self.search_hits.borrow_mut();
+        hits.matches.clear();
+        hits.subtree.clear();
+        if rows.len() > MAX_INDEX {
+            return;
+        }
+        for r in rows {
+            hits.matches.insert(r.path.clone());
+            let mut anc = r.path.parent();
+            while let Some(dir) = anc {
+                *hits.subtree.entry(dir.to_path_buf()).or_default() += 1;
+                anc = dir.parent();
+            }
+        }
+    }
+
+    /// Clear the routed search index (the results pane closed).
+    #[cfg(feature = "console")]
+    fn clear_search_index(&self) {
+        let mut hits = self.search_hits.borrow_mut();
+        hits.matches.clear();
+        hits.subtree.clear();
+    }
+
+    /// Re-apply search badges/highlight to every column's realized rows.
+    #[cfg(feature = "console")]
+    fn refresh_search_marks(&self) {
+        for i in 0..self.columns.len() {
+            self.columns.send(i, ColumnInput::RefreshSearch);
         }
     }
 
@@ -832,6 +874,7 @@ impl SimpleComponent for App {
             action_clip_label: None,
             columns_hadj: None,
             last_hover_col: Cell::new(None),
+            search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             show_hidden: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
@@ -855,6 +898,7 @@ impl SimpleComponent for App {
             dir: gio::File::for_path(&root_path),
             show_hidden,
             clipboard_held: model.clipboard_held.clone(),
+            search: model.search_hits.clone(),
         });
 
         // The preview is the rightmost element of the scrolling stack, so it
@@ -1170,6 +1214,7 @@ impl SimpleComponent for App {
                             dir: file.clone(),
                             show_hidden: self.show_hidden.clone(),
                             clipboard_held: self.clipboard_held.clone(),
+                            search: self.search_hits.clone(),
                         });
                     }
                 }
@@ -1703,8 +1748,12 @@ impl SimpleComponent for App {
                     if let Some(search) = search {
                         let rows = crate::results::parse(&stdout, &search.base);
                         let n = rows.len();
+                        // Route the hits into the browser (directory badges +
+                        // matched-file highlight) before handing rows to the list.
+                        self.build_search_index(&rows);
                         self.results.set_rows(&search.query, &search.base, rows);
                         self.open_results();
+                        self.refresh_search_marks();
                         let summary = format!("{n} result{}", if n == 1 { "" } else { "s" });
                         self.console.stream_output(&summary);
                     }
@@ -1748,6 +1797,9 @@ impl SimpleComponent for App {
                 self.search = None;
                 self.results.clear();
                 self.results.widget.set_visible(false);
+                // Badges live with the results pane — clear them when it closes.
+                self.clear_search_index();
+                self.refresh_search_marks();
             }
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
