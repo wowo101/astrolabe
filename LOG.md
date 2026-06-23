@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Columns hold a standard width again (stop the hexpand leak)
+
+Resizable columns regressed the fixed width: columns shrank as more opened. Cause — the resizable
+rework wrapped each column as `[content (hexpand) | handle]`, and GTK propagates a child's `hexpand`
+flag *up* to a container that doesn't set its own. So the column root inherited `hexpand: true`, every
+column hexpanded, and the stack shared the viewport width among them (narrower with each new column)
+instead of holding `WIDTH` and scrolling. Fixed by setting `hexpand: false` *explicitly* on the column
+root — an explicit value stops the upward propagation, while the content box still expands *within* the
+column to keep the handle on the right edge. Columns now hold the standard width and the stack scrolls;
+a manual drag still sets that one root's `width_request`, and since each new column is built with the
+default, the width never transfers to children.
+
+---
+
 ## 2026-06-23 — Undo re-decides too; the overwrite guard is now symmetric
 
 Redo re-checked for overwrites but undo didn't — and undo's inverse for a move/rename is itself an

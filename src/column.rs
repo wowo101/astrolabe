@@ -217,6 +217,13 @@ impl FactoryComponent for Column {
         gtk::Box {
             set_orientation: gtk::Orientation::Horizontal,
             set_width_request: WIDTH,
+            // *Explicitly* non-expanding: the content box below sets `hexpand: true`
+            // (to fill the column beside the handle), and that flag would otherwise
+            // propagate *up* to this root — making every column hexpand and so share
+            // the viewport width (shrinking as more open) instead of holding its
+            // width and letting the stack scroll. The explicit value stops the
+            // propagation; a manual resize still sets this root's `width_request`.
+            set_hexpand: false,
             add_css_class: "column",
 
             gtk::Box {
