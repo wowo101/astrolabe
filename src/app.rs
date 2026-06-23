@@ -129,6 +129,10 @@ pub struct App {
     /// The left rail's button container, rebuilt when the set changes.
     #[cfg(feature = "console")]
     favourites_bar: Option<gtk::Box>,
+    /// Each favourite's path and its rail button, so the one matching the current
+    /// location can be highlighted (without rebuilding the rail on every nav).
+    #[cfg(feature = "console")]
+    favourite_buttons: RefCell<Vec<(PathBuf, gtk::Button)>>,
     #[cfg(feature = "console")]
     action_forward: Option<gtk::Button>,
     #[cfg(feature = "console")]
@@ -384,6 +388,9 @@ pub enum AppMsg {
     /// Add `dir` to the favourites rail — opens the icon picker first.
     #[cfg(feature = "console")]
     AddFavourite(PathBuf),
+    /// The rail's "+" — favourite the current directory.
+    #[cfg(feature = "console")]
+    AddCurrentFavourite,
     /// The icon picker chose `icon` for the pending favourite `path` — commit it.
     #[cfg(feature = "console")]
     FavouriteChosen { path: PathBuf, icon: String },
@@ -610,6 +617,9 @@ impl App {
             self.record_nav(&dir);
             self.update_action_bar();
         }
+        // Light up the favourite that contains the current location.
+        #[cfg(feature = "console")]
+        self.refresh_favourites_active();
     }
 
     /// Record a visit to `dir` in the back/forward history, unless we're moving
@@ -825,8 +835,9 @@ impl App {
     }
 
     /// Rebuild the favourites rail from the current set: one flat icon button per
-    /// favourite (click → jump there, right-click → remove). Called on startup and
-    /// whenever the set changes.
+    /// favourite (click → jump there, right-click → remove), then a spacer and a "+"
+    /// that favourites the current directory. Called on startup and when the set
+    /// changes.
     #[cfg(feature = "console")]
     fn rebuild_favourites(&self, sender: &ComponentSender<Self>) {
         let Some(bar) = &self.favourites_bar else {
@@ -835,11 +846,16 @@ impl App {
         while let Some(child) = bar.first_child() {
             bar.remove(&child);
         }
+        self.favourite_buttons.borrow_mut().clear();
         for fav in self.favourites.borrow().iter() {
             let btn = gtk::Button::from_icon_name(&fav.icon);
             btn.add_css_class("flat");
+            btn.add_css_class("favourite");
             btn.set_tooltip_text(Some(&fav.label));
             btn.set_cursor_from_name(Some("pointer"));
+            self.favourite_buttons
+                .borrow_mut()
+                .push((fav.path.clone(), btn.clone()));
             {
                 let input = sender.input_sender().clone();
                 let path = fav.path.clone();
@@ -875,6 +891,47 @@ impl App {
             });
             btn.add_controller(rc);
             bar.append(&btn);
+        }
+
+        // A spacer pushes the "+" (favourite the current directory) to the bottom.
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        bar.append(&spacer);
+        let add = gtk::Button::from_icon_name("list-add-symbolic");
+        add.add_css_class("flat");
+        add.set_tooltip_text(Some("Add the current folder to favourites"));
+        add.set_cursor_from_name(Some("pointer"));
+        {
+            let input = sender.input_sender().clone();
+            add.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::AddCurrentFavourite);
+            });
+        }
+        bar.append(&add);
+
+        self.refresh_favourites_active();
+    }
+
+    /// Highlight the rail button for the favourite that *contains* the current
+    /// location (the longest path that is a prefix of it) — so the rail shows where
+    /// you are. Cheap; called on every navigation.
+    #[cfg(feature = "console")]
+    fn refresh_favourites_active(&self) {
+        let here = self.nav.deepest().unwrap_or_else(|| self.nav.root().to_path_buf());
+        // The most specific favourite the current path sits within.
+        let active = self
+            .favourite_buttons
+            .borrow()
+            .iter()
+            .filter(|(p, _)| here.starts_with(p))
+            .map(|(p, _)| p.clone())
+            .max_by_key(|p| p.as_os_str().len());
+        for (path, btn) in self.favourite_buttons.borrow().iter() {
+            if Some(path) == active.as_ref() {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
         }
     }
 
@@ -1364,6 +1421,8 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             favourites_bar: None,
             #[cfg(feature = "console")]
+            favourite_buttons: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
             action_forward: None,
             #[cfg(feature = "console")]
             action_trash: None,
@@ -1663,24 +1722,32 @@ impl SimpleComponent for App {
             model.results_split = Some(split);
         }
 
-        // Favourites rail: a narrow icon-only strip to the *left* of the browser
-        // region (mirrors the results-pane "wrap whatever's there" pattern, but
-        // horizontally). Click a favourite to jump there; right-click to remove;
-        // "Add to Favourites" (row context menu) adds via the icon picker.
+        // Favourites rail: a slim icon-only strip down the *full height* of the
+        // content area (left of the console + browser, below the header) — so it
+        // reads as a sidebar rather than a half-height strip beside the browser.
+        // Click a favourite to jump there; right-click to remove; the bottom "+"
+        // and a directory's "Add to Favourites" both add via the icon picker.
         #[cfg(feature = "console")]
         {
             let bar = gtk::Box::new(gtk::Orientation::Vertical, 2);
             bar.add_css_class("favourites-bar");
             model.favourites_bar = Some(bar.clone());
-            if let Some(main) = widgets.outer.last_child() {
-                widgets.outer.remove(&main);
-                main.set_hexpand(true);
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                row.set_vexpand(true);
-                row.append(&bar);
-                row.append(&main);
-                widgets.outer.append(&row);
+            // Move everything below the header into a content column, then put the
+            // rail to its left.
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            content.set_hexpand(true);
+            content.set_vexpand(true);
+            let mut child = widgets.header_bar.next_sibling();
+            while let Some(w) = child {
+                child = w.next_sibling();
+                widgets.outer.remove(&w);
+                content.append(&w);
             }
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            row.set_vexpand(true);
+            row.append(&bar);
+            row.append(&content);
+            widgets.outer.append(&row);
             model.rebuild_favourites(&sender);
         }
 
@@ -2031,6 +2098,14 @@ impl SimpleComponent for App {
             // Add a folder to the favourites rail — pick an icon first.
             #[cfg(feature = "console")]
             AppMsg::AddFavourite(dir) => self.open_icon_picker(dir, &sender),
+
+            // The rail "+" — favourite the current directory.
+            #[cfg(feature = "console")]
+            AppMsg::AddCurrentFavourite => {
+                if let Some(dir) = self.nav.deepest() {
+                    self.open_icon_picker(dir, &sender);
+                }
+            }
 
             // Icon chosen → commit the favourite (skip if already present), persist,
             // rebuild the rail.

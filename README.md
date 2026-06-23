@@ -57,13 +57,16 @@ porting Pantheon's Vala/GTK3.
   **double-click** it to fit the column to its content.
 
 **Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
-feature) holds folder shortcuts — click one to **jump there**, right-click to remove. It
-starts with **Home** and **Trash** and is grown by **"Add to Favourites"** (a directory's
-right-click menu), which opens an **icon picker** drawn from the app's own symbolic icon
-set. Clicking a favourite is a **jump** — it reveals the *trail* (scrolls so the leading
-directories that lead to the destination are in view), rather than scrolling hard right to the
-deepest column. The list **persists** across sessions (tab-separated lines under the XDG config dir).
-Styled like the action bar; a favourite is just a saved jump target in the one tree.
+feature), a **slim, full-height** strip down the left of the content area, holds folder
+shortcuts — click one to **jump there**, right-click to remove. Icons are dimmed at rest
+(it's chrome) and brighten on hover; the favourite **containing the current location** is
+shown full-strength with an accent. It starts with **Home** and **Trash**, is grown by the
+rail's bottom **"+"** (favourite the current folder) or **"Add to Favourites"** (a directory's
+right-click menu) — both open an **icon picker** drawn from the app's own symbolic icon set —
+and **persists** across sessions (tab-separated lines under the XDG config dir). Clicking a
+favourite is a **jump**: it reveals the *trail* (scrolls so the leading directories are in view)
+rather than scrolling hard right to the deepest column. A favourite is just a saved jump target
+in the one tree.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable

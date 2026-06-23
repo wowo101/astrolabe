@@ -355,10 +355,12 @@ on close), so it's a mode you enter and leave, not persistent chrome.
 - **Favourites are saved jump targets, not a separate place-space.** Because the root is the
   system root and navigation is "jump to a point in the one tree" (P2 / the root-clamp), a favourite
   needn't be anything more than a stored path + an icon; clicking it is an ordinary `NavigateTo`.
-  So the rail is a thin persisted list (left of the browser), not a bookmarks subsystem — and Trash
-  is just the favourite pointing at the trash files dir, reachable like any folder. Adding goes
-  through a directory's context menu (the target is the clicked folder), and the icon picker reuses
-  the app's own symbolic set so favourites read as part of the chrome.
+  So the rail is a thin persisted list (a slim, full-height left sidebar), not a bookmarks subsystem
+  — and Trash is just the favourite pointing at the trash files dir, reachable like any folder.
+  Adding goes through a directory's context menu or the rail's "+" (the target is that folder), and
+  the icon picker reuses the app's own symbolic set so favourites read as part of the chrome (dimmed
+  at rest; the favourite *containing* the current location lights up, so the rail also shows position,
+  not just destinations).
 - **Command surface (`console`)**: a fixed-height region above the browser — transcript
   (P5), the breadcrumb as the seam bar, a `❯` input pinned at the seam. Commands run via
   `gio::Subprocess` in the current dir; `cd` is intercepted (P4); FS changes flow back into

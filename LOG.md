@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Favourites rail, take 2: slim, full-height, dimmed (option A)
+
+The first rail felt clunky — half-height beside the browser, mostly blank, heavy full-white icons.
+Reworked to the agreed option A (a places sidebar):
+- **Full height.** Instead of wrapping just the browser region, the rail now wraps *everything below
+  the header* (console + results + browser) — move those into a content column, rail to its left. So
+  it reads as a sidebar, not a strip, and is consistent above the history too (the user's "should go
+  full height").
+- **Slim + dimmed.** Tight padding; icons at `opacity: 0.55` (chrome, not content) brightening to
+  full on hover — fixing the "heavy white" and making the mostly-empty rail read as intentional.
+- **Active = where you are.** The favourite *containing* the current location (longest path prefix)
+  gets full opacity + an accent (`refresh_favourites_active`, recomputed each navigation from a stored
+  `path → button` list — no rebuild per nav). So the rail isn't just launchers; it shows position.
+- **Bottom "+".** A spacer pushes a "+" to the bottom that favourites the current directory — the
+  always-visible counterpart to the row context-menu "Add to Favourites" (both go through the icon
+  picker).
+
+---
+
 ## 2026-06-23 — Jumping into a hidden/deep path lands correctly (the Trash favourite)
 
 Two defects surfaced by the Trash favourite (`~/.local/share/Trash/files`):

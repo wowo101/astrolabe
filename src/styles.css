@@ -186,20 +186,30 @@
     background-color: alpha(currentColor, 0.12);
 }
 
-/* Favourites rail: a narrow icon-only strip left of the browser, styled like the
-   action bar (flat icon buttons, a subtle ground and a separating right rule). */
+/* Favourites rail: a slim, full-height icon-only sidebar left of the content,
+   styled like the action bar (a subtle ground + a separating right rule). Icons
+   are dimmed at rest (chrome, not content) and brighten on hover; the favourite
+   containing the current location is shown full-strength with an accent. */
 .favourites-bar {
-    padding: 4px 2px;
+    padding: 4px 3px;
     background-color: alpha(currentColor, 0.04);
     border-right: 1px solid alpha(currentColor, 0.12);
 }
 .favourites-bar button {
     min-height: 0;
     min-width: 0;
-    padding: 6px;
+    padding: 5px;
+    opacity: 0.55;
 }
 .favourites-bar button:hover {
+    opacity: 1;
     background-color: alpha(currentColor, 0.12);
+}
+/* The active favourite (current location is within it). */
+.favourites-bar button.favourite.active {
+    opacity: 1;
+    color: @accent_color;
+    background-color: alpha(@accent_bg_color, 0.20);
 }
 /* Icon picker popover: a tight grid of our symbolic icons. */
 .icon-picker flowboxchild {
