@@ -160,6 +160,9 @@ pub struct App {
     search_hits: crate::column::SharedSearch,
     /// Shared with every column's hidden-files filter.
     show_hidden: Rc<Cell<bool>>,
+    /// The show-hidden eye toggle, so a navigation into a hidden path can switch it
+    /// on (and keep the button in sync). `None` until the header is built.
+    show_hidden_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column: whether a copy/move set is held (the context
     /// menu shows Paste only when it is).
     clipboard_held: Rc<Cell<bool>>,
@@ -460,10 +463,40 @@ impl App {
         self.navigate(target, Reveal::Trail, sender);
     }
 
+    /// If `target`'s path passes through a hidden directory (a dot-name), turn on
+    /// show-hidden — otherwise that ancestor is filtered out of its parent column and
+    /// the chain looks broken (e.g. Trash lives under `.local`). General: every
+    /// navigation calls this, so favourites, breadcrumb, *and* search-result jumps
+    /// all reveal the path they land on.
+    fn reveal_hidden_in_path(&self, target: &Path) {
+        if self.show_hidden.get() {
+            return;
+        }
+        let has_hidden = target.components().any(|c| {
+            matches!(c, std::path::Component::Normal(s)
+                if s.to_string_lossy().starts_with('.'))
+        });
+        if !has_hidden {
+            return;
+        }
+        self.show_hidden.set(true);
+        for i in 0..self.columns.len() {
+            self.columns.send(i, ColumnInput::RefreshFilter);
+        }
+        // Keep the eye toggle in sync (its handler re-applies SetShowHidden, which is
+        // idempotent with what we just did).
+        if let Some(t) = &self.show_hidden_toggle {
+            t.set_active(true);
+        }
+    }
+
     /// Move the column stack to `target`, mutating only the columns that differ
     /// from what's already shown — shared left columns stay put (no flicker) — and
     /// refresh the breadcrumb. `reveal` decides what gets scrolled into view.
     fn navigate(&mut self, target: &Path, reveal: Reveal, sender: &ComponentSender<Self>) {
+        // Show hidden ancestors first, so a hidden dir in the path can be selected
+        // in its parent column (built below) rather than filtered out.
+        self.reveal_hidden_in_path(target);
         let chain = dir_chain(self.nav.root(), target);
         let common = self
             .nav
@@ -1350,6 +1383,7 @@ impl SimpleComponent for App {
             last_hover_col: Cell::new(None),
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             show_hidden: Rc::new(Cell::new(true)),
+            show_hidden_toggle: None,
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -1606,6 +1640,7 @@ impl SimpleComponent for App {
                 let _ = input.send(AppMsg::SetShowHidden(b.is_active()));
             });
             widgets.view_controls.append(&toggle);
+            model.show_hidden_toggle = Some(toggle);
         }
 
         // Results pane (search hits) above the browser, in a resizable vertical
@@ -1859,9 +1894,12 @@ impl SimpleComponent for App {
             AppMsg::NavigateTo(path) => {
                 // A jump (favourite / breadcrumb segment): reveal the trail, so the
                 // directories leading to the destination are in view, not scrolled off.
+                // Deliberately *don't* focus the deepest column: focusing it makes the
+                // scroller auto-scroll right to it, which fought the trail scroll
+                // (the unreliable "works once, not twice"). A mouse jump leaves focus
+                // where it is.
                 self.jump_to(&path, &sender);
                 self.preview.emit(PreviewMsg::Hide);
-                self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
                 #[cfg(feature = "terminal")]
                 self.terminal.set_directory(&path);
             }

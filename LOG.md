@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-23 — Jumping into a hidden/deep path lands correctly (the Trash favourite)
+
+Two defects surfaced by the Trash favourite (`~/.local/share/Trash/files`):
+
+- **Hidden ancestors broke the chain.** With show-hidden off, `.local` is filtered out of its parent
+  column, so the trail couldn't select it and the path looked broken. Fixed generally in `navigate`:
+  `reveal_hidden_in_path` turns show-hidden on (and syncs the eye toggle) whenever the *target's*
+  path passes through a dot-named directory — *before* the columns are built, so the hidden ancestor
+  is selectable. Because every navigation runs it, this also covers **search-result** jumps and
+  breadcrumb jumps, not just favourites (the "make it general" the feature wanted).
+
+- **The trail scroll was unreliable ("worked once, not twice").** `NavigateTo` grabbed focus on the
+  deepest column, and GTK's `ScrolledWindow` auto-scrolls horizontally to the focused widget — pulling
+  the view hard right, racing (and usually beating) the trail's scroll-to-start. A mouse jump doesn't
+  need to steal focus into the columns, so `NavigateTo` no longer calls `GrabFocus`; the trail reveal
+  now wins deterministically.
+
+---
+
 ## 2026-06-23 — Treemap shows *real* storage; skips pseudo-filesystems
 
 At `/` the map was slow and `/proc` swamped it with ~128 TB. Two causes, both fixed in `walk_sizes`:
