@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Post-review cleanups
+
+Two independent review agents went over the session's commits (the `actions.rs`/`ActionButtons`
+refactor, the column-width rework, nav-up deselect, and the treemap budget + hover panel). **No
+correctness bugs** — the cache-poisoning invariant, the per-child budget, the deselect index, the
+extraction visibilities, and the tooltip hit-test all checked out. Applied the cleanups they surfaced:
+
+- **No full-cache clone on the truncated treemap render.** `build_children` gained an `overlay:
+  Option<&HashMap>` consulted after the authoritative `sizes`, so the incomplete path passes the
+  worker's approximate child totals directly instead of cloning the whole (post-`/`-walk, possibly
+  huge) cache and extending it.
+- `column::MIN_WIDTH` dropped back to a private `const` (only used within `column.rs` now that the
+  app-side auto-fit is gone).
+- Doc accuracy: "primary-monitor" → "first monitor" (GDK4 has no primary-monitor concept;
+  `monitors().item(0)` is the first enumerated one) in both the `default_width` comment and README.
+- Minor: hoisted the `~`-prefix out of the `write_header` `format!`.
+
+All feature configs build; clippy clean; 30 tests pass.
+
+---
+
 ## 2026-06-25 — An `explore` launcher command
 
 Requested: a CLI command (`explore`) to start Space Explorer in a directory, with that directory

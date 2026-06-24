@@ -51,7 +51,7 @@ porting Pantheon's Vala/GTK3.
 - `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
   appends the next column (for a directory) or a **preview pane** (for a file).
 - Container is a horizontally-scrolling `GtkScrolledWindow`. Columns open at a **fixed default
-  width** — about a quarter of a half-screen window (≈ primary-monitor width / 8, clamped to
+  width** — about a quarter of a half-screen window (≈ the first monitor's width / 8, clamped to
   `[140 px, 900 px]`), so a typical half-screen tile shows ~4 columns at a comfortable reading width.
   Width is **sticky**: opening/closing columns and resizing the window never rescale a column. The
   only thing that changes a column's width is the user — **drag** the thin handle on its right edge

@@ -28,12 +28,12 @@ use relm4::gtk::{self, gio, pango, prelude::*};
 /// narrow columns" failure mode.
 const WIDTH: i32 = 240;
 /// Bounds for a column width (the drag/double-click floor and ceiling).
-pub(crate) const MIN_WIDTH: i32 = 140;
+const MIN_WIDTH: i32 = 140;
 const MAX_WIDTH: i32 = 900;
 
 /// The width a column opens at on this display: roughly a quarter of a half-screen
-/// window (≈ primary-monitor width / 8), so a typical half-screen tile shows about
-/// four columns at a comfortable reading width. Computed once at startup and held —
+/// window (≈ the first monitor's width / 8), so a typical half-screen tile shows
+/// about four columns at a comfortable reading width. Computed once at startup and held —
 /// opening/closing columns and resizing the window never rescale a column; only a
 /// manual drag (or double-click-to-fit) on its handle does. Clamped to the drag
 /// bounds, with a 1920px fallback when the monitor can't be queried.

@@ -539,7 +539,7 @@ impl Treemap {
     /// the area — used while the map is collapsed, so the chrome still tracks the
     /// current directory.
     pub fn frame_label(&self, dir: &Path) {
-        let total = build_children(dir, &self.sizes.borrow())
+        let total = build_children(dir, &self.sizes.borrow(), None)
             .ok()
             .map(|c| c.iter().map(|n| n.size as u64).sum());
         write_header(&self.header, dir, total, false);
@@ -576,7 +576,7 @@ impl Treemap {
         // Invalidate any in-flight sizing job (we're showing something new).
         self.generation.set(self.generation.get() + 1);
 
-        let built = build_children(dir, &self.sizes.borrow());
+        let built = build_children(dir, &self.sizes.borrow(), None);
         match built {
             Ok(children) => self.show_ready(dir, children),
             Err(missing) => self.show_computing(dir, missing),
@@ -678,15 +678,11 @@ impl Treemap {
             }
             *computing.borrow_mut() = None;
             // Fast path: every child fully sized → render straight from the cache.
-            // Otherwise overlay the approximate child totals so a budget-truncated
-            // directory still shows (at its partial size), and mark the header `~`.
-            let children = if complete {
-                build_children(&dir, &sizes.borrow()).unwrap_or_default()
-            } else {
-                let mut lookup = sizes.borrow().clone();
-                lookup.extend(partial);
-                build_children(&dir, &lookup).unwrap_or_default()
-            };
+            // Otherwise overlay the approximate child totals (without cloning the
+            // cache) so a budget-truncated directory still shows at its partial
+            // size, and mark the header `~`.
+            let overlay = (!complete).then_some(&partial);
+            let children = build_children(&dir, &sizes.borrow(), overlay).unwrap_or_default();
             let total: u64 = children.iter().map(|n| n.size as u64).sum();
             write_header(&header, &dir, Some(total), !complete);
             area.set_nodes(children); // clears the "Computing…" message
@@ -699,7 +695,10 @@ impl Treemap {
 /// approximate root-level total reads as approximate rather than exact.
 fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bool) {
     let size = match total {
-        Some(t) => format!("{}{}", if partial { "~" } else { "" }, crate::util::format_size(t)),
+        Some(t) => {
+            let prefix = if partial { "~" } else { "" };
+            format!("{prefix}{}", crate::util::format_size(t))
+        }
         None => "…".to_string(),
     };
     header.set_markup(&format!(
@@ -1024,7 +1023,15 @@ fn window_corner_radius() -> f64 {
 /// (read-only). Files are sized cheaply from metadata. Returns `Err(missing)`
 /// listing the child directories whose recursive size isn't cached yet — the
 /// caller walks those off-thread. An unreadable `dir` is simply empty.
-fn build_children(dir: &Path, sizes: &HashMap<PathBuf, u64>) -> Result<Vec<Node>, Vec<PathBuf>> {
+///
+/// `overlay` is consulted after `sizes` for a directory's size — used to render a
+/// budget-truncated walk from the worker's *approximate* child totals without
+/// cloning the whole authoritative cache (the partials must not be cached).
+fn build_children(
+    dir: &Path,
+    sizes: &HashMap<PathBuf, u64>,
+    overlay: Option<&HashMap<PathBuf, u64>>,
+) -> Result<Vec<Node>, Vec<PathBuf>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
@@ -1037,7 +1044,7 @@ fn build_children(dir: &Path, sizes: &HashMap<PathBuf, u64>) -> Result<Vec<Node>
         let is_dir = file_type.is_dir();
         let path = entry.path();
         let size = if is_dir {
-            match sizes.get(&path) {
+            match sizes.get(&path).or_else(|| overlay.and_then(|o| o.get(&path))) {
                 Some(&cached) => cached,
                 None => {
                     missing.push(path);
