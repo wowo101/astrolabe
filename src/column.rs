@@ -1363,7 +1363,7 @@ fn build_context_menu(
                     let app = app.clone();
                     let gfile = gfile.clone();
                     ab.connect_clicked(move |inner| {
-                        let _ = app.launch(&[gfile.clone()], gio::AppLaunchContext::NONE);
+                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
                         popdown_menu(inner);
                     });
                     list.append(&ab);
