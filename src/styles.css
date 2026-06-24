@@ -184,7 +184,7 @@
    show-hidden reads as "on"). Disabled buttons keep the theme's own dimming. */
 .action-bar button:not(:disabled),
 .view-toggles > button:not(:disabled) {
-    opacity: 0.55;
+    opacity: 0.78;
 }
 .action-bar button:hover:not(:disabled),
 .view-toggles > button:hover:not(:disabled),
@@ -207,7 +207,7 @@
     min-height: 0;
     min-width: 0;
     padding: 5px;
-    opacity: 0.55;
+    opacity: 0.78;
 }
 .favourites-bar button:hover {
     opacity: 1;
@@ -288,7 +288,7 @@
     padding: 2px 4px;
     min-height: 0;
     min-width: 0;
-    opacity: 0.5;
+    opacity: 0.78;
 }
 .console-prompt:hover {
     opacity: 1;
@@ -391,7 +391,7 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     min-height: 0;
     min-width: 0;
     padding: 0 4px;
-    opacity: 0.55;
+    opacity: 0.78;
 }
 .map-toggle:hover {
     opacity: 1;

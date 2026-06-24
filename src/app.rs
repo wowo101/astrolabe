@@ -182,6 +182,10 @@ pub struct App {
     /// yet, fall back to a balanced 50%).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     map_expanded_pos: Cell<i32>,
+    /// The in-flight expand/collapse animation of the split divider (kept alive
+    /// while it plays; replaced on each toggle).
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    map_anim: RefCell<Option<adw::TimedAnimation>>,
 }
 
 /// Whether the held clipboard set will be copied or moved on paste.
@@ -582,6 +586,26 @@ impl App {
             child = c.next_sibling();
             c.set_width_request(w);
         }
+    }
+
+    /// Smoothly animate the split divider to `target` (eased ~200ms) — so the map
+    /// area, and the seam bar (with its toggle) riding above it, slide rather than
+    /// jump. `set_position` clamps each frame, so an over-target collapse settles at
+    /// the seam floor.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    fn animate_split_to(&self, target: i32) {
+        use adw::prelude::AnimationExt;
+        let Some(split) = &self.split else {
+            return;
+        };
+        let cb = adw::CallbackAnimationTarget::new({
+            let split = split.clone();
+            move |v| split.set_position(v as i32)
+        });
+        let anim = adw::TimedAnimation::new(split, split.position() as f64, target as f64, 200, cb);
+        anim.set_easing(adw::Easing::EaseOutCubic);
+        anim.play();
+        *self.map_anim.borrow_mut() = Some(anim);
     }
 
     /// Frame the current directory in the treemap (one level, zoomable). When the
@@ -1460,6 +1484,8 @@ impl SimpleComponent for App {
             map_toggle: None,
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             map_expanded_pos: Cell::new(0),
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            map_anim: RefCell::new(None),
         };
 
         let columns_box = model.columns.widget();
@@ -1680,6 +1706,12 @@ impl SimpleComponent for App {
             preview_widget.set_visible(true);
             bottom.add_named(preview_widget, Some("preview"));
             bottom.set_visible_child_name("map");
+            // The stack carries the height: it expands to fill the bottom region and
+            // can shrink to 0 (min-height 0), so collapsing slides the divider down to
+            // the seam (the seam, not vexpanding, keeps its natural height — the split's
+            // floor with `shrink_end_child(false)` — so it's never clipped).
+            bottom.set_vexpand(true);
+            bottom.set_size_request(-1, 0);
 
             // The split's end child is [seam (always) | bottom stack (collapsible)].
             let bottom_region = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2716,28 +2748,18 @@ impl SimpleComponent for App {
                     b.set_icon_name(if show { "pan-down-symbolic" } else { "pan-end-symbolic" });
                     b.set_tooltip_text(Some(if show { "Collapse the map" } else { "Expand the map" }));
                 }
-                if let Some(stack) = &self.bottom_stack {
-                    stack.set_visible(show);
-                }
+                // Slide the divider (the stack stays in the tree, shrinking to 0 — so
+                // the area squeezes smoothly rather than vanishing).
                 if let Some(split) = &self.split {
+                    let h = split.height();
                     if show {
-                        // Restore the divider where it was (else balance 50%).
-                        let split = split.clone();
                         let pos = self.map_expanded_pos.get();
-                        relm4::gtk::glib::idle_add_local_once(move || {
-                            let h = split.height();
-                            if h > 0 {
-                                split.set_position(if pos > 0 { pos } else { (h as f64 * 0.5) as i32 });
-                            }
-                        });
+                        self.animate_split_to(if pos > 0 { pos } else { (h as f64 * 0.5) as i32 });
                     } else {
-                        // Remember the divider, then push it down so only the seam shows
-                        // (the Paned clamps to the collapsed end child's min height).
+                        // Remember the divider, then slide it to the seam floor (the
+                        // Paned clamps the over-target to the collapsed min).
                         self.map_expanded_pos.set(split.position());
-                        let split = split.clone();
-                        relm4::gtk::glib::idle_add_local_once(move || {
-                            split.set_position(split.height());
-                        });
+                        self.animate_split_to(h);
                     }
                 }
                 // Keep the seam's dir label current either way (cheap when collapsed).

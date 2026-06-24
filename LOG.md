@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Button at-rest opacity, and an animated map collapse
+
+- **At-rest opacity 0.55 → 0.78.** The dimmed chrome read too close to GTK's disabled state (~0.5);
+  widened the gap so enabled-at-rest is clearly distinct (full on hover/checked). Applied uniformly
+  to the action bar, view toggles, favourites rail, the prompt log toggle, and the map toggle.
+- **The map collapse/expand now slides** (`adw::TimedAnimation`, ~200ms ease-out, on the split
+  divider) instead of jumping — important because the seam bar (with the toggle you just clicked)
+  changes position. The stack stays in the tree with `min-height 0` and `vexpand`, so the area
+  squeezes smoothly to the seam floor rather than vanishing; `set_position` clamps each frame, so the
+  collapse over-target settles exactly at the seam (which `shrink_end_child(false)` protects from
+  clipping). The animation is retained on `App` while it plays.
+
+---
+
 ## 2026-06-24 — Toolbar part 2: map toggle in an always-visible seam; chrome-dim buttons
 
 - **Map toggle moved into the treemap's seam bar** (the third button move). The blocker was the
