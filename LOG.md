@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — "Open Terminal Here" in the context menu
+
+Requested: a context-menu action that opens a terminal in the directory. The user's terminal is Kitty
+and shell is fish, and this is their personal tool, so it's a direct `kitty --directory <dir> fish`
+spawn (verified: both on PATH, `--directory` is the flag). Target = the clicked directory if the
+right-click landed on a dir row, else the column's directory (so it also works off a file row or empty
+space). Implemented as a **leaf launch** in `build_context_menu` — same rationale as Open / Open With:
+launches aren't filesystem mutations, so they spawn there rather than routing through the reversible
+action path. `std::process::Command::spawn` (fire-and-forget; the window is its own process). Lives in
+the `console`-gated menu, where the rest of the context menu already lives.
+
+---
+
 ## 2026-06-25 — Columns: sticky widths, calibrated default (drop the auto-fit)
 
 The recurring "columns still don't behave as they should." The old model auto-fit every column to

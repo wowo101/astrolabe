@@ -1417,6 +1417,22 @@ fn build_context_menu(
         item("Paste", MenuAction::Paste);
     }
     item("New Folder", MenuAction::NewFolder);
+    // Open a terminal (Kitty running fish) in this location — a directory row's own
+    // directory, else the column's. A leaf launch like Open/Open-With, so it spawns
+    // here rather than routing through the action path.
+    {
+        let target = fav_dir.clone().unwrap_or_else(|| dir.to_path_buf());
+        let b = menu_button("Open Terminal Here");
+        b.connect_clicked(move |btn| {
+            let _ = std::process::Command::new("kitty")
+                .arg("--directory")
+                .arg(&target)
+                .arg("fish")
+                .spawn();
+            popdown_menu(btn);
+        });
+        menu.append(&b);
+    }
     // Only for a directory row: favourite *that* directory (the generic `item`
     // would send the column's dir, so this one carries `fav_dir` explicitly).
     if let Some(fav) = fav_dir {
