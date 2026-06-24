@@ -74,6 +74,7 @@ pub struct Column {
     /// The backing directory model (under the filter/sort/selection chain), kept so
     /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
     /// change (see `ReconcileIfStale`).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     directory_list: gtk::DirectoryList,
     /// This column's directory (drop target when a drag lands on empty space).
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
