@@ -460,6 +460,11 @@ impl App {
             self.columns
                 .send(i, ColumnInput::SelectChild(self.nav.path[i + 1].clone()));
         }
+        // Clear any selection in the column we land on (the deepest). The trail
+        // loop only ever *sets* selections in parent columns, so navigating *up*
+        // (e.g. to root) would otherwise leave the old child highlighted there.
+        let deepest = self.nav.path.len().saturating_sub(1);
+        self.columns.send(deepest, ColumnInput::Deselect);
 
         self.reveal_deepest_column();
 

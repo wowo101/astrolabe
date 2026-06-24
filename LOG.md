@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Fix stale selection when navigating up
+
+Navigating *up* (e.g. to root) left the previously-selected child highlighted in the column you land
+on. `go_to` highlights the trail by selecting each path entry's child in its **parent** column, but it
+never touched the **deepest** column — on a drill-*in* that column is fresh, but on a jump *up* it's an
+existing column still showing its old child. Fix: after the trail loop, send `ColumnInput::Deselect`
+(programmatic, so no nav echo) to the deepest column, matching the existing contract that "landing on a
+directory selects nothing in its new deepest column." One line; all configs build.
+
+---
+
 ## 2026-06-25 — Favourites rail chrome: top rule + a single active cue
 
 Two small fixes from using it:
