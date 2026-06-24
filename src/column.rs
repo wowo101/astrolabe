@@ -71,6 +71,10 @@ enum SelectionCause {
 pub struct Column {
     selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
+    /// The backing directory model (under the filter/sort/selection chain), kept so
+    /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
+    /// change (see `ReconcileIfStale`).
+    directory_list: gtk::DirectoryList,
     /// This column's directory (drop target when a drag lands on empty space).
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     dir: PathBuf,
@@ -118,6 +122,11 @@ pub enum ColumnInput {
     GrabFocus,
     /// Re-evaluate the hidden-files filter (the global toggle changed).
     RefreshFilter,
+    /// After a mutating action, re-enumerate *if* the model still shows a file that
+    /// no longer exists on disk — i.e. a file monitor missed the change. A no-op
+    /// (no flicker) when the monitor already updated. Console-only (actions are).
+    #[cfg(feature = "console")]
+    ReconcileIfStale,
     /// Highlight the row for this child path *without* emitting (used when
     /// navigation is driven from outside the column — terminal `cd` or a
     /// breadcrumb click — so it doesn't loop back as a user navigation).
@@ -270,7 +279,8 @@ impl FactoryComponent for Column {
                 .map(|info| show_hidden.get() || !info.is_hidden())
                 .unwrap_or(true)
         });
-        let filter_model = gtk::FilterListModel::new(Some(directory_list), Some(filter.clone()));
+        let filter_model =
+            gtk::FilterListModel::new(Some(directory_list.clone()), Some(filter.clone()));
         let sort_model = gtk::SortListModel::new(Some(filter_model), Some(file_sorter()));
         // Multi-selection so Ctrl/Shift-click can build a set; a plain click
         // still selects one (unselecting the rest) — see the selection handler.
@@ -279,6 +289,7 @@ impl FactoryComponent for Column {
         Column {
             selection,
             filter,
+            directory_list,
             dir: init.dir.path().unwrap_or_default(),
             index: index.clone(),
             list_view: None,
@@ -1138,6 +1149,22 @@ impl FactoryComponent for Column {
             ColumnInput::RefreshFilter => {
                 self.filter.changed(gtk::FilterChange::Different);
             }
+            // Belt-and-suspenders for a missed file-monitor event: if the entry count
+            // on disk differs from the model's, the monitor missed a change (add or
+            // remove) — force a re-read. Cheap: one `read_dir` (a `getdents`, no
+            // per-entry `stat`) vs the model's count. When they match (the monitor
+            // worked — the common case) it does nothing, so no flicker. The raw
+            // `directory_list` count is comparable to `read_dir` (both list all
+            // entries; the hidden-files *filter* sits above it).
+            #[cfg(feature = "console")]
+            ColumnInput::ReconcileIfStale => {
+                let on_disk = std::fs::read_dir(&self.dir).map(|it| it.count());
+                if on_disk.is_ok_and(|n| n != self.directory_list.n_items() as usize) {
+                    let file = gio::File::for_path(&self.dir);
+                    self.directory_list.set_file(None::<&gio::File>);
+                    self.directory_list.set_file(Some(&file));
+                }
+            }
             ColumnInput::SelectChild(path) => {
                 *self.desired.borrow_mut() = Some(path);
                 // `Programmatic` is a one-shot covering only the synchronous
@@ -1349,14 +1376,18 @@ fn build_context_menu(
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
 
+    // Order (chosen): Copy, Cut, Paste (if a set is held), Rename, Move to Trash,
+    // Compress. Paste is also offered on empty space.
     if on_row {
         item("Copy", MenuAction::Copy);
         item("Cut", MenuAction::Cut);
+        if can_paste {
+            item("Paste", MenuAction::Paste);
+        }
         item("Rename", MenuAction::Rename);
-        item("Compress", MenuAction::Compress);
         item("Move to Trash", MenuAction::Trash);
-    }
-    if can_paste {
+        item("Compress", MenuAction::Compress);
+    } else if can_paste {
         item("Paste", MenuAction::Paste);
     }
     item("New Folder", MenuAction::NewFolder);

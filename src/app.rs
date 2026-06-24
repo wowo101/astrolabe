@@ -546,6 +546,18 @@ impl App {
         }
     }
 
+    /// After a mutating action, ask any *visible* column whose directory was written
+    /// to re-read itself if the file monitor missed the change — the safety net for
+    /// the occasional dropped inotify event (a no-op when the monitor worked).
+    #[cfg(feature = "console")]
+    fn reconcile_columns(&self, write_dirs: &[PathBuf]) {
+        for i in 0..self.columns.len() {
+            if self.nav.path.get(i).is_some_and(|d| write_dirs.contains(d)) {
+                self.columns.send(i, ColumnInput::ReconcileIfStale);
+            }
+        }
+    }
+
     /// Size the columns to fit the window: each gets `viewport / n` clamped to
     /// `[MIN_WIDTH, WIDTH]`, so a few columns sit at the default and more shrink to
     /// share the width — only past the floor (`MIN_WIDTH × n > viewport`) does the
@@ -2540,6 +2552,13 @@ impl SimpleComponent for App {
                 // stack it came from (the world didn't change), so undo/redo stay
                 // truthful even when a step errors or its polkit prompt is cancelled.
                 if let Some(commit) = commit {
+                    // The directories this action wrote to — used below to reconcile
+                    // any column that a file monitor failed to update.
+                    let write_dirs = match &commit {
+                        UndoCommit::Action(r) | UndoCommit::Undo(r) | UndoCommit::Redo(r) => {
+                            r.write_dirs.clone()
+                        }
+                    };
                     match commit {
                         UndoCommit::Action(r) => {
                             if success {
@@ -2555,6 +2574,9 @@ impl SimpleComponent for App {
                             let stack = if success { &self.undo_stack } else { &self.redo_stack };
                             stack.borrow_mut().push(r);
                         }
+                    }
+                    if success {
+                        self.reconcile_columns(&write_dirs);
                     }
                     self.update_action_bar();
                 }

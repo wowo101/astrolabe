@@ -218,7 +218,12 @@ move. Same surface (a command log), orthogonal axes (space vs. time).
 `GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
 updates the view on its own — no manual refresh, no action↔UI sync layer to keep correct. This is
 why "go via real commands" is safe rather than a sync hazard: the view follows the filesystem, not
-the command. (Trash is reversible, so it asks for no confirmation.)
+the command. (Trash is reversible, so it asks for no confirmation.) **One belt-and-suspenders
+exception:** a file monitor can occasionally drop an event (observed: a trashed folder lingered until
+re-navigation). So after an action succeeds, each *visible* column whose directory the action wrote to
+runs a cheap reconcile — compare the on-disk entry count (one `read_dir`, no per-entry `stat`) to the
+model's, and re-enumerate only on a mismatch. It's a no-op (no flicker) when the monitor worked, so
+the monitor stays the primary mechanism and this just catches the rare miss.
 
 **The log reveals only what's worth seeing — output, not the act.** No command forces the transcript
 open just by running (it would startle and, on a silent success, add nothing); the reveal is tied to

@@ -345,9 +345,9 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       (a 400 ms delay lets a double-click win).
 - [x] **Context menu** (right-click): on a file, **Open** (default app) and **Open With…** (a
       submenu of the apps for its type) lead — the order macOS and GNOME agree on — then a separator;
-      then Copy / Cut / Rename / Move-to-Trash on the clicked row, plus **Paste** (when a set is held)
-      and **New Folder** — each routed through the same action as the bar. Items are normal weight.
-      Right-click targets the row without navigating into it.
+      then **Copy / Cut / Paste** (Paste when a set is held) **/ Rename / Move to Trash / Compress**
+      on the clicked row, plus **New Folder** — each routed through the same action as the bar. Items
+      are normal weight. Right-click targets the row without navigating into it.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).

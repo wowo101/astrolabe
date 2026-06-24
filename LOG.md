@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Context-menu order + a reconcile for missed monitor events
+
+- **Menu order (chosen):** Copy / Cut / Paste (when a set is held) / Rename / Move to Trash /
+  Compress — the user's pick, since macOS and GNOME diverge below the agreed Open/Open-With top.
+  Paste is interleaved in that position when a set is held (and still offered on empty space).
+- **Missed-monitor reconcile (deleted folder lingered).** A `gio trash` of a `~` folder didn't
+  disappear until re-navigation — the `GtkDirectoryList` file monitor dropped the event. The view is
+  monitor-backed by design (P8, no manual sync), so rather than a blanket refresh-on-every-action
+  (flicker, re-introduces the sync layer), each *visible* column whose directory an action wrote to
+  now runs a **cheap staleness check** on success (`ReconcileIfStale`): compare the on-disk entry
+  count (`read_dir().count()` — one `getdents`, no per-entry `stat`) to the model's `n_items()`, and
+  re-enumerate only on a mismatch. No-op (no flicker) when the monitor worked — which is the common
+  case — so the monitor stays primary and this just catches the rare miss; catches missed *adds* as
+  well as removes. Wired from `CommandDone` via the action's `write_dirs`. (Chose the count compare
+  over an O(n) per-item `exists()` scan — cheaper and direction-agnostic.)
+
+---
+
 ## 2026-06-24 — Reveal-deepest (not trail), auto-fit columns, exact favourite highlight
 
 Three browser-display fixes from feedback:
