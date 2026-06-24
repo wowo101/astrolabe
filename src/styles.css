@@ -201,6 +201,7 @@
 .favourites-bar {
     padding: 4px 3px;
     background-color: alpha(currentColor, 0.04);
+    border-top: 1px solid alpha(currentColor, 0.12);
     border-right: 1px solid alpha(currentColor, 0.12);
 }
 .favourites-bar button {
@@ -213,11 +214,11 @@
     opacity: 1;
     background-color: alpha(currentColor, 0.12);
 }
-/* The active favourite (current location is within it). */
+/* The active favourite (current location is within it): a single cue — the icon
+   tinted with the accent (no background wash on top, which double-marked it). */
 .favourites-bar button.favourite.active {
     opacity: 1;
     color: @accent_color;
-    background-color: alpha(@accent_bg_color, 0.20);
 }
 /* Icon picker popover: a tight grid of our symbolic icons. */
 .icon-picker flowboxchild {

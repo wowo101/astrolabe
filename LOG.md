@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Favourites rail chrome: top rule + a single active cue
+
+Two small fixes from using it:
+- **The rail now has a grey top rule** (`border-top: 1px alpha(currentColor, 0.12)`) like the other
+  chrome (seam, breadcrumb, console bar). Without it the rail read as *inset* — a recessed panel rather
+  than a sibling of the surrounding chrome.
+- **The active favourite is marked once, not twice.** It had both an accent *background* wash and an
+  accent *icon tint*; dropped the background. One cue (the tinted icon) is enough and lighter — and it
+  no longer competes with the hover background.
+
+**Refactor scope — which layer gave.** The confirmed plan (step 2) listed more monolith slices after
+`actions.rs` and `ActionButtons`: small `NavHistory`/`Clipboard`/`UndoStacks` structs, and lifting the
+favourites *rail UI* into `favourites.rs`. Stopping there: those two slices removed the bulk of the
+clutter (≈415 lines + ten fields), and the remainder is diminishing returns. The favourites-UI move is
+actually *rejected*, not just deferred — the rail builder needs `AppMsg` and the `App` sender, so moving
+it would invert the dependency (`favourites.rs`, today a clean model/persistence module, would depend on
+`app`). The micro-structs are deferred as low-value churn over working undo/clipboard/nav logic. The
+**plan layer gave** to **experience**: the user's daily-friction feedback outranks marginal internal tidiness.
+
+---
+
 ## 2026-06-24 — Refactor step 1: extract `actions.rs` from the `app.rs` monolith
 
 The monolith refactor (the confirmed step 2) starts with the lowest-risk, highest-yield slice:
