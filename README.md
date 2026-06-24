@@ -50,12 +50,13 @@ porting Pantheon's Vala/GTK3.
   rows sliding under it isn't a hover).
 - `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
   appends the next column (for a directory) or a **preview pane** (for a file).
-- Container is a horizontally-scrolling `GtkScrolledWindow`. Columns **auto-fit the window**: each
-  is `viewport / n` clamped to `[140 px, 240 px]`, so a few columns sit at the default width and more
-  shrink to share the width — the stack only scrolls once even the floor won't fit (the default is
-  calibrated so ~4 columns fill a half-screen window). A column can still be **resized** by dragging
-  the thin handle on its right edge (which carries the inter-column separator) or **double-clicked**
-  to fit its content; that override lasts until the next auto-fit (a navigation or window resize).
+- Container is a horizontally-scrolling `GtkScrolledWindow`. Columns open at a **fixed default
+  width** — about a quarter of a half-screen window (≈ primary-monitor width / 8, clamped to
+  `[140 px, 900 px]`), so a typical half-screen tile shows ~4 columns at a comfortable reading width.
+  Width is **sticky**: opening/closing columns and resizing the window never rescale a column. The
+  only thing that changes a column's width is the user — **drag** the thin handle on its right edge
+  (which carries the inter-column separator), or **double-click** it to fit the content. The stack
+  scrolls horizontally to keep the active edge visible rather than shrinking columns to fit.
 
 **Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
 feature), a **slim, full-height** strip down the left of the content area, holds folder

@@ -21,16 +21,31 @@ use std::time::Duration;
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender};
 use relm4::gtk::{self, gio, pango, prelude::*};
 
-/// Fixed column width — avoids the Miller-columns "deep nesting → unreadably
-/// narrow columns" failure mode; horizontal auto-scroll keeps the active edge
-/// visible instead of shrinking columns. Also the *default*/target column width:
-/// the app sizes columns to `viewport / n` clamped to `[MIN_WIDTH, WIDTH]`, so few
-/// columns sit at this default (not stretched) and more shrink to fit before
-/// scrolling. Calibrated so ~4 columns at the default fill a half-screen window.
-pub(crate) const WIDTH: i32 = 240;
-/// Bounds for a column width (auto-fit floor, and the drag/double-click ceiling).
+/// Static fallback column width used by the view template before the app's
+/// per-display default ([`default_width`]) is applied in `init_widgets`. Columns
+/// hold their width (no shrink-to-fit): horizontal auto-scroll keeps the active
+/// edge visible instead, avoiding the Miller-columns "deep nesting → unreadably
+/// narrow columns" failure mode.
+const WIDTH: i32 = 240;
+/// Bounds for a column width (the drag/double-click floor and ceiling).
 pub(crate) const MIN_WIDTH: i32 = 140;
 const MAX_WIDTH: i32 = 900;
+
+/// The width a column opens at on this display: roughly a quarter of a half-screen
+/// window (≈ primary-monitor width / 8), so a typical half-screen tile shows about
+/// four columns at a comfortable reading width. Computed once at startup and held —
+/// opening/closing columns and resizing the window never rescale a column; only a
+/// manual drag (or double-click-to-fit) on its handle does. Clamped to the drag
+/// bounds, with a 1920px fallback when the monitor can't be queried.
+pub(crate) fn default_width() -> i32 {
+    let monitor_px = gtk::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_downcast::<gtk::gdk::Monitor>()
+        .map(|m| m.geometry().width())
+        .filter(|w| *w > 0)
+        .unwrap_or(1920);
+    (monitor_px / 8).clamp(MIN_WIDTH, MAX_WIDTH)
+}
 
 /// Search hits routed into the browser: which files matched, and how many matches
 /// live under each ancestor directory — so a column can badge directories with a
@@ -56,6 +71,9 @@ pub struct ColumnInit {
     pub clipboard_held: Rc<Cell<bool>>,
     /// Shared search hits (badges + match highlight); empty when no search.
     pub search: SharedSearch,
+    /// The width this column opens at (see `App::default_col_width`). Sticky: only
+    /// a manual drag/double-click on the handle changes it afterward.
+    pub width: i32,
 }
 
 /// How the current `desired` selection was chosen. User selections emit a
@@ -111,6 +129,9 @@ pub struct Column {
     /// crossings — emitting `Hovered` for each janks the scroll (map redraw + every
     /// column's CSS churn per crossing), so we suppress them while this is set.
     scrolling: Rc<Cell<bool>>,
+    /// The width this column opens at (from `ColumnInit::width`); applied to the
+    /// root in `init_widgets`, then sticky until a manual drag/double-click.
+    width: i32,
 }
 
 #[derive(Debug)]
@@ -304,6 +325,7 @@ impl FactoryComponent for Column {
             search: init.search,
             rename_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
+            width: init.width,
         }
     }
 
@@ -729,6 +751,9 @@ impl FactoryComponent for Column {
         });
 
         let widgets = view_output!();
+        // Open at the app's calibrated default (overriding the macro's static
+        // fallback). Sticky from here: only the resize handle below changes it.
+        root.set_width_request(self.width);
         widgets.list_view.set_factory(Some(&factory));
         widgets.list_view.set_model(Some(&self.selection));
         self.list_view = Some(widgets.list_view.clone());

@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Columns: sticky widths, calibrated default (drop the auto-fit)
+
+The recurring "columns still don't behave as they should." The old model auto-fit every column to
+`viewport / n` on every navigation, column add/remove, **and** window/pane resize — which also wiped any
+manual drag on the next recompute (the resize handle felt pointless). The target behaviour the user
+wants is the opposite: pick a sensible width once, then leave it to the user.
+
+- **Auto-fit removed.** Deleted `resize_columns` and all four call sites (`go_to`, the drill-in handler,
+  the `ColumnDeselected` collapse, and the viewport-change subscription); dropped the now-dead
+  `ColumnsViewportChanged` message and the `page-size` notify handler. `columns_hadj` stays — it still
+  drives `reveal_deepest_column` on navigation.
+- **Calibrated default, computed once.** `column::default_width()` = primary-monitor width / 8 (≈ a
+  quarter of a half-screen window), clamped to `[140, 900]`, with a 1920px fallback. `App` stores it as
+  `default_col_width` and threads it through `ColumnInit::width`; the column applies it to its root in
+  `init_widgets`, overriding the macro's static `WIDTH` fallback. On a 1920px monitor this is the old
+  240 — but now it's right for ultrawides too, where 240 was cramped.
+- **Sticky.** Nothing rescales a column after creation; the resize handle's drag / double-click-to-fit
+  write `width_request` directly and now *persist* (no recompute to clobber them). Adding/removing
+  columns and resizing the window leave every column's width untouched; the stack just scrolls.
+
+Matches the spec the user gave (recorded so it can't drift again). All four feature configs build; clippy clean.
+
+---
+
 ## 2026-06-25 — Fix stale selection when navigating up
 
 Navigating *up* (e.g. to root) left the previously-selected child highlighted in the column you land

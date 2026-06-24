@@ -125,6 +125,11 @@ pub struct App {
     /// reveal the deepest column (rather than auto-snapping to the right edge on any
     /// width change). `None` until laid out.
     columns_hadj: Option<gtk::Adjustment>,
+    /// The width every new column opens at — a quarter of a half-screen window
+    /// (≈ monitor width / 8), computed once at startup. Columns keep it: adding or
+    /// removing columns, and resizing the window, never rescale them; only a manual
+    /// drag (or double-click-to-fit) on a column's handle changes its width.
+    default_col_width: i32,
     /// The column currently showing a cross-modal hover highlight, so a hover can
     /// be sent to just the owning column (and the previous one cleared) instead of
     /// broadcast to every column.
@@ -330,8 +335,6 @@ pub enum AppMsg {
     ClipboardCancel,
     /// A column's empty space was clicked — deselect it and collapse its children.
     ColumnDeselected { index: usize },
-    /// The columns viewport changed width (window/pane resize) — re-fit column widths.
-    ColumnsViewportChanged,
     /// A chunk of the running command's output (streamed live).
     #[cfg(feature = "console")]
     CommandOutput { output: String },
@@ -444,16 +447,13 @@ impl App {
                     show_hidden: self.show_hidden.clone(),
                     clipboard_held: self.clipboard_held.clone(),
                     search: self.search_hits.clone(),
+                    width: self.default_col_width,
                 });
                 self.nav.path.push(dir.clone());
             }
         }
 
         self.nav.focused = self.nav.path.len().saturating_sub(1);
-
-        // Fit the (possibly new) column count to the window before revealing, so the
-        // scroll-to-end sees the final widths.
-        self.resize_columns();
 
         // Highlight the trail: select each child in its parent column.
         for i in 0..self.nav.path.len().saturating_sub(1) {
@@ -499,28 +499,6 @@ impl App {
             if self.nav.path.get(i).is_some_and(|d| write_dirs.contains(d)) {
                 self.columns.send(i, ColumnInput::ReconcileIfStale);
             }
-        }
-    }
-
-    /// Size the columns to fit the window: each gets `viewport / n` clamped to
-    /// `[MIN_WIDTH, WIDTH]`, so a few columns sit at the default and more shrink to
-    /// share the width — only past the floor (`MIN_WIDTH × n > viewport`) does the
-    /// stack scroll. Called whenever the column count or the viewport changes; a
-    /// manual drag-resize overrides until the next such recompute.
-    fn resize_columns(&self) {
-        let n = self.columns.len();
-        let Some(adj) = &self.columns_hadj else {
-            return;
-        };
-        let viewport = adj.page_size();
-        if n == 0 || viewport <= 0.0 {
-            return; // not laid out yet — resize fires again once it is
-        }
-        let w = ((viewport / n as f64) as i32).clamp(crate::column::MIN_WIDTH, crate::column::WIDTH);
-        let mut child = self.columns.widget().first_child();
-        while let Some(c) = child {
-            child = c.next_sibling();
-            c.set_width_request(w);
         }
     }
 
@@ -1381,6 +1359,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
             columns_hadj: None,
+            default_col_width: crate::column::default_width(),
             last_hover_col: Cell::new(None),
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             show_hidden: Rc::new(Cell::new(true)),
@@ -1415,6 +1394,7 @@ impl SimpleComponent for App {
             show_hidden,
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
+            width: model.default_col_width,
         });
 
         // The preview is the rightmost element of the scrolling stack, so it
@@ -1430,19 +1410,6 @@ impl SimpleComponent for App {
         // `reveal_deepest_column`) — rather than the old `notify::upper` hack that
         // snapped to the right edge on *every* width change (including collapse).
         model.columns_hadj = Some(widgets.columns_scroller.hadjustment());
-
-        // Re-fit the columns when the viewport width changes (window/pane resize):
-        // the scroller's hadjustment `page-size` *is* the viewport width. (Setting
-        // column widths changes `upper`, not `page-size`, so there's no feedback.)
-        {
-            let input = sender.input_sender().clone();
-            widgets
-                .columns_scroller
-                .hadjustment()
-                .connect_notify_local(Some("page-size"), move |_, _| {
-                    let _ = input.send(AppMsg::ColumnsViewportChanged);
-                });
-        }
 
         // Without a terminal/console, the powerline sits below the columns.
         #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
@@ -1861,13 +1828,11 @@ impl SimpleComponent for App {
                             show_hidden: self.show_hidden.clone(),
                             clipboard_held: self.clipboard_held.clone(),
                             search: self.search_hits.clone(),
+                            width: self.default_col_width,
                         });
                     }
                 }
                 self.nav.path.truncate(depth);
-                // Re-fit the columns to the new count (drill widened the stack, or a
-                // collapse narrowed it).
-                self.resize_columns();
 
                 // A directory opens a new column (or keeps the open one), a file
                 // keeps its parent column as deepest.
@@ -2324,8 +2289,6 @@ impl SimpleComponent for App {
 
             // A column's empty space was clicked: drop everything to its right and
             // clear the action target (the column itself stays, with no selection).
-            AppMsg::ColumnsViewportChanged => self.resize_columns(),
-
             AppMsg::ColumnDeselected { index } => {
                 {
                     let mut guard = self.columns.guard();
@@ -2335,8 +2298,6 @@ impl SimpleComponent for App {
                 }
                 self.nav.path.truncate(index + 1);
                 self.nav.focused = index;
-                // Fewer columns now → re-fit them wider.
-                self.resize_columns();
                 #[cfg(feature = "console")]
                 self.selection.borrow_mut().clear();
                 #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
