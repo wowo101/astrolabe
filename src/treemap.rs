@@ -442,6 +442,31 @@ impl Treemap {
             area.add_controller(motion);
         }
 
+        // Hover info: a floating panel describing the cell under the pointer — a
+        // directory's item count, or a file's metadata (mirroring the preview
+        // panel). Uses GTK's tooltip machinery (auto-positioned, no pointer grab,
+        // so no hover flicker); the `.map-tip` styling makes it the requested
+        // slightly-larger, semi-transparent rectangle.
+        area.set_has_tooltip(true);
+        {
+            let area_ref = area.clone();
+            area.connect_query_tooltip(move |_, x, y, keyboard, tooltip| {
+                if keyboard {
+                    return false; // pointer-driven only; no cell for a keyboard query
+                }
+                let Some(i) = area_ref.cell_at(x as f64, y as f64) else {
+                    return false;
+                };
+                let (path, is_dir, size) = {
+                    let nodes = area_ref.imp().nodes.borrow();
+                    let n = &nodes[i];
+                    (n.path.clone(), n.is_dir, n.size as u64)
+                };
+                tooltip.set_custom(Some(&build_hover_info(&path, is_dir, size)));
+                true
+            });
+        }
+
         {
             let current = current.clone();
             let area_ref = area.clone();
@@ -682,6 +707,73 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
         glib::markup_escape_text(&name_of(dir)),
         size
     ));
+}
+
+/// The floating hover panel for a map cell (a custom tooltip widget): the cell's
+/// name in bold, then a few `key  value` rows — a directory's item counts and
+/// total size, or a file's type / size / modified time (the same facts the preview
+/// panel shows). `du_size` is the cell's area size (recursive for a directory).
+fn build_hover_info(path: &Path, is_dir: bool, du_size: u64) -> gtk::Widget {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    panel.add_css_class("map-tip");
+
+    let title = gtk::Label::builder().xalign(0.0).build();
+    title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&name_of(path))));
+    panel.append(&title);
+
+    // A dim `key`, a normal `value`, left-aligned on one row.
+    let row = |key: &str, value: &str| {
+        let label = gtk::Label::builder().xalign(0.0).build();
+        label.set_markup(&format!(
+            "<span alpha=\"60%\">{}</span>  {}",
+            glib::markup_escape_text(key),
+            glib::markup_escape_text(value)
+        ));
+        panel.append(&label);
+    };
+
+    if is_dir {
+        let (files, dirs) = count_dir_entries(path);
+        row("Contents", &format!("{files} files, {dirs} folders"));
+        row("Size", &crate::util::format_size(du_size));
+    } else {
+        // Mirror the preview's metadata footer: type, (apparent) size, modified.
+        if let Ok(info) = gio::File::for_path(path).query_info(
+            "standard::content-type,standard::size,time::modified",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        ) {
+            if let Some(ct) = info.content_type() {
+                row("Type", &ct);
+            }
+            row("Size", &crate::util::format_size(info.size().max(0) as u64));
+            if let Some(dt) = info.modification_date_time() {
+                if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
+                    row("Modified", &s);
+                }
+            }
+        } else {
+            row("Size", &crate::util::format_size(du_size));
+        }
+    }
+    panel.upcast()
+}
+
+/// Count a directory's *direct* children, split into files and sub-directories
+/// (cheap, non-recursive — for the hover panel). An unreadable dir reads as empty.
+fn count_dir_entries(dir: &Path) -> (usize, usize) {
+    let mut files = 0;
+    let mut dirs = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(ft) if ft.is_dir() => dirs += 1,
+                Ok(_) => files += 1,
+                Err(_) => {}
+            }
+        }
+    }
+    (files, dirs)
 }
 
 /// Build a transition: locate the focal cell and rasterise both layers (text-

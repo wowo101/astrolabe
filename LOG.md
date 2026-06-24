@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap hover info panel
+
+Requested: hovering a map segment should show a little semi-transparent floating rectangle — for a
+directory, how many files it holds; for a file, the metadata the preview shows.
+
+Built on **GTK's tooltip machinery** (`set_has_tooltip` + `connect_query_tooltip` with `set_custom`)
+rather than a popover: the tooltip is auto-positioned, auto-hidden, and — crucially — never grabs the
+pointer, so it doesn't fight the area's own hover (a popover under the cursor would trigger leave/enter
+flicker). The query reuses the existing `cell_at` hit-test to find the node, then builds a `.map-tip`
+panel: bold name, then `key value` rows — for a directory, `Contents: N files, M folders` (a cheap
+non-recursive `count_dir_entries`) and `Size` (the cell's recursive du); for a file, `Type / Size /
+Modified` via one gio query, mirroring `preview::show_meta`.
+
+**Semi-transparency.** GTK shares one tooltip window per display, so it can't be styled per-tooltip.
+Rather than break the plain text tooltips elsewhere (powerline, favourites, toggles, …) by zeroing the
+tooltip background, gave *all* tooltips a coherent semi-transparent ground (`alpha(@view_bg_color,
+0.88)` — content shows faintly through, text stays crisp); the `.map-tip` adds only the richer layout.
+A uniform, subtle change; if the global tooltip look isn't wanted, the alternative is a hand-rolled
+overlay (more code, flicker-prone). Treemap config builds; clippy clean.
+
+---
+
 ## 2026-06-25 — Treemap: time-budget the size walk (root no longer "computes forever")
 
 Framing `/` (with the map expanded) showed "Computing…" indefinitely: the size walk is recursive disk

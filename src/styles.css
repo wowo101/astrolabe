@@ -387,6 +387,26 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
 .treemap-header {
     padding: 2px 3px;
 }
+/* Tooltips get a semi-transparent ground so what's beneath shows faintly through
+   (GTK shares one tooltip window per display, so this is the ground for both plain
+   text tooltips and the richer treemap hover panel below). 0.88 keeps text crisp. */
+tooltip {
+    background-color: alpha(@view_bg_color, 0.88);
+    border: 1px solid alpha(currentColor, 0.12);
+    border-radius: 6px;
+    box-shadow: none;
+}
+/* Treemap cell hover panel (a custom tooltip widget): a touch more room and a
+   slightly smaller type than the cell labels; the tooltip node supplies the ground. */
+.map-tip {
+    padding: 5px 8px;
+    font-size: 0.9em;
+}
+.map-tip > label {
+    /* Keep rows tight; the bold title sits just above the value rows. */
+    margin: 0;
+}
+
 /* The map's collapse toggle (▼ open / ▸ collapsed) — a dim flat arrow. */
 .map-toggle {
     min-height: 0;

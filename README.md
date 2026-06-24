@@ -235,6 +235,10 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
       cell layer is cached as a render node, so hover repaints only the one cell — no lag on large
       directories).
+- [x] **Hover info panel**: resting on a map cell shows a small, semi-transparent floating panel (a
+      richer custom tooltip) — for a **directory**, its name, direct item counts (files / folders) and
+      total size; for a **file**, the same facts the preview footer shows (type, size, modified). Built
+      on GTK's tooltip machinery, so it's auto-positioned and never grabs the pointer (no hover flicker).
 - [x] **Animated zoom** on single-level parent↔child moves: a **two-layer camera** (the child's
       children and the parent level share one camera mapping the child's cell ↔ the viewport) — the
       new level emerges from / collapses into the child's cell while the other level scales and
