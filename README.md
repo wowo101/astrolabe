@@ -123,6 +123,10 @@ a polkit **authentication agent** running in the session to show its prompt.
 - `src/app.rs` — root component; coordinates the column stack, preview, and terminal. Owns
   `NavState` (the single source of truth: one directory per column + focused index); columns are
   kept in sync with it.
+- `src/actions.rs` — action plumbing for the command surface (`console` feature): the
+  reversible-action model (`Reversible`/`OverwriteCheck`/`UndoCommit`), the `pkexec` elevation wrap,
+  and the pure helpers that build the shell commands GUI actions run (trash/copy/move/compress) and
+  parse a few inputs (`cd`, search). Self-contained and tested.
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
   file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
   (`desired` + `SelectionCause`).

@@ -5,6 +5,8 @@
 //! Wayland** is good (the thing that set GPUI aside). The optional `terminal`
 //! feature embeds a VTE pane to prove terminal embedding works in the same window.
 
+#[cfg(feature = "console")]
+mod actions;
 mod app;
 mod column;
 #[cfg(feature = "console")]

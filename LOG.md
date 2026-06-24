@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Refactor step 1: extract `actions.rs` from the `app.rs` monolith
+
+The monolith refactor (the confirmed step 2) starts with the lowest-risk, highest-yield slice:
+the action plumbing for the command surface. `app.rs` shed ~415 lines into a new `src/actions.rs`
+(`#[cfg(feature = "console")] mod actions;`), holding the things that are self-contained and pure —
+they don't touch `App` state, so they move cleanly and carry their own tests:
+
+- The **types**: `ClipMode`, `Reversible`, `OverwriteCheck` (+ `conflicts()`), `UndoCommit`.
+- The **pure helpers**: `shell_quote`/`quote_paths`, `parent_dirs`/`dir_user_writable`/`elevate_if_needed`
+  (the padlock→`pkexec` tie, P8), `dest_path`/`dest_targets`, the undo-command builders
+  (`undo_move_into`/`undo_copy_into`/`undo_trash`), `overwrite_conflicts`/`overwrite_body`,
+  `read_stream_capped` (+ `MAX_SEARCH_BYTES`), `search_command`, `unique_path`, `mise_on_path`, `parse_cd`.
+- The **7 tests** that exercised them (the old `console_tests` module) move with them.
+
+`dir_chain` and its tests stay in `app.rs` — it's about the column/nav layout, not actions. Because the
+whole module is `console`-gated, the per-item `#[cfg(feature = "console")]`s collapsed into the one
+`mod` gate; helpers became `pub(crate)`. `app.rs` pulls them back in with `use crate::actions::*`.
+Behaviour-preserving: all configs build, clippy clean, 30 tests pass. Next slices: favourites rail UI,
+an `ActionButtons` struct for the ~11 always-`Some` toolbar `Option`s, and small nav/clipboard/undo structs.
+
+---
+
 ## 2026-06-24 — Button at-rest opacity, and an animated map collapse
 
 - **At-rest opacity 0.55 → 0.78.** The dimmed chrome read too close to GTK's disabled state (~0.5);
