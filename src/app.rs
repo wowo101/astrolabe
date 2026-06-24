@@ -107,13 +107,10 @@ pub struct App {
     /// fresh action clears this (a new branch).
     #[cfg(feature = "console")]
     redo_stack: RefCell<Vec<Reversible>>,
-    /// Action-bar buttons; sensitivity tracks history position and selection.
+    /// Action-bar widgets, populated once the header is built; their sensitivity
+    /// tracks history position and selection.
     #[cfg(feature = "console")]
-    action_back: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_undo: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_redo: Option<gtk::Button>,
+    buttons: ActionButtons,
     /// Folder shortcuts shown in the left rail; persisted across sessions.
     #[cfg(feature = "console")]
     favourites: RefCell<Vec<crate::favourites::Favourite>>,
@@ -124,23 +121,6 @@ pub struct App {
     /// location can be highlighted (without rebuilding the rail on every nav).
     #[cfg(feature = "console")]
     favourite_buttons: RefCell<Vec<(PathBuf, gtk::Button)>>,
-    #[cfg(feature = "console")]
-    action_forward: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_trash: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_compress: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_rename: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_copy: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_cut: Option<gtk::Button>,
-    #[cfg(feature = "console")]
-    action_paste: Option<gtk::Button>,
-    /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
-    #[cfg(feature = "console")]
-    action_clip_label: Option<gtk::Label>,
     /// The columns scroller's horizontal adjustment, so navigation can explicitly
     /// reveal the deepest column (rather than auto-snapping to the right edge on any
     /// width change). `None` until laid out.
@@ -188,6 +168,27 @@ pub struct App {
     /// while it plays; replaced on each toggle).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     map_anim: RefCell<Option<adw::TimedAnimation>>,
+}
+
+/// The action-bar widgets, filled in once the header is built (`None` until then).
+/// Grouped rather than scattered across a dozen `App` fields because they're
+/// created and refreshed as a unit — `update_action_bar` walks them together,
+/// tying each one's sensitivity to history position and selection.
+#[cfg(feature = "console")]
+#[derive(Default)]
+struct ActionButtons {
+    back: Option<gtk::Button>,
+    forward: Option<gtk::Button>,
+    undo: Option<gtk::Button>,
+    redo: Option<gtk::Button>,
+    trash: Option<gtk::Button>,
+    compress: Option<gtk::Button>,
+    rename: Option<gtk::Button>,
+    copy: Option<gtk::Button>,
+    cut: Option<gtk::Button>,
+    paste: Option<gtk::Button>,
+    /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
+    clip_label: Option<gtk::Label>,
 }
 
 /// An in-flight search: the typed query (for the pane title) and the directory it
@@ -614,42 +615,42 @@ impl App {
     fn update_action_bar(&self) {
         let cursor = self.nav_cursor.get();
         let len = self.nav_history.borrow().len();
-        if let Some(b) = &self.action_back {
+        if let Some(b) = &self.buttons.back {
             b.set_sensitive(cursor > 0);
         }
-        if let Some(b) = &self.action_forward {
+        if let Some(b) = &self.buttons.forward {
             b.set_sensitive(cursor + 1 < len);
         }
-        if let Some(b) = &self.action_undo {
+        if let Some(b) = &self.buttons.undo {
             b.set_sensitive(!self.undo_stack.borrow().is_empty());
         }
-        if let Some(b) = &self.action_redo {
+        if let Some(b) = &self.buttons.redo {
             b.set_sensitive(!self.redo_stack.borrow().is_empty());
         }
         let selection_len = self.selection.borrow().len();
         let has_selection = selection_len > 0;
-        if let Some(b) = &self.action_trash {
+        if let Some(b) = &self.buttons.trash {
             b.set_sensitive(has_selection);
         }
-        if let Some(b) = &self.action_compress {
+        if let Some(b) = &self.buttons.compress {
             b.set_sensitive(has_selection);
         }
         // Rename targets a single item.
-        if let Some(b) = &self.action_rename {
+        if let Some(b) = &self.buttons.rename {
             b.set_sensitive(selection_len == 1);
         }
-        if let Some(b) = &self.action_copy {
+        if let Some(b) = &self.buttons.copy {
             b.set_sensitive(has_selection);
         }
-        if let Some(b) = &self.action_cut {
+        if let Some(b) = &self.buttons.cut {
             b.set_sensitive(has_selection);
         }
         let held = self.clipboard.borrow().len();
         self.clipboard_held.set(held > 0); // gates the context menu's Paste item
-        if let Some(b) = &self.action_paste {
+        if let Some(b) = &self.buttons.paste {
             b.set_sensitive(held > 0);
         }
-        if let Some(l) = &self.action_clip_label {
+        if let Some(l) = &self.buttons.clip_label {
             if held > 0 {
                 let verb = match self.clip_mode.get() {
                     ClipMode::Copy => "Copy",
@@ -1367,33 +1368,13 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             redo_stack: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
-            action_back: None,
-            #[cfg(feature = "console")]
-            action_undo: None,
-            #[cfg(feature = "console")]
-            action_redo: None,
+            buttons: ActionButtons::default(),
             #[cfg(feature = "console")]
             favourites: RefCell::new(crate::favourites::load()),
             #[cfg(feature = "console")]
             favourites_bar: None,
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
-            #[cfg(feature = "console")]
-            action_forward: None,
-            #[cfg(feature = "console")]
-            action_trash: None,
-            #[cfg(feature = "console")]
-            action_compress: None,
-            #[cfg(feature = "console")]
-            action_rename: None,
-            #[cfg(feature = "console")]
-            action_copy: None,
-            #[cfg(feature = "console")]
-            action_cut: None,
-            #[cfg(feature = "console")]
-            action_paste: None,
-            #[cfg(feature = "console")]
-            action_clip_label: None,
             columns_hadj: None,
             last_hover_col: Cell::new(None),
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
@@ -1564,17 +1545,19 @@ impl SimpleComponent for App {
 
             widgets.header_bar.pack_start(&action_bar);
             model.show_hidden_toggle = Some(show_hidden);
-            model.action_back = Some(back);
-            model.action_forward = Some(forward);
-            model.action_undo = Some(undo);
-            model.action_redo = Some(redo);
-            model.action_trash = Some(trash);
-            model.action_compress = Some(compress);
-            model.action_rename = Some(rename);
-            model.action_copy = Some(copy);
-            model.action_cut = Some(cut);
-            model.action_paste = Some(paste);
-            model.action_clip_label = Some(clip_label);
+            model.buttons = ActionButtons {
+                back: Some(back),
+                forward: Some(forward),
+                undo: Some(undo),
+                redo: Some(redo),
+                trash: Some(trash),
+                compress: Some(compress),
+                rename: Some(rename),
+                copy: Some(copy),
+                cut: Some(cut),
+                paste: Some(paste),
+                clip_label: Some(clip_label),
+            };
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a

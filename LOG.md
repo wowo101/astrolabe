@@ -25,6 +25,12 @@ whole module is `console`-gated, the per-item `#[cfg(feature = "console")]`s col
 Behaviour-preserving: all configs build, clippy clean, 30 tests pass. Next slices: favourites rail UI,
 an `ActionButtons` struct for the ~11 always-`Some` toolbar `Option`s, and small nav/clipboard/undo structs.
 
+**Slice 2 — `ActionButtons`.** The eleven `action_*: Option<Button/Label>` fields (created together once
+the header is built, then walked together in `update_action_bar`) collapsed into one `buttons:
+ActionButtons` field — a `#[derive(Default)]` struct, so init is `ActionButtons::default()` and the
+header build sets them in one struct literal instead of eleven assignments. The `App` field count drops
+by ten with no behaviour change; the `#[cfg(feature = "console")]` repetition goes with them.
+
 ---
 
 ## 2026-06-24 — Button at-rest opacity, and an animated map collapse
