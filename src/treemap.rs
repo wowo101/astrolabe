@@ -327,8 +327,9 @@ impl MapArea {
 }
 
 pub struct Treemap {
-    /// Header (framed dir name, in the seam chrome) on top of the drawing area.
-    pub widget: gtk::Box,
+    /// The drawing area and its seam header — handed to the app via `take_parts`
+    /// (the header goes in the always-visible seam bar, the area in the collapsible
+    /// pane). The component drives them directly.
     area: MapArea,
     header: gtk::Label,
     /// The framed (current) directory.
@@ -474,12 +475,9 @@ impl Treemap {
             header.add_controller(click);
         }
 
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.append(&header);
-        widget.append(&area);
-
+        // `header` and `area` aren't wrapped in a container here — the app hosts them
+        // (header in the seam bar, area in the collapsible pane) via `take_parts`.
         Treemap {
-            widget,
             area,
             header,
             current,
@@ -488,6 +486,25 @@ impl Treemap {
             generation: Rc::new(Cell::new(0)),
             computing: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// Hand out the header label and the map area, so the app can host the **header
+    /// in an always-visible seam bar** (with the collapse toggle) and the **area in
+    /// the collapsible pane**. The component keeps driving them via
+    /// `self.header`/`self.area`. Call once, at layout time.
+    pub fn take_parts(&self) -> (gtk::Label, gtk::Widget) {
+        (self.header.clone(), self.area.clone().upcast())
+    }
+
+    /// Update just the seam header (name + cached size if known) without laying out
+    /// the area — used while the map is collapsed, so the chrome still tracks the
+    /// current directory.
+    pub fn frame_label(&self, dir: &Path) {
+        let total = build_children(dir, &self.sizes.borrow())
+            .ok()
+            .map(|c| c.iter().map(|n| n.size as u64).sum());
+        write_header(&self.header, dir, total);
+        *self.current.borrow_mut() = Some(dir.to_path_buf());
     }
 
     /// Highlight the cell for `path` (driven by a hover in the browser).

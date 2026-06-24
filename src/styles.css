@@ -179,11 +179,18 @@
     -gtk-icon-size: 14px;
 }
 
-/* Hover highlight for the header's icon buttons (action bar + view toggles) — a
-   clearer affordance than the theme's default flat hover (paired with the hand
-   cursor set in code). Only when sensitive: a disabled button gives no feedback. */
+/* Like the favourites rail, the header's icon buttons read as chrome: dimmed at
+   rest, brightening to full on hover (and full when a toggle is active/checked, so
+   show-hidden reads as "on"). Disabled buttons keep the theme's own dimming. */
+.action-bar button:not(:disabled),
+.view-toggles > button:not(:disabled) {
+    opacity: 0.55;
+}
 .action-bar button:hover:not(:disabled),
-.view-toggles > button:hover:not(:disabled) {
+.view-toggles > button:hover:not(:disabled),
+.action-bar button:checked,
+.view-toggles > button:checked {
+    opacity: 1;
     background-color: alpha(currentColor, 0.12);
 }
 
@@ -366,11 +373,26 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     background-color: alpha(currentColor, 0.04);
     box-shadow: none;
 }
-/* Seam chrome above the map carrying the framed directory's name + size. */
-.treemap-header {
-    padding: 5px 9px;
+/* The always-visible seam bar above the map: the collapse toggle + the framed
+   directory's name & size. Carries the dividing chrome (ground + 1px rules). */
+.treemap-seam {
+    padding: 3px 6px;
     background-color: alpha(currentColor, 0.06);
     border-top: 1px solid alpha(currentColor, 0.12);
     border-bottom: 1px solid alpha(currentColor, 0.12);
     font-size: 0.9em;
+}
+/* The framed directory's name + size (label inside the seam). */
+.treemap-header {
+    padding: 2px 3px;
+}
+/* The map's collapse toggle (▼ open / ▸ collapsed) — a dim flat arrow. */
+.map-toggle {
+    min-height: 0;
+    min-width: 0;
+    padding: 0 4px;
+    opacity: 0.55;
+}
+.map-toggle:hover {
+    opacity: 1;
 }

@@ -174,6 +174,14 @@ pub struct App {
     /// in the selection" — so the columns stay free of file-preview chrome.
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     bottom_stack: Option<gtk::Stack>,
+    /// The map's expand/collapse toggle in the always-visible seam bar (its arrow
+    /// tracks open/closed).
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    map_toggle: Option<gtk::Button>,
+    /// The split divider position to restore when the map is re-expanded (0 = none
+    /// yet, fall back to a balanced 50%).
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    map_expanded_pos: Cell<i32>,
 }
 
 /// Whether the held clipboard set will be copied or moved on paste.
@@ -416,7 +424,10 @@ pub enum AppMsg {
     /// Close the results pane.
     #[cfg(feature = "console")]
     CloseResults,
-    /// Show/hide the treemap insight view (replaces the columns area).
+    /// Expand/collapse the map area (the seam-bar toggle) — flips the current state.
+    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    ToggleMap,
+    /// Set the map area expanded (`true`) or collapsed (`false`).
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     ToggleTreemap(bool),
     /// An entry was clicked in the treemap.
@@ -573,14 +584,17 @@ impl App {
         }
     }
 
-    /// Frame the current directory in the treemap (one level, zoomable).
+    /// Frame the current directory in the treemap (one level, zoomable). When the
+    /// map is collapsed, still update the seam header's name/size (cheap) so the
+    /// chrome tracks the current directory — but skip the area layout/`du` work.
     #[cfg(all(feature = "treemap", not(feature = "terminal")))]
     fn refresh_treemap(&self) {
-        if !self.treemap_visible.get() {
-            return;
-        }
         if let Some(dir) = self.nav.deepest() {
-            self.treemap.show(&dir);
+            if self.treemap_visible.get() {
+                self.treemap.show(&dir);
+            } else {
+                self.treemap.frame_label(&dir);
+            }
         }
     }
 
@@ -1442,6 +1456,10 @@ impl SimpleComponent for App {
             split: None,
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             bottom_stack: None,
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            map_toggle: None,
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            map_expanded_pos: Cell::new(0),
         };
 
         let columns_box = model.columns.widget();
@@ -1619,12 +1637,36 @@ impl SimpleComponent for App {
             split.set_shrink_end_child(false);
             split.set_start_child(Some(&widgets.columns_scroller));
 
-            // Bottom pane: a stack of the map (directory contents) and the file
+            // Take the treemap's header (dir name + size) and area apart, so the
+            // header can live in an always-visible seam bar (with the collapse
+            // toggle) while the area collapses below it.
+            let (header, area) = model.treemap.take_parts();
+            header.set_hexpand(true);
+
+            // The seam bar: the collapse toggle (▼ open / ▸ collapsed) + the framed
+            // dir's name & size. Always visible, so the toggle is always reachable —
+            // it's the "dividing chrome" above the map.
+            let map_toggle = gtk::Button::from_icon_name("pan-down-symbolic");
+            map_toggle.add_css_class("flat");
+            map_toggle.add_css_class("map-toggle");
+            map_toggle.set_cursor_from_name(Some("pointer"));
+            map_toggle.set_tooltip_text(Some("Collapse the map"));
+            {
+                let input = sender.input_sender().clone();
+                map_toggle.connect_clicked(move |_| {
+                    let _ = input.send(AppMsg::ToggleMap);
+                });
+            }
+            let seam = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            seam.add_css_class("treemap-seam");
+            seam.append(&map_toggle);
+            seam.append(&header);
+
+            // Bottom pane: a stack of the map area (directory contents) and the file
             // preview. The selection decides which is shown — both answer "what's
             // in the selection", so they share the pane.
             let bottom = gtk::Stack::new();
-            model.treemap.widget.set_visible(true);
-            bottom.add_named(&model.treemap.widget, Some("map"));
+            bottom.add_named(&area, Some("map"));
             // The preview is built as a fixed-width column (its other home); in
             // the bottom pane it must fill the available space instead. Force it
             // visible: the stack owns which page shows (via the page switch), and
@@ -1638,23 +1680,28 @@ impl SimpleComponent for App {
             preview_widget.set_visible(true);
             bottom.add_named(preview_widget, Some("preview"));
             bottom.set_visible_child_name("map");
-            split.set_end_child(Some(&bottom));
+
+            // The split's end child is [seam (always) | bottom stack (collapsible)].
+            let bottom_region = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            bottom_region.append(&seam);
+            bottom_region.append(&bottom);
+            split.set_end_child(Some(&bottom_region));
             model.bottom_stack = Some(bottom);
+            model.map_toggle = Some(map_toggle);
 
             widgets.outer.append(&split);
             model.split = Some(split);
 
-            let toggle = gtk::ToggleButton::new();
-            toggle.set_icon_name("view-grid-symbolic");
-            toggle.set_cursor_from_name(Some("pointer"));
-            toggle.set_tooltip_text(Some("Toggle treemap (disk usage)"));
-            let input = sender.input_sender().clone();
-            toggle.connect_toggled(move |b| {
-                let _ = input.send(AppMsg::ToggleTreemap(b.is_active()));
-            });
-            widgets.view_controls.append(&toggle); // bottom pane → after console
-            // On by default — fires ToggleTreemap(true) to size + load it.
-            toggle.set_active(true);
+            // Map on by default — balance the split once it's allocated.
+            if let Some(split) = &model.split {
+                let split = split.clone();
+                relm4::gtk::glib::idle_add_local_once(move || {
+                    let h = split.height();
+                    if h > 0 {
+                        split.set_position((h as f64 * 0.5) as i32);
+                    }
+                });
+            }
         }
 
         // Resizable vertical split: columns on top, terminal below.
@@ -2654,27 +2701,47 @@ impl SimpleComponent for App {
                 self.refresh_search_marks();
             }
 
+            // Flip the map's expanded/collapsed state from the seam-bar toggle.
+            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            AppMsg::ToggleMap => {
+                sender.input(AppMsg::ToggleTreemap(!self.treemap_visible.get()));
+            }
+
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]
             AppMsg::ToggleTreemap(show) => {
                 self.treemap_visible.set(show);
-                // The whole bottom pane (map + preview) shows/hides together.
+                // The seam bar (toggle + dir name/size) stays; only the area below it
+                // collapses, so the toggle is always reachable.
+                if let Some(b) = &self.map_toggle {
+                    b.set_icon_name(if show { "pan-down-symbolic" } else { "pan-end-symbolic" });
+                    b.set_tooltip_text(Some(if show { "Collapse the map" } else { "Expand the map" }));
+                }
                 if let Some(stack) = &self.bottom_stack {
                     stack.set_visible(show);
                 }
-                if show {
-                    // Balance the split once it's allocated (deferred so it works
-                    // at startup before the first layout pass).
-                    if let Some(split) = &self.split {
+                if let Some(split) = &self.split {
+                    if show {
+                        // Restore the divider where it was (else balance 50%).
                         let split = split.clone();
+                        let pos = self.map_expanded_pos.get();
                         relm4::gtk::glib::idle_add_local_once(move || {
                             let h = split.height();
                             if h > 0 {
-                                split.set_position((h as f64 * 0.5) as i32);
+                                split.set_position(if pos > 0 { pos } else { (h as f64 * 0.5) as i32 });
                             }
                         });
+                    } else {
+                        // Remember the divider, then push it down so only the seam shows
+                        // (the Paned clamps to the collapsed end child's min height).
+                        self.map_expanded_pos.set(split.position());
+                        let split = split.clone();
+                        relm4::gtk::glib::idle_add_local_once(move || {
+                            split.set_position(split.height());
+                        });
                     }
-                    self.refresh_treemap();
                 }
+                // Keep the seam's dir label current either way (cheap when collapsed).
+                self.refresh_treemap();
             }
 
             #[cfg(all(feature = "treemap", not(feature = "terminal")))]

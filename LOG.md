@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Toolbar part 2: map toggle in an always-visible seam; chrome-dim buttons
+
+- **Map toggle moved into the treemap's seam bar** (the third button move). The blocker was the
+  anchor problem: the header hides when the map hides, so it can't re-expand itself. Fixed by
+  splitting the treemap: `take_parts()` hands the **header** to an always-visible **seam bar** (with
+  a ▸/▼ collapse toggle) and the **area** to the collapsible pane; the component still drives both.
+  Collapse keeps the seam and pushes the split divider down so only the seam shows
+  (`set_position(height)` clamps to the collapsed end-child min) — expand restores the remembered
+  divider position. `refresh_treemap` now updates the seam's name/size **even when collapsed** (cheap
+  `frame_label`, no `du`/layout), so the chrome tracks the current dir. Removed the vestigial
+  `Treemap::widget`. The map↔preview stack is unchanged (it's the collapsible content); collapsing
+  hides whichever is showing, the seam stays.
+- **Action/view buttons read as chrome** — dimmed at rest (`opacity 0.55`), full on hover, full when
+  a toggle is `:checked` (so show-hidden reads as on) — matching the favourites rail, per request.
+
+With this the header bar carries no view toggles at all: log on the prompt, map in its seam,
+show-hidden in the action bar.
+
+---
+
 ## 2026-06-24 — Toolbar rearrange, part 1: prompt = log toggle; show-hidden → action bar
 
 Two of the three requested button moves:

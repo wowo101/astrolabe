@@ -221,7 +221,10 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] Navigation history: **back/forward** buttons (in the actions bar — see Phase 6).
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
-      once**. A **zoomable single-level** map: the current directory (named in the header) + its
+      once**. Its **seam bar** (the framed dir's name + size) is **always visible** and carries an
+      **expand/collapse toggle** (▸ collapsed / ▼ open) — collapsing hides just the map area below it,
+      so the toggle stays reachable; the seam name keeps tracking the current dir even when collapsed.
+      A **zoomable single-level** map: the current directory (named in the seam) + its
       children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
@@ -297,10 +300,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       **`< >` back/forward navigation** at the leftmost. Its icon buttons are one step smaller than
       default header buttons (matching the view toggles). Back/forward walk a per-session history of
       visited locations (a new visit truncates the forward branch, browser-style); buttons
-      enable/disable with the history position. The actions bar also ends with the **show-hidden**
-      eye toggle (after a separator). The **log show/hide** lives on the console's **`❯` prompt**,
-      which is now an expand/collapse arrow (▸ closed, ▲ open). (The remaining header **view toggle**
-      is the treemap.)
+      enable/disable with the history position. Buttons read as chrome — **dimmed at rest,
+      brightening on hover** (matching the favourites rail). The actions bar also ends with the
+      **show-hidden** eye toggle (after a separator). The **log show/hide** lives on the console's
+      **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
+      the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
       each mutating action is a reversible pair of commands, so undo runs its **inverse as a normal
       command** (P8) — trash → restore from trash, move/rename → move back, copy → trash the copies,
