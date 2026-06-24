@@ -113,6 +113,18 @@ The first argument is the starting directory (defaults to `.`). mise pins the Ru
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
 default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
+**The `explore` command.** To launch from anywhere, install the binary on `PATH` and add the shell
+function:
+
+```sh
+mise run install     # cargo install --path . --features console,syntax,treemap,pdf  → ~/.cargo/bin
+ln -s "$PWD/contrib/explore.fish" ~/.config/fish/functions/explore.fish   # (or stow from dotfiles)
+```
+
+Then `explore [DIR]` opens Space Explorer in `DIR` (default: the current directory), detached from the
+shell. The directory opens **selected in its filesystem context** — the browser root stays `/` and the
+target is navigated to (highlighted in its parent column), not shown as a standalone root.
+
 **Runtime deps:** image previews need **`glycin-loaders`** (GTK ≥ 4.20 decodes images via
 glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —
 `sudo pacman -S glycin-loaders`. Compress uses **`bsdtar`** (libarchive, normally already present).

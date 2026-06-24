@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — An `explore` launcher command
+
+Requested: a CLI command (`explore`) to start Space Explorer in a directory, with that directory
+*selected, not root*. The **selection behaviour already holds** — `main.rs` takes the first arg as the
+start dir and `App::init` calls `go_to(start)`, which keeps the browser root at `/` and *navigates* to
+the target (highlighting it in its parent column). So nothing in the app changed; the deliverable was
+just the launcher.
+
+Added (a) a `mise run install` task — `cargo install --path . --features console,syntax,treemap,pdf`,
+putting `space-explorer` on `PATH` (~/.cargo/bin); and (b) `contrib/explore.fish`, a fish function
+`explore [DIR]` that runs the binary detached (`&` + `disown`), defaulting to the current directory.
+Shipped as a contrib file (symlink/stow into `~/.config/fish/functions/`) rather than edited into the
+user's dotfiles repo. README documents both steps. Kept out of the app binary itself — launching is an
+environment concern, not the navigator's.
+
+---
+
 ## 2026-06-25 — Treemap hover info panel
 
 Requested: hovering a map segment should show a little semi-transparent floating rectangle — for a

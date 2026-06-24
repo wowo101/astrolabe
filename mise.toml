@@ -19,6 +19,10 @@ run = "cargo run --features console,syntax"
 description = "Run with the command surface + treemap insight view + PDF preview (needs: pacman -S poppler-glib)"
 run = "cargo run --features console,syntax,treemap,pdf"
 
+[tasks.install]
+description = "Install `space-explorer` on PATH (full feature set) for the `explore` command"
+run = "cargo install --path . --features console,syntax,treemap,pdf --force"
+
 [tasks.build]
 description = "Debug build"
 run = "cargo build"
