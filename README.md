@@ -253,9 +253,13 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       the set highlighted** (the rest dimmed) and a **count·size overlay** — the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*
-- [x] **Off-thread `du` sizing**: a directory whose child sizes aren't cached shows "Computing…"
-      while a worker thread walks them (caching every descendant), then renders — the UI never
-      blocks on first visit to a huge tree. Cached levels still render instantly (and animate). Sizes
+- [x] **Off-thread, time-budgeted `du` sizing**: a directory whose child sizes aren't cached shows
+      "Computing…" while a worker thread walks them (caching every descendant), then renders — the UI
+      never blocks on first visit to a huge tree. The walk has a **wall-clock budget split fairly
+      across the children**, so framing a giant tree (e.g. `/`) settles in a couple of seconds instead
+      of walking the whole disk forever: a child that finishes is **exact** (and cached); one that runs
+      out of time is shown at its **partial size** (the header total reads `~…`, the size isn't cached,
+      so revisiting it refines the figure). Cached levels still render instantly (and animate). Sizes
       are **real (allocated) storage** — `blocks × 512`, not the apparent `st_size` — so a sparse or
       pseudo file (`/proc/kcore` *reports* ~128 TB but allocates nothing) doesn't swamp the map; and
       the **pseudo-filesystems** `/proc`, `/sys`, `/dev`, `/run` are skipped (virtual, not storage,

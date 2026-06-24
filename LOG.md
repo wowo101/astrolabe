@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap: time-budget the size walk (root no longer "computes forever")
+
+Framing `/` (with the map expanded) showed "Computing…" indefinitely: the size walk is recursive disk
+usage, so sizing `/`'s children means walking the *entire disk*. The walk was already off-thread (so the
+UI didn't freeze), but it never *settled* — the user's "the map takes forever to compute."
+
+Fix: a **wall-clock budget**, split fairly across the framed directory's children so each gets a turn
+(`WALK_BUDGET` 2.5s ÷ n, clamped per child to 120–700ms). `walk_sizes` now takes a deadline and returns
+`(total, complete)`:
+- A subtree that **finishes** within its slice is exact and **cached** (`out`), exactly as before — and
+  any descendant that finished stays cached even if its parent didn't, so revisits *refine* progressively.
+- A subtree that **runs out of time** returns its partial total and is **not cached** (no cache poisoning).
+  The worker also returns a `partial` map with *every* child's total (exact or approximate), so a
+  budget-truncated child still appears on the map instead of vanishing (size 0 → dropped).
+
+The completion handler renders straight from the cache on the fast (complete) path; on a truncated walk
+it overlays the approximate child totals and marks the header total `~` (via a new `partial` arg to
+`write_header`). Net: framing `/` settles in ~2–3s with an approximate-but-useful map; ordinary
+directories (which finish well inside the budget) are unchanged. All configs build; clippy clean; 30 tests pass.
+
+---
+
 ## 2026-06-25 — "Open Terminal Here" in the context menu
 
 Requested: a context-menu action that opens a terminal in the directory. The user's terminal is Kitty

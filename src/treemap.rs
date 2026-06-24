@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use relm4::adw;
 use relm4::adw::prelude::AnimationExt;
@@ -37,6 +38,19 @@ use relm4::gtk::{self, cairo, gdk, gio, glib, graphene, gsk, prelude::*};
 
 /// Zoom duration — a deliberate but quick reshape. Tune here.
 const ZOOM_MS: u32 = 200;
+
+/// Total wall-clock budget for sizing a directory's children (off-thread). Sizing
+/// is recursive disk usage, so framing `/` would otherwise walk the whole disk and
+/// "Computing…" never settles. The budget is split fairly across the children (see
+/// [`Treemap::show_computing`]) so each gets a turn — a fully-walked subtree is
+/// exact (and cached); one that runs out of time is shown at its partial size
+/// (approximate, not cached, so a revisit refines it). Tune here.
+const WALK_BUDGET: Duration = Duration::from_millis(2500);
+/// Per-child floor and ceiling for that fair split, so a directory with very many
+/// children still gives each a usable turn, and one with few doesn't burn the whole
+/// budget on the first.
+const WALK_PER_CHILD: (Duration, Duration) =
+    (Duration::from_millis(120), Duration::from_millis(700));
 
 #[derive(Clone)]
 struct Node {
@@ -503,7 +517,7 @@ impl Treemap {
         let total = build_children(dir, &self.sizes.borrow())
             .ok()
             .map(|c| c.iter().map(|n| n.size as u64).sum());
-        write_header(&self.header, dir, total);
+        write_header(&self.header, dir, total, false);
         *self.current.borrow_mut() = Some(dir.to_path_buf());
     }
 
@@ -551,7 +565,7 @@ impl Treemap {
         let old_dir = self.current.borrow().clone();
         let old_nodes = self.area.nodes_snapshot();
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
-        write_header(&self.header, dir, Some(total));
+        write_header(&self.header, dir, Some(total), false);
 
         // Re-entrant / live-refresh call for the dir we already frame: a single
         // drill fires several selection updates (go_to *and* the column's
@@ -600,16 +614,27 @@ impl Treemap {
         let dir = dir.to_path_buf();
         *self.current.borrow_mut() = Some(dir.clone());
         *self.computing.borrow_mut() = Some(dir.clone());
-        write_header(&self.header, &dir, None);
+        write_header(&self.header, &dir, None, false);
         self.area.clear_anim();
         self.area.set_message(Some("Computing…".into()));
 
         let handle = gio::spawn_blocking(move || {
+            // Split the budget fairly across the children so each gets a turn (a
+            // single huge child can't starve the rest), clamped per child. `out`
+            // collects authoritative (fully-walked) subtree sizes; `partial` holds
+            // every child's total — exact if it finished, approximate if it timed
+            // out — so none vanishes from the map.
+            let per_child = (WALK_BUDGET / missing.len().max(1) as u32)
+                .clamp(WALK_PER_CHILD.0, WALK_PER_CHILD.1);
             let mut out = HashMap::new();
+            let mut partial = HashMap::new();
+            let mut complete = true;
             for d in &missing {
-                walk_sizes(d, &mut out);
+                let (size, done) = walk_sizes(d, &mut out, Instant::now() + per_child);
+                partial.insert(d.clone(), size);
+                complete &= done;
             }
-            out
+            (out, partial, complete)
         });
 
         let sizes = self.sizes.clone();
@@ -618,34 +643,38 @@ impl Treemap {
         let generation = self.generation.clone();
         let computing = self.computing.clone();
         glib::spawn_future_local(async move {
+            let (out, partial, complete) = handle.await.unwrap_or_default();
             // Populate the cache even if we've been superseded (idempotent, and it
             // spares the next visit a re-walk).
-            if let Ok(out) = handle.await {
-                sizes.borrow_mut().extend(out);
-            }
+            sizes.borrow_mut().extend(out);
             // A newer `show` now owns the computing flag and the render.
             if generation.get() != gen {
                 return;
             }
             *computing.borrow_mut() = None;
-            match build_children(&dir, &sizes.borrow()) {
-                Ok(children) => {
-                    let total: u64 = children.iter().map(|n| n.size as u64).sum();
-                    write_header(&header, &dir, Some(total));
-                    area.set_nodes(children); // clears the "Computing…" message
-                }
-                // Worker failed (sizes still missing): unwedge to "Empty" rather
-                // than leaving the pane stuck on "Computing…".
-                Err(_) => area.set_nodes(Vec::new()),
-            }
+            // Fast path: every child fully sized → render straight from the cache.
+            // Otherwise overlay the approximate child totals so a budget-truncated
+            // directory still shows (at its partial size), and mark the header `~`.
+            let children = if complete {
+                build_children(&dir, &sizes.borrow()).unwrap_or_default()
+            } else {
+                let mut lookup = sizes.borrow().clone();
+                lookup.extend(partial);
+                build_children(&dir, &lookup).unwrap_or_default()
+            };
+            let total: u64 = children.iter().map(|n| n.size as u64).sum();
+            write_header(&header, &dir, Some(total), !complete);
+            area.set_nodes(children); // clears the "Computing…" message
         });
     }
 }
 
 /// Name in full shade; size (or "…" while computing) in the toned-down cell shade.
-fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>) {
+/// `partial` prefixes the size with `~` when the walk was budget-truncated, so an
+/// approximate root-level total reads as approximate rather than exact.
+fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bool) {
     let size = match total {
-        Some(t) => crate::util::format_size(t),
+        Some(t) => format!("{}{}", if partial { "~" } else { "" }, crate::util::format_size(t)),
         None => "…".to_string(),
     };
     header.set_markup(&format!(
@@ -951,9 +980,16 @@ fn is_pseudo_fs(path: &Path) -> bool {
     matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run"))
 }
 
-/// Recursive disk usage of `root`, recording **every** directory's total in `out`
-/// (so one walk populates the whole subtree cache), skipping symlinks (loop-safe).
-/// Pure + `Send` — runs on a worker thread.
+/// Recursive disk usage of `root` up to `deadline`, recording **every** directory's
+/// total in `out` (so one walk populates the whole subtree cache), skipping symlinks
+/// (loop-safe). Returns `(total, complete)`: `complete` is false if the deadline cut
+/// the walk short. Pure + `Send` — runs on a worker thread.
+///
+/// A directory's size is cached in `out` **only when its subtree fully completed**,
+/// so a budget-truncated (approximate) total never poisons the cache — a later visit
+/// re-walks and refines it, and any descendant subtree that *did* finish in time
+/// stays cached. The caller renders a truncated child at its partial total so it
+/// still appears on the map.
 ///
 /// Reflects **real storage**, two corrections:
 /// - **Allocated size, not apparent.** We sum `blocks * 512` (what each file
@@ -962,14 +998,19 @@ fn is_pseudo_fs(path: &Path) -> bool {
 ///   nothing) otherwise swamp the map with space that doesn't exist.
 /// - **Skip pseudo-filesystems** (see `is_pseudo_fs`) — virtual, not storage, and
 ///   the slow part of a root-level walk.
-fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>) -> u64 {
+fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>, deadline: Instant) -> (u64, bool) {
     if is_pseudo_fs(root) {
         out.insert(root.to_path_buf(), 0);
-        return 0;
+        return (0, true);
     }
     let mut total = 0u64;
+    let mut complete = true;
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
+            if Instant::now() >= deadline {
+                complete = false;
+                break;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -977,14 +1018,19 @@ fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>) -> u64 {
                 continue;
             }
             if file_type.is_dir() {
-                total += walk_sizes(&entry.path(), out);
+                let (sub, sub_complete) = walk_sizes(&entry.path(), out, deadline);
+                total += sub;
+                complete &= sub_complete;
             } else if let Ok(meta) = entry.metadata() {
                 total += meta.blocks() * 512;
             }
         }
     }
-    out.insert(root.to_path_buf(), total);
-    total
+    // Cache only an authoritative (fully-walked) total.
+    if complete {
+        out.insert(root.to_path_buf(), total);
+    }
+    (total, complete)
 }
 
 /// The children area — the cells fill the whole drawing area.
