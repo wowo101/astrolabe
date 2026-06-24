@@ -256,7 +256,8 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 **Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
       top, browser below; scrolling transcript (entries bottom-anchored, chat-style), the path
-      **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt (aligned with the
+      **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt — now the **log
+      expand/collapse toggle** (▸ closed, ▲ open) — (aligned with the
       transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
 - [x] **Per-directory env contexts** (`context.rs`): `export`/`unset`/bare `NAME=VALUE` fold into the
       directory's context instead of running (each command is its own `sh -c`); env **inherits down**
@@ -296,9 +297,10 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       **`< >` back/forward navigation** at the leftmost. Its icon buttons are one step smaller than
       default header buttons (matching the view toggles). Back/forward walk a per-session history of
       visited locations (a new visit truncates the forward branch, browser-style); buttons
-      enable/disable with the history position. The **view toggles** are a linked icon group on the
-      right of the header bar (one step smaller than default header buttons), ordered to mirror the
-      window top→bottom: console · treemap · show-hidden (an eye toggle).
+      enable/disable with the history position. The actions bar also ends with the **show-hidden**
+      eye toggle (after a separator). The **log show/hide** lives on the console's **`❯` prompt**,
+      which is now an expand/collapse arrow (▸ closed, ▲ open). (The remaining header **view toggle**
+      is the treemap.)
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
       each mutating action is a reversible pair of commands, so undo runs its **inverse as a normal
       command** (P8) — trash → restore from trash, move/rename → move back, copy → trash the copies,

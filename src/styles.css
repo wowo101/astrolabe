@@ -274,10 +274,17 @@
 .console-input {
     padding: 6px 8px;
 }
-/* `❯` prompt aligned with the transcript carets; dim like chrome. */
+/* The prompt is the log's expand/collapse toggle (a flat arrow button): compact,
+   dim like chrome, brightening on hover. */
 .console-prompt {
-    margin-right: 8px;
+    margin-right: 4px;
+    padding: 2px 4px;
+    min-height: 0;
+    min-width: 0;
     opacity: 0.5;
+}
+.console-prompt:hover {
+    opacity: 1;
 }
 
 /* Breadcrumb path bar at the columns/terminal seam. */

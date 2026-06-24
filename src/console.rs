@@ -31,6 +31,8 @@ pub struct Console {
     pub input: gtk::TextView,
     /// Wraps the scroller so opening/closing the history animates (slide).
     revealer: gtk::Revealer,
+    /// The prompt button, which toggles the log (its icon tracks open/closed).
+    log_toggle: gtk::Button,
     /// Shows the current directory's transcript (its child swaps on navigation).
     scroller: gtk::ScrolledWindow,
     /// Per-directory transcripts — navigating switches which one is shown.
@@ -238,12 +240,25 @@ impl Console {
 
         let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         input_row.add_css_class("console-input");
-        let prompt = gtk::Label::new(Some("❯"));
-        prompt.add_css_class("console-prompt");
-        prompt.add_css_class("monospace");
-        // Top-align so the caret stays put as the input grows to multiple lines.
-        prompt.set_valign(gtk::Align::Start);
-        input_row.append(&prompt);
+        // The prompt doubles as the log's expand/collapse toggle: ▸ when the log is
+        // collapsed, ▲ (pointing up, toward the log it reveals above) when open.
+        let log_toggle = gtk::Button::from_icon_name("pan-end-symbolic");
+        log_toggle.add_css_class("console-prompt");
+        log_toggle.add_css_class("flat");
+        log_toggle.set_tooltip_text(Some("Show command log"));
+        log_toggle.set_cursor_from_name(Some("pointer"));
+        // Top-align so it stays put as the input grows to multiple lines.
+        log_toggle.set_valign(gtk::Align::Start);
+        {
+            let revealer = revealer.clone();
+            let btn = log_toggle.clone();
+            log_toggle.connect_clicked(move |_| {
+                let show = !revealer.reveals_child();
+                revealer.set_reveal_child(show);
+                btn.set_icon_name(if show { "pan-up-symbolic" } else { "pan-end-symbolic" });
+            });
+        }
+        input_row.append(&log_toggle);
         input_row.append(&input);
         widget.append(&input_row);
 
@@ -251,6 +266,7 @@ impl Console {
             widget,
             input,
             revealer,
+            log_toggle,
             scroller,
             transcripts: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
@@ -418,6 +434,9 @@ impl Console {
     /// input) stays; only the scrollback slides in/out.
     pub fn set_history_visible(&self, show: bool) {
         self.revealer.set_reveal_child(show);
+        // Keep the prompt toggle's arrow in sync (e.g. reveal-on-output).
+        self.log_toggle
+            .set_icon_name(if show { "pan-up-symbolic" } else { "pan-end-symbolic" });
     }
 }
 

@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-24 — Toolbar rearrange, part 1: prompt = log toggle; show-hidden → action bar
+
+Two of the three requested button moves:
+- **The `❯` prompt is now the log's expand/collapse toggle** (a flat arrow button on the console
+  input): ▸ when collapsed, ▲ (pointing up at the log it reveals) when open. The console owns it —
+  click toggles its own revealer and flips the icon; `set_history_visible` (e.g. reveal-on-output)
+  keeps the icon in sync. Removed the header's history `ToggleButton`, the `ToggleHistory` message,
+  and the `history_toggle` field (the console self-manages now).
+- **Show-hidden moved to the end of the action bar** (after a separator) — it acts on everything
+  below, like the rest of the bar. In non-console builds (no action bar) it stays in the header
+  view-controls.
+
+The **third move — the map toggle into the treemap header** — is deferred: the header is hidden when
+the map is collapsed, so to use it as the re-expand anchor the bottom pane must keep the header bar
+visible while only the *map area* collapses (and reconcile that with the map↔preview stack). That's a
+bottom-pane restructure to do deliberately, not a button move.
+
+---
+
 ## 2026-06-24 — Context-menu order + a reconcile for missed monitor events
 
 - **Menu order (chosen):** Copy / Cut / Paste (when a set is held) / Rename / Move to Trash /

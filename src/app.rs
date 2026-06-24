@@ -68,9 +68,6 @@ pub struct App {
     /// Number of commands currently running — drives the console busy spinner.
     #[cfg(feature = "console")]
     commands_running: std::cell::Cell<u32>,
-    /// The header toggle for the history layer (so sending a command can open it).
-    #[cfg(feature = "console")]
-    history_toggle: Option<gtk::ToggleButton>,
     /// Whether `mise` is on PATH — if so, commands run through `mise exec` to pick
     /// up each directory's declared env (matching a real terminal there).
     #[cfg(feature = "console")]
@@ -297,10 +294,6 @@ pub enum AppMsg {
     /// Force the terminal to the current folder (discard input + cd).
     #[cfg(feature = "terminal")]
     CatchUp,
-    /// Show/hide the history transcript (the scrollback is a layer, not always
-    /// wanted); the command line itself stays.
-    #[cfg(feature = "console")]
-    ToggleHistory(bool),
     /// Action bar: step back/forward through navigation history.
     #[cfg(feature = "console")]
     NavBack,
@@ -767,13 +760,11 @@ impl App {
         }
     }
 
-    /// Open the history layer and keep the header toggle in sync (idempotent).
+    /// Open the log layer (idempotent). `set_history_visible` also flips the prompt
+    /// toggle's arrow to point up.
     #[cfg(feature = "console")]
     fn reveal_history(&self) {
         self.console.set_history_visible(true);
-        if let Some(toggle) = &self.history_toggle {
-            toggle.set_active(true);
-        }
     }
 
     /// Tell every column which paths are "cut" (held for a move) so they dim until
@@ -1388,8 +1379,6 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             commands_running: std::cell::Cell::new(0),
             #[cfg(feature = "console")]
-            history_toggle: None,
-            #[cfg(feature = "console")]
             mise_env: mise_on_path(),
             #[cfg(feature = "console")]
             nav_history: RefCell::new(Vec::new()),
@@ -1507,18 +1496,10 @@ impl SimpleComponent for App {
                 .outer
                 .insert_child_after(&model.console.widget, Some(&widgets.header_bar));
 
-            let toggle = gtk::ToggleButton::new();
-            toggle.set_icon_name("utilities-terminal-symbolic");
-            toggle.set_cursor_from_name(Some("pointer"));
-            toggle.set_tooltip_text(Some("Toggle command history"));
-            let input = sender.input_sender().clone();
-            toggle.connect_toggled(move |b| {
-                let _ = input.send(AppMsg::ToggleHistory(b.is_active()));
-            });
-            widgets.view_controls.append(&toggle); // top pane → leftmost
-            // History closed by default — the command line stays, scrollback hidden.
+            // The log's show/hide toggle lives on the console's prompt (the ❯ is now
+            // an expand/collapse arrow), not the header. History closed by default —
+            // the command line stays, scrollback hidden.
             model.console.set_history_visible(false);
-            model.history_toggle = Some(toggle);
 
             // Action bar — the leftmost group of the header bar, so it lives on the
             // standard window chrome, continuous with the title bar. It governs
@@ -1575,6 +1556,21 @@ impl SimpleComponent for App {
             clip_label.add_css_class("action-clip");
             clip_label.set_visible(false);
 
+            // Show-hidden lives at the end of the action bar (after a separator) —
+            // it's a content option that acts on everything below, like the rest.
+            let show_hidden = gtk::ToggleButton::new();
+            show_hidden.set_icon_name("view-reveal-symbolic");
+            show_hidden.add_css_class("flat");
+            show_hidden.set_cursor_from_name(Some("pointer"));
+            show_hidden.set_tooltip_text(Some("Show hidden files"));
+            show_hidden.set_active(true);
+            {
+                let input = sender.input_sender().clone();
+                show_hidden.connect_toggled(move |b| {
+                    let _ = input.send(AppMsg::SetShowHidden(b.is_active()));
+                });
+            }
+
             action_bar.append(&back);
             action_bar.append(&forward);
             action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -1588,9 +1584,12 @@ impl SimpleComponent for App {
             action_bar.append(&rename);
             action_bar.append(&trash);
             action_bar.append(&compress);
+            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&show_hidden);
             action_bar.append(&clip_label);
 
             widgets.header_bar.pack_start(&action_bar);
+            model.show_hidden_toggle = Some(show_hidden);
             model.action_back = Some(back);
             model.action_forward = Some(forward);
             model.action_undo = Some(undo);
@@ -1698,8 +1697,10 @@ impl SimpleComponent for App {
             widgets.outer.append(&paned);
         }
 
-        // Show-hidden as an eye toggle — the content option, rightmost in the
-        // linked group (after the pane toggles).
+        // Show-hidden eye toggle. In console builds it lives at the end of the action
+        // bar (above); without the console there's no action bar, so it sits in the
+        // header's view-controls instead.
+        #[cfg(not(feature = "console"))]
         {
             let toggle = gtk::ToggleButton::new();
             toggle.set_icon_name("view-reveal-symbolic");
@@ -2036,12 +2037,6 @@ impl SimpleComponent for App {
                 }
             }
 
-            #[cfg(feature = "console")]
-            AppMsg::ToggleHistory(show) => {
-                self.console.set_history_visible(show);
-                // The command line stays; keep the input ready to type.
-                self.console.input.grab_focus();
-            }
 
             // Step within navigation history. We move the cursor, then navigate
             // under the lock so the trip doesn't record a new entry; `go_to`'s
