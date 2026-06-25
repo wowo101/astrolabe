@@ -20,7 +20,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             rust gtk4 libadwaita gtksourceview5 poppler-glib base-devel git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build release
         run: cargo build --release --features console,syntax,treemap,pdf
       - name: Package tarball
@@ -37,7 +37,7 @@ jobs:
           tar -czf "$pkg.tar.gz" "$pkg"
           sha256sum "$pkg.tar.gz" | tee "$pkg.tar.gz.sha256"
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             space-explorer-*-x86_64-linux.tar.gz

@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — CI: silence the Node 20 deprecation
+
+GitHub warned that `actions/checkout@v4` and `softprops/action-gh-release@v2` still declare the Node 20
+runtime (force-run on Node 24, deprecation pending). Bumped to the Node 24 majors: `checkout@v5` (both
+workflows) and `action-gh-release@v3` (release). `Swatinem/rust-cache@v2` already runs on Node 24, and
+`dtolnay/rust-toolchain` is a composite action (no Node), so both were left as-is. Verified each
+version's `action.yml` declares `using: node24` before bumping.
+
+---
+
 ## 2026-06-25 — Release v0.1.2
 
 Cut 0.1.2: version bump → `v0.1.2` tag → the release workflow builds the Arch binary and publishes the
