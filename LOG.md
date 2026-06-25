@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — v0.1.1 feedback: slim the action bar to set-actions
+
+Reduced the action bar to the buttons that act on a *set*; single-item actions live in the context menu
+(where they're reached anyway). New layout: `back forward │ undo redo │ trash compress │ copy cut paste
+│ show-hidden`. **Removed** the bar's **rename** (single item) and **new-folder** (acts on the dir, not
+a selection) buttons — both still in the right-click menu; the `ActionRename`/`ActionNewFolder` messages
+and handlers stay. **Kept** undo/redo (right after back/forward, per request) and the show-hidden toggle.
+Dropped the `ActionButtons.rename` field + its sensitivity rule. Trash's tooltip now notes Ctrl+Backspace.
+
+(Resolved the contradiction in the request — the new order had listed "rename" while also saying to
+remove it — by confirming with the user: drop rename, keep undo/redo and show-hidden.)
+
+---
+
 ## 2026-06-25 — v0.1.1 feedback: full-width (edge-to-edge) row highlights
 
 The selected-folder highlight was Adwaita's default `row:selected` — inset and rounded — and the list's

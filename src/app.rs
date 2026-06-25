@@ -191,7 +191,6 @@ struct ActionButtons {
     redo: Option<gtk::Button>,
     trash: Option<gtk::Button>,
     compress: Option<gtk::Button>,
-    rename: Option<gtk::Button>,
     copy: Option<gtk::Button>,
     cut: Option<gtk::Button>,
     paste: Option<gtk::Button>,
@@ -635,10 +634,6 @@ impl App {
         }
         if let Some(b) = &self.buttons.compress {
             b.set_sensitive(has_selection);
-        }
-        // Rename targets a single item.
-        if let Some(b) = &self.buttons.rename {
-            b.set_sensitive(selection_len == 1);
         }
         if let Some(b) = &self.buttons.copy {
             b.set_sensitive(has_selection);
@@ -1482,19 +1477,14 @@ impl SimpleComponent for App {
             wire(&undo, || AppMsg::ActionUndo);
             let redo = make_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
             wire(&redo, || AppMsg::ActionRedo);
-            let trash = make_btn("user-trash-symbolic", "Move selection to Trash");
+            let trash = make_btn("user-trash-symbolic", "Move selection to Trash (Ctrl+Backspace)");
             wire(&trash, || AppMsg::ActionTrash);
-            let new_folder = make_btn("folder-new-symbolic", "New folder here");
-            new_folder.set_sensitive(true); // acts on the current dir, not a selection
-            wire(&new_folder, || AppMsg::ActionNewFolder(None));
             let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
             wire(&copy, || AppMsg::ActionCopy);
             let cut = make_btn("edit-cut-symbolic", "Cut selection (move on paste)");
             wire(&cut, || AppMsg::ActionCut);
             let paste = make_btn("edit-paste-symbolic", "Paste into this folder");
             wire(&paste, || AppMsg::ActionPaste(None));
-            let rename = make_btn("document-edit-symbolic", "Rename selection");
-            wire(&rename, || AppMsg::ActionRename);
             let compress = make_btn("package-x-generic-symbolic", "Compress selection to a .zip");
             wire(&compress, || AppMsg::ActionCompress);
 
@@ -1517,20 +1507,24 @@ impl SimpleComponent for App {
                 });
             }
 
+            // Object actions are reduced to the ones that act on a *set* — single-item
+            // actions (rename, new folder) live in the context menu. Order: nav,
+            // history, then destructive/transform (trash, compress) and clipboard
+            // (copy, cut, paste); the view toggle trails at the end.
+            let sep = || gtk::Separator::new(gtk::Orientation::Vertical);
             action_bar.append(&back);
             action_bar.append(&forward);
-            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&sep());
             action_bar.append(&undo);
             action_bar.append(&redo);
-            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-            action_bar.append(&new_folder);
+            action_bar.append(&sep());
+            action_bar.append(&trash);
+            action_bar.append(&compress);
+            action_bar.append(&sep());
             action_bar.append(&copy);
             action_bar.append(&cut);
             action_bar.append(&paste);
-            action_bar.append(&rename);
-            action_bar.append(&trash);
-            action_bar.append(&compress);
-            action_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            action_bar.append(&sep());
             action_bar.append(&show_hidden);
             action_bar.append(&clip_label);
 
@@ -1543,7 +1537,6 @@ impl SimpleComponent for App {
                 redo: Some(redo),
                 trash: Some(trash),
                 compress: Some(compress),
-                rename: Some(rename),
                 copy: Some(copy),
                 cut: Some(cut),
                 paste: Some(paste),

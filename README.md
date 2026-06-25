@@ -340,12 +340,13 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 
 **Phase 6 — Acting on objects**
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
-      continuous with the title bar — it governs everything below, starting with navigation), with
-      **`< >` back/forward navigation** at the leftmost. Its icon buttons are one step smaller than
-      default header buttons (matching the view toggles). Back/forward walk a per-session history of
-      visited locations (a new visit truncates the forward branch, browser-style); buttons
-      enable/disable with the history position. Buttons read as chrome — **dimmed at rest,
-      brightening on hover** (matching the favourites rail). The actions bar also ends with the
+      continuous with the title bar — it governs everything below, starting with navigation).
+      Reduced to the buttons that act on a **set**: `back forward │ undo redo │ trash compress │ copy
+      cut paste │ show-hidden` — single-item actions (**rename**, **new folder**) live in the context
+      menu instead. Its icon buttons are one step smaller than default header buttons. Back/forward
+      walk a per-session history of visited locations (a new visit truncates the forward branch,
+      browser-style); buttons enable/disable with the history position. Buttons read as chrome —
+      **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
       **show-hidden** eye toggle (after a separator). The **log show/hide** lives on the console's
       **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
@@ -380,8 +381,8 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] **The log opens only on output** (not on the act of running): a command — typed or action —
       that prints nothing leaves the log as it was; one that prints (often an error) gently slides it
       in (350ms). So a silent success never pops the panel; the browser shows the result via monitors.
-- [x] **Rename** via **inline edit** in the column: the Rename button, a **slow single click on an
-      already-selected file**, or the context menu flips the name to an entry (name stem pre-selected);
+- [x] **Rename** via **inline edit** in the column: a **slow single click on an already-selected
+      file**, or the context menu, flips the name to an entry (name stem pre-selected);
       Enter commits as `mv`, Esc / click-away cancels. The row keeps a stable structure (a `GtkStack`
       swaps label↔entry) so the recycler isn't disturbed.
 - [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
