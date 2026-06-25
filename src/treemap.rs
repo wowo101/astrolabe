@@ -387,18 +387,25 @@ impl Treemap {
         overlay.set_vexpand(true);
         overlay.set_child(Some(&area));
 
+        // The hover-info panel sits in a `gtk::Fixed` overlaid on the map and is
+        // placed by absolute coordinates (`Fixed::move_`), NOT widget margins.
+        // Margins were the bug behind the panel jumping to random spots: GTK's
+        // `Widget::measure` *includes* a widget's own margins, so measuring the panel
+        // to clamp its position fed the previously-set margin back into the measured
+        // size, and the next placement compounded it. In a Fixed the panel keeps zero
+        // margins, so `measure` reports just its content and placement is exact.
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
         panel.add_css_class("map-tip");
-        // Non-interactive and corner-anchored: pointer events pass straight through
-        // to the MapArea beneath (same surface → GTK honours `can_target` in
-        // hit-testing, so the area's motion controller keeps firing — no enter/leave
-        // churn). We position it by margins from `Start`/`Start`.
+        panel.set_visible(false);
+        // Both the layer and the panel are non-interactive, so pointer events fall
+        // straight through to the MapArea beneath (same surface → its motion
+        // controller keeps firing, no enter/leave churn).
         panel.set_can_target(false);
         panel.set_can_focus(false);
-        panel.set_halign(gtk::Align::Start);
-        panel.set_valign(gtk::Align::Start);
-        panel.set_visible(false);
-        overlay.add_overlay(&panel);
+        let tip_layer = gtk::Fixed::new();
+        tip_layer.set_can_target(false);
+        tip_layer.put(&panel, 0.0, 0.0);
+        overlay.add_overlay(&tip_layer);
 
         // Warm the render-to-texture pipeline at realize: the *first* render_texture
         // in the process pays a one-time ~80ms GPU/shader warmup, which would
@@ -453,15 +460,16 @@ impl Treemap {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
                 let panel = panel.clone();
+                let tip_layer = tip_layer.clone();
                 motion.connect_motion(move |_, x, y| {
                     let cell = area_ref.cell_at(x, y);
                     let new = cell.map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
                     // Only act when the hovered cell *changes* (set_hover reports it).
-                    // Positioning the panel on every motion would relayout the overlay
-                    // each frame and leave a lagging ghost of the panel at its previous
-                    // spot ("two copies following the pointer"); anchoring it once per
-                    // cell (like a tooltip) avoids that. This also drives the highlight
-                    // and the cross-modal callback.
+                    // Positioning the panel on every motion would relayout it each
+                    // frame and leave a lagging ghost at its previous spot ("two copies
+                    // following the pointer"); anchoring it once per cell (like a
+                    // tooltip) avoids that. This also drives the highlight and the
+                    // cross-modal callback.
                     if !area_ref.set_hover(new.clone()) {
                         return;
                     }
@@ -475,7 +483,7 @@ impl Treemap {
                             };
                             fill_hover_info(&panel, &path, is_dir, size);
                             panel.set_visible(true); // visible first → measure() is valid
-                            position_panel(&panel, &area_ref, x, y);
+                            position_panel(&tip_layer, &panel, &area_ref, x, y);
                         }
                         None => panel.set_visible(false),
                     }
@@ -797,37 +805,41 @@ fn fill_hover_info(panel: &gtk::Box, path: &Path, is_dir: bool, du_size: u64) {
     }
 }
 
-/// Position the hover-info panel near the pointer but **never under it**: offset it
-/// down-right of `(x, y)` by [`HOVER_OFFSET`], then edge-clamp — if it would
-/// overflow the area's right/bottom edge, flip it to the left/above the pointer so
-/// it stays fully visible and clear of the cursor. Margins (from the panel's
-/// `Start`/`Start` anchor) place it within the overlay, which is the area's size.
-fn position_panel(panel: &gtk::Box, area: &MapArea, x: f64, y: f64) {
-    const HOVER_OFFSET: f64 = 14.0;
+/// Offset of the hover-info panel from the pointer (px). Down-right unless that
+/// would clip, then it flips — see [`tip_position`].
+const HOVER_OFFSET: f64 = 14.0;
+
+/// Place the hover-info panel within `layer` (the `gtk::Fixed` over the map) near
+/// the pointer `(x, y)`. The panel must already be visible so `measure` reports its
+/// real content size (an invisible widget measures as zero). Positioning is by
+/// absolute `Fixed::move_` coordinates, so the panel keeps zero margins and `measure`
+/// can't feed its own position back into the size.
+fn position_panel(layer: &gtk::Fixed, panel: &gtk::Box, area: &MapArea, x: f64, y: f64) {
     let (aw, ah) = (area.width() as f64, area.height() as f64);
-    // Natural size of the panel's current content (its measured width/height).
     let pw = panel.measure(gtk::Orientation::Horizontal, -1).1 as f64;
     let ph = panel.measure(gtk::Orientation::Vertical, -1).1 as f64;
+    let (left, top) = tip_position(x, y, pw, ph, aw, ah, HOVER_OFFSET);
+    tracing::debug!(x, y, pw, ph, aw, ah, left, top, "treemap hover panel position");
+    layer.move_(panel, left, top);
+}
 
-    // Prefer down-right of the cursor; flip to the opposite side of the pointer if
-    // that side would clip, so the panel never sits under the cursor.
-    let left = if x + HOVER_OFFSET + pw <= aw {
-        x + HOVER_OFFSET
+/// Pure placement math for the hover-info panel: put its top-left `offset` px
+/// down-right of the pointer `(x, y)`, but **flip to the opposite side** of the
+/// pointer when that would overflow the area's right/bottom edge (area `aw`×`ah`,
+/// panel `pw`×`ph`), clamped to `≥ 0` so it always stays within the map and never
+/// sits under the cursor. Pure → unit-tested without a display.
+fn tip_position(x: f64, y: f64, pw: f64, ph: f64, aw: f64, ah: f64, offset: f64) -> (f64, f64) {
+    let left = if x + offset + pw <= aw {
+        x + offset
     } else {
-        (x - HOVER_OFFSET - pw).max(0.0)
+        (x - offset - pw).max(0.0)
     };
-    let top = if y + HOVER_OFFSET + ph <= ah {
-        y + HOVER_OFFSET
+    let top = if y + offset + ph <= ah {
+        y + offset
     } else {
-        (y - HOVER_OFFSET - ph).max(0.0)
+        (y - offset - ph).max(0.0)
     };
-
-    panel.set_margin_start(left.round() as i32);
-    panel.set_margin_top(top.round() as i32);
-    // Repaint the whole map region so the panel's previous spot can't linger as a
-    // stale ghost (the area underlies the overlay; its base layer is cached, so this
-    // is cheap). Belt-and-suspenders against move-damage not covering the old rect.
-    area.queue_draw();
+    (left, top)
 }
 
 /// Count a directory's *direct* children, split into files and sub-directories
@@ -1432,5 +1444,43 @@ mod tests {
             assert!(r.x >= -1e-9 && r.y >= -1e-9);
             assert!(r.x + r.w <= 10.0 + 1e-6 && r.y + r.h <= 10.0 + 1e-6);
         }
+    }
+
+    // Hover-info panel placement (`tip_position`): all values are integral, so exact
+    // float equality is fine. Area is 1000×1000, panel 150×80, offset 14 unless noted.
+    #[test]
+    fn tip_sits_below_right_when_there_is_room() {
+        assert_eq!(
+            tip_position(100.0, 100.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
+            (114.0, 114.0)
+        );
+    }
+
+    #[test]
+    fn tip_flips_left_near_right_edge() {
+        // 950 + 14 + 150 = 1114 > 1000 → flip: 950 - 14 - 150 = 786.
+        assert_eq!(
+            tip_position(950.0, 100.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
+            (786.0, 114.0)
+        );
+    }
+
+    #[test]
+    fn tip_flips_up_near_bottom_edge() {
+        // 980 + 14 + 80 = 1074 > 1000 → flip: 980 - 14 - 80 = 886.
+        assert_eq!(
+            tip_position(100.0, 980.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
+            (114.0, 886.0)
+        );
+    }
+
+    #[test]
+    fn tip_clamps_to_zero_when_panel_exceeds_area() {
+        // Panel larger than the area near the origin: both sides clip, so clamp to 0
+        // (never positions the panel off-screen / outside the map).
+        assert_eq!(
+            tip_position(10.0, 10.0, 5000.0, 5000.0, 800.0, 600.0, 14.0),
+            (0.0, 0.0)
+        );
     }
 }

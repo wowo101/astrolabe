@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap hover panel: position via GtkFixed (fix the jumping-to-random-spots)
+
+After the previous round the panel started appearing in random spots, sometimes outside the map. Root
+cause: it was positioned with **widget margins** (`set_margin_start/top`) on the overlay child, and the
+clamping read its size back via `Widget::measure` — but **`measure` includes the widget's own margins**.
+So each placement fed the previously-set margin back into the measured `pw`/`ph`, which inflated the
+next position, which inflated the next measure… a feedback loop that threw the panel all over (and past
+the edges). The earlier "anchor once per cell" change reduced how often it fired but didn't break the loop.
+
+Fix: position by **absolute coordinates in a `gtk::Fixed`** instead of margins.
+- The overlay child is now a `Fixed` (filling the overlay, `can_target(false)`); the `.map-tip` panel
+  lives inside it and is placed with `Fixed::move_`. The panel keeps **zero margins**, so `measure`
+  reports only its content and can't feed back into the position.
+- The placement math is extracted into a pure `tip_position(x, y, pw, ph, aw, ah, offset)` —
+  down-right of the pointer, flipping to the other side past the right/bottom edge, clamped to ≥ 0 —
+  and **unit-tested** (below-right, right-flip, bottom-flip, oversized-clamp; all integral so exact
+  float asserts). Run: `cargo test --features treemap`.
+- Added a `tracing::debug!` line logging `x,y,pw,ph,aw,ah,left,top` per placement, so any future
+  mis-placement is diagnosable from `RUST_LOG` output rather than guesswork.
+
+Dropped the `area.queue_draw()` insurance — `Fixed::move_` invalidates the old/new rects itself, and
+with stable (non-oscillating) positions there's nothing to ghost. All configs build; clippy clean;
+treemap tests pass (5, incl. the 4 new placement cases).
+
+---
+
 ## 2026-06-25 — Treemap hover panel: stop the lagging-ghost double, more transparent
 
 Two follow-ups after the overlay rework. The panel was being **repositioned on every motion event** (to
