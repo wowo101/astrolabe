@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap cell: show subdir count too
+
+A folder whose gigabytes live in subdirectories was rendering "1.2 GB · 0 files" — technically true but
+misleading. Show the **direct subdir count** alongside the file count: `Node.file_count: Option<usize>`
+became `entry_counts: Option<(usize, usize)>` (files, dirs), the `counts` cache became
+`HashMap<PathBuf, (usize, usize)>`, and `count_dir_entries` (which already returned both) is now used in
+full. `draw_cell` appends each count **only when non-zero**, so the example reads "1.2 GB · 12 folders",
+a flat folder reads "… · 340 files", and a mixed one reads "… · 340 files · 12 folders". All configs
+build; clippy clean; tests pass.
+
+---
+
 ## 2026-06-25 — Treemap: drop the hover panel, put the file count on the cell
 
 The floating hover panel went through three rendering bugs in a row — under-pointer flicker (native

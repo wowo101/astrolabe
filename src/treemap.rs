@@ -58,9 +58,10 @@ struct Node {
     path: PathBuf,
     is_dir: bool,
     size: f64,
-    /// Direct file count for a directory cell's label (`None` for files, or until
-    /// [`fill_counts`] populates it). Shown after the size when the cell is rendered.
-    file_count: Option<usize>,
+    /// Direct `(files, subdirs)` count for a directory cell's label (`None` for
+    /// files, or until [`fill_counts`] populates it). Shown after the size when the
+    /// cell is rendered — both, so a GB-sized folder of subdirs doesn't read "0 files".
+    entry_counts: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -354,9 +355,10 @@ pub struct Treemap {
     /// Reusable driver for the zoom (replayed per transition).
     animation: adw::TimedAnimation,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
-    /// Per-directory **direct file count** (the cell's "N files" label), memoised so
-    /// repeated shows / revisits don't re-scan. Populated lazily in [`fill_counts`].
-    counts: Rc<RefCell<HashMap<PathBuf, usize>>>,
+    /// Per-directory **direct `(files, subdirs)` count** (the cell's "N files · M
+    /// folders" label), memoised so repeated shows / revisits don't re-scan.
+    /// Populated lazily in [`fill_counts`].
+    counts: Rc<RefCell<HashMap<PathBuf, (usize, usize)>>>,
     /// Bumped on every `show`; a background sizing job whose generation no longer
     /// matches has been superseded and its result is discarded.
     generation: Rc<Cell<u64>>,
@@ -696,17 +698,18 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
     ));
 }
 
-/// Annotate each **directory** node with its direct file count (the cell's "N
-/// files" label), memoised in `cache` so repeated shows and revisits don't re-scan.
-/// Files keep `None`. Runs only for the rendered level (not the collapsed
-/// `frame_label` path), so the per-child `read_dir` cost stays off the cheap path.
-fn fill_counts(nodes: &mut [Node], cache: &Rc<RefCell<HashMap<PathBuf, usize>>>) {
+/// Annotate each **directory** node with its direct `(files, subdirs)` count (the
+/// cell's "N files · M folders" label), memoised in `cache` so repeated shows and
+/// revisits don't re-scan. Files keep `None`. Runs only for the rendered level (not
+/// the collapsed `frame_label` path), so the per-child `read_dir` cost stays off the
+/// cheap path.
+fn fill_counts(nodes: &mut [Node], cache: &Rc<RefCell<HashMap<PathBuf, (usize, usize)>>>) {
     let mut cache = cache.borrow_mut();
     for node in nodes.iter_mut().filter(|n| n.is_dir) {
-        let count = *cache
+        let counts = *cache
             .entry(node.path.clone())
-            .or_insert_with(|| count_dir_entries(&node.path).0);
-        node.file_count = Some(count);
+            .or_insert_with(|| count_dir_entries(&node.path));
+        node.entry_counts = Some(counts);
     }
 }
 
@@ -1014,7 +1017,7 @@ fn build_children(
             path,
             is_dir,
             size: size as f64,
-            file_count: None, // filled in by `fill_counts` for the rendered level
+            entry_counts: None, // filled in by `fill_counts` for the rendered level
         });
     }
     if missing.is_empty() {
@@ -1175,11 +1178,17 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         if r.h > 32.0 {
             cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
             cr.move_to(r.x + 5.0, r.y + 26.0);
-            // Size, then the folder's direct file count right after it (directories
-            // only — files have no "files in the folder" to show).
+            // Size, then the folder's direct contents — files and subdirs (dirs only;
+            // files have no contents to show). Each non-zero count is appended, so a
+            // GB-sized folder of subdirs shows "… · 12 folders" rather than "0 files".
             let mut meta = crate::util::format_size(node.size as u64);
-            if let Some(n) = node.file_count {
-                meta.push_str(&format!(" · {n} {}", if n == 1 { "file" } else { "files" }));
+            if let Some((files, dirs)) = node.entry_counts {
+                if files > 0 {
+                    meta.push_str(&format!(" · {files} {}", if files == 1 { "file" } else { "files" }));
+                }
+                if dirs > 0 {
+                    meta.push_str(&format!(" · {dirs} {}", if dirs == 1 { "folder" } else { "folders" }));
+                }
             }
             let _ = cr.show_text(&meta);
         }
