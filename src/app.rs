@@ -48,6 +48,9 @@ impl NavState {
 pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: Controller<Preview>,
+    /// The toplevel window, kept so the title can track the current location
+    /// ("Space Explorer · <folder>").
+    window: adw::ApplicationWindow,
     nav: NavState,
     /// Powerline status bar (path + git + runtimes + clock) at the seam.
     powerline: crate::powerline::Powerline,
@@ -557,10 +560,25 @@ impl App {
         self.treemap.set_selection(Vec::new(), None);
     }
 
+    /// Set the window title to "Space Explorer · <current folder>" (just "Space
+    /// Explorer" at the filesystem root, which has no name). Lets the desktop bar
+    /// show *where you are*, not a truncated app name.
+    fn update_window_title(&self) {
+        let title = self
+            .nav
+            .path
+            .last()
+            .and_then(|p| p.file_name())
+            .map(|n| format!("Space Explorer · {}", n.to_string_lossy()))
+            .unwrap_or_else(|| "Space Explorer".to_string());
+        self.window.set_title(Some(&title));
+    }
+
     /// Refresh the powerline (path + git + runtimes + clock) from `nav.path`.
     /// Path-segment clicks are wired to `NavigateTo` at construction.
     fn rebuild_breadcrumb(&self, _sender: &ComponentSender<Self>) {
         self.powerline.update(&self.nav.path);
+        self.update_window_title();
         // The console shows the current directory's history — navigating switches
         // contexts (per-directory transcript).
         #[cfg(feature = "console")]
@@ -1309,6 +1327,7 @@ impl SimpleComponent for App {
         let mut model = App {
             columns,
             preview,
+            window: root.clone(),
             // The browser root is always the system root `/`; the start directory is
             // reached by navigating there (below). So every location — including a
             // favourite — is the same single tree, just shown from a different point;
@@ -1734,8 +1753,20 @@ impl SimpleComponent for App {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let input = sender.input_sender().clone();
+            let focus_host = widgets.columns_scroller.clone();
             keys.connect_key_pressed(move |_, keyval, _, state| {
                 use gtk::gdk::Key;
+                // While a text field is focused (the inline rename entry), don't steal
+                // keys: arrows/Backspace/Ctrl+Z belong to the editor, not browser nav.
+                // This controller is in the *capture* phase above the columns, so it
+                // would otherwise eat them before the entry sees them.
+                if focus_host
+                    .root()
+                    .and_then(|r| r.focus())
+                    .is_some_and(|w| w.is::<gtk::Text>())
+                {
+                    return glib::Propagation::Proceed;
+                }
                 // `state` (modifiers) is only consulted by the console-only shortcuts.
                 #[cfg(not(feature = "console"))]
                 let _ = &state;
@@ -1743,6 +1774,15 @@ impl SimpleComponent for App {
                 #[cfg(feature = "console")]
                 if keyval == Key::Escape {
                     let _ = input.send(AppMsg::ClipboardCancel);
+                }
+                // Ctrl+Backspace moves the current selection to Trash — a deliberate
+                // two-key combo, so a stray Backspace can't delete anything.
+                #[cfg(feature = "console")]
+                if keyval == Key::BackSpace
+                    && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    let _ = input.send(AppMsg::ActionTrash);
+                    return glib::Propagation::Stop;
                 }
                 // Ctrl+Z undoes, Ctrl+Shift+Z redoes. Scoped to the browser (this
                 // controller is on the columns scroller), so they don't shadow text

@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — v0.1.1 feedback: browser key handling + window title
+
+Three input/window fixes in `app.rs`:
+- **Arrow keys reach the rename entry.** The browser's key controller is in the *capture* phase on the
+  columns scroller, so it ate arrows before the focused inline-rename entry saw them (navigating the
+  browser instead of moving the caret). Now it returns `Proceed` whenever a `gtk::Text` is focused —
+  the rename entry (and any future text field under the columns) gets its keys untouched.
+- **Ctrl+Backspace → move to trash.** A deliberate two-key combo (so a stray Backspace can't delete),
+  sending `ActionTrash`; skipped while a text field is focused (it's the same controller).
+- **Window title tracks the location.** Was a static "space-explorer"/"Space Explorer"; now
+  "Space Explorer · <current folder>" (just "Space Explorer" at `/`), updated wherever the breadcrumb
+  rebuilds. The desktop bar shows *where you are* instead of a truncated app name. `App` keeps the
+  toplevel `window` to retitle it.
+
+---
+
 ## 2026-06-25 — v0.1.1 feedback: inline rename selects only the stem
 
 Renaming a file with a non-ASCII character before the dot over-selected into the extension: `begin_edit`
