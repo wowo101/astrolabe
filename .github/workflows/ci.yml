@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK4 / libadwaita / SourceView / Poppler dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libpoppler-glib-dev
+      # Match the toolchain mise pins for the project (mise.toml: rust 1.96.0).
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (shipping config)
+        run: cargo build --features console,syntax,treemap,pdf
+      - name: Build (base config — feature-gating sanity)
+        run: cargo build
+      - name: Clippy
+        run: cargo clippy --features console,syntax,treemap,pdf -- -D warnings
+      - name: Test
+        run: cargo test --features console,syntax,treemap,pdf

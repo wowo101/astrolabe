@@ -1,6 +1,6 @@
 [package]
 name = "space-explorer"
-version = "0.0.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "A Miller-column file navigator for Linux/Wayland (Phase 0 spike)"

@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Versioning + CI + tagged releases (v0.1.1; retro v0.1.0)
+
+Stood up the build/release infrastructure that an earlier attempt left unfinished (the repo was still
+`0.0.0`, no workflows/tags/releases). Bumped to **0.1.1** (the first published release — 0.1.0 was never
+actually cut; a retroactive `v0.1.0` tag marks the earlier state as a milestone).
+
+- **CI** (`.github/workflows/ci.yml`, on push/PR): apt-installs the GTK/Adwaita/SourceView/Poppler dev
+  libs, pins rust 1.96.0 (matching `mise.toml`) via `dtolnay/rust-toolchain`, then builds the shipping
+  config + the base config, clippy `-D warnings`, and tests. Pure checks — push to `main` does **not**
+  ship anything.
+- **Release** (`.github/workflows/release.yml`, on `v*` tags): builds **inside an `archlinux`
+  container** so the binary links against the same library versions as the target (CachyOS/Arch) — an
+  Ubuntu build risks soname mismatches (poppler especially). Packages a tarball (binary + `dist/`
+  installer assets + README) with a sha256, and publishes a GitHub Release with generated notes.
+- **`dist/install.sh` is now dual-mode**: from a release tarball it installs the prebuilt binary next to
+  it; from the repo it builds first. So the tarball is self-installing (`./install.sh`). Verified both
+  modes (tarball mode with a stub binary; the `.desktop` validates).
+
+Only tag pushes ship; ordinary `main` pushes just run CI.
+
+---
+
 ## 2026-06-25 — v0.1.1 feedback: slim the action bar to set-actions
 
 Reduced the action bar to the buttons that act on a *set*; single-item actions live in the context menu

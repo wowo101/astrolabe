@@ -1,0 +1,46 @@
+name: Release
+
+# Cut a release by pushing a version tag, e.g. `git tag v0.1.1 && git push origin v0.1.1`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the GitHub Release and upload assets
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # Build inside Arch so the binary links against the same library versions as the
+    # target system (CachyOS/Arch) — an Ubuntu build can mismatch sonames (poppler
+    # especially). Arch's `rust` is a recent stable; Cargo.lock pins the deps.
+    container: archlinux:latest
+    steps:
+      - name: Install toolchain & libraries
+        run: |
+          pacman -Syu --noconfirm --needed \
+            rust gtk4 libadwaita gtksourceview5 poppler-glib base-devel git
+      - uses: actions/checkout@v4
+      - name: Build release
+        run: cargo build --release --features console,syntax,treemap,pdf
+      - name: Package tarball
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          pkg="space-explorer-${version}-x86_64-linux"
+          mkdir "$pkg"
+          install -m755 target/release/space-explorer "$pkg/space-explorer"
+          cp dist/install.sh dist/uninstall.sh \
+             dist/dev.wopperer.SpaceExplorer.desktop.in \
+             dist/dev.wopperer.SpaceExplorer.svg \
+             dist/dev.wopperer.SpaceExplorer.svg.LICENSE \
+             README.md "$pkg/"
+          tar -czf "$pkg.tar.gz" "$pkg"
+          sha256sum "$pkg.tar.gz" | tee "$pkg.tar.gz.sha256"
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            space-explorer-*-x86_64-linux.tar.gz
+            space-explorer-*-x86_64-linux.tar.gz.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true

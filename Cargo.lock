@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "space-explorer"
-version = "0.0.0"
+version = "0.1.1"
 dependencies = [
  "gtk4",
  "libadwaita",

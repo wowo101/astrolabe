@@ -115,7 +115,11 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 
 ### Standalone install (desktop app)
 
-To run it from your app launcher (and offer it as a folder handler) without `mise run`:
+**Prebuilt:** each tagged release ships a binary tarball (built on Arch, so it matches a rolling
+Arch/CachyOS system) on the [Releases](https://github.com/wowo101/space-explorer/releases) page —
+download, extract, and run `./install.sh`.
+
+Or build and install from source:
 
 ```sh
 mise run install     # release build → ~/.local/bin + a .desktop entry & icon (see dist/)
