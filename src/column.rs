@@ -1507,7 +1507,14 @@ fn begin_edit(row: &gtk::Box) {
     entry.set_text(&name);
     stack.set_visible_child_name("edit");
     entry.grab_focus();
-    let stem_end = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
+    // Select the stem (everything before the last dot), keeping the extension. NB
+    // `select_region` counts *characters*, but `rfind` returns a *byte* index — so
+    // convert, or a non-ASCII char before the dot overruns the selection into the
+    // suffix.
+    let stem_end = match name.rfind('.').filter(|&i| i > 0) {
+        Some(byte) => name[..byte].chars().count(),
+        None => name.chars().count(),
+    };
     entry.select_region(0, stem_end as i32);
 }
 

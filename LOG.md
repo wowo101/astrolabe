@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — v0.1.1 feedback: inline rename selects only the stem
+
+Renaming a file with a non-ASCII character before the dot over-selected into the extension: `begin_edit`
+took the stem end from `rfind('.')` (a **byte** index) but `Editable::select_region` counts
+**characters**, so any multi-byte char before the dot pushed the selection past the stem. Convert the
+byte index to a char count before selecting. (Plain-ASCII names were unaffected, which is why it only
+showed "sometimes".)
+
+---
+
 ## 2026-06-25 — v0.1.1 feedback: console input ground
 
 The command input (a `TextView`) read slightly darker than the `.console-bar` it sits on. Dropped the
