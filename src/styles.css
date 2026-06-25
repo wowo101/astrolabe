@@ -387,20 +387,16 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
 .treemap-header {
     padding: 2px 3px;
 }
-/* Tooltips get a semi-transparent ground so what's beneath shows faintly through
-   (GTK shares one tooltip window per display, so this is the ground for both plain
-   text tooltips and the richer treemap hover panel below). 0.88 keeps text crisp. */
-tooltip {
-    background-color: alpha(@view_bg_color, 0.88);
-    border: 1px solid alpha(currentColor, 0.12);
-    border-radius: 6px;
-    box-shadow: none;
-}
-/* Treemap cell hover panel (a custom tooltip widget): a touch more room and a
-   slightly smaller type than the cell labels; the tooltip node supplies the ground. */
+/* Treemap cell hover panel: an in-surface GtkOverlay child over the map (not a
+   tooltip window any more — that flickered against the pointer), so it carries its
+   own semi-transparent ground (what's beneath shows faintly through; 0.9 keeps text
+   crisp). A touch more room and a slightly smaller type than the cell labels. */
 .map-tip {
     padding: 5px 8px;
     font-size: 0.9em;
+    background-color: alpha(@view_bg_color, 0.9);
+    border: 1px solid alpha(currentColor, 0.12);
+    border-radius: 6px;
 }
 .map-tip > label {
     /* Keep rows tight; the bold title sits just above the value rows. */

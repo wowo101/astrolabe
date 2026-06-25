@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap hover panel: in-surface overlay (fix the under-pointer flicker)
+
+The hover info panel (shipped earlier today on GTK's native tooltip) flickered: a tooltip is a
+*separate surface* placed at the pointer, so the moment the pointer reaches it GTK dismisses it, the
+pointer is back over the map, it re-shows → a show/hide loop ("disappears when the pointer is touching
+it"). Wrong tool — a tooltip is for a passive hint, not a panel you might move toward.
+
+Reworked it as an **overlay child in the map's own surface**:
+- `MapArea` is wrapped in a `gtk::Overlay`; the `.map-tip` panel is a persistent `add_overlay` child
+  that we *refill* per hovered cell (not rebuild). `take_parts` now hands the app the overlay (the
+  component still drives `self.area`/`self.header` directly).
+- The panel is `can_target(false)` + `can_focus(false)`, so — being in the same surface — pointer
+  events fall straight through to the `MapArea` and its motion controller keeps firing: **no separate
+  surface to flicker against, no enter/leave churn**. (GTK4's `can_target=false` is the successor to
+  GTK3's overlay `pass-through`.)
+- `position_panel` offsets it ~14px from the pointer and **edge-clamps** (flips to the other side near
+  the right/bottom edge) so it stays fully visible and never under the cursor.
+- The panel content drives off the existing single hit-test in the motion handler (shared with the
+  cell highlight and the cross-modal `on_hover`); shown on a cell, hidden over a gap / on leave.
+- Reverted the global `tooltip {}` CSS (added only to back the old native tooltip) — plain text
+  tooltips elsewhere return to the default look; `.map-tip` now carries its own translucent ground.
+
+A review caught one edge: a still **click-to-zoom** replaces the nodes but fires no motion, so the
+panel lingered with stale content until the next move — fixed by hiding it in the click handler (the
+next move refills it). All feature configs build; clippy clean.
+
+---
+
 ## 2026-06-25 — Post-review cleanups
 
 Two independent review agents went over the session's commits (the `actions.rs`/`ActionButtons`

@@ -345,6 +345,10 @@ pub struct Treemap {
     /// (the header goes in the always-visible seam bar, the area in the collapsible
     /// pane). The component drives them directly.
     area: MapArea,
+    /// The MapArea wrapped in a GtkOverlay so the hover-info panel renders *in the
+    /// same surface* as the map (no separate tooltip surface → no under-pointer
+    /// flicker). This — not the bare `area` — is what the app parents into the pane.
+    overlay: gtk::Overlay,
     header: gtk::Label,
     /// The framed (current) directory.
     current: Rc<RefCell<Option<PathBuf>>>,
@@ -372,6 +376,29 @@ impl Treemap {
         area.set_vexpand(true);
         area.add_css_class("treemap");
         area.set_corner_radius(window_corner_radius());
+
+        // The hover-info panel lives in a GtkOverlay over the MapArea — same surface
+        // as the map, so it can't flicker against the pointer the way a native
+        // tooltip surface does (the tooltip appears under the cursor, GTK dismisses
+        // it when the pointer reaches it, it re-shows → flicker loop). The panel is
+        // a persistent box we *refill* per hovered cell rather than rebuild.
+        let overlay = gtk::Overlay::new();
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&area));
+
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        panel.add_css_class("map-tip");
+        // Non-interactive and corner-anchored: pointer events pass straight through
+        // to the MapArea beneath (same surface → GTK honours `can_target` in
+        // hit-testing, so the area's motion controller keeps firing — no enter/leave
+        // churn). We position it by margins from `Start`/`Start`.
+        panel.set_can_target(false);
+        panel.set_can_focus(false);
+        panel.set_halign(gtk::Align::Start);
+        panel.set_valign(gtk::Align::Start);
+        panel.set_visible(false);
+        overlay.add_overlay(&panel);
 
         // Warm the render-to-texture pipeline at realize: the *first* render_texture
         // in the process pays a one-time ~80ms GPU/shader warmup, which would
@@ -413,7 +440,11 @@ impl Treemap {
             move |_| area.clear_anim()
         });
 
-        // Hover: brighten the cell under the pointer and report it to the app.
+        // Hover: brighten the cell under the pointer, report it to the app, and
+        // drive the in-surface info panel — show it positioned near (but never
+        // under) the pointer on a cell, hide it over a gap or on leave, refill its
+        // content only when the hovered cell changes. One hit-test per motion event
+        // serves all three (highlight, cross-modal callback, info panel).
         {
             let area_ref = area.clone();
             let on_hover = std::rc::Rc::new(on_hover);
@@ -421,19 +452,40 @@ impl Treemap {
             {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
+                let panel = panel.clone();
                 motion.connect_motion(move |_, x, y| {
-                    let new = area_ref
-                        .cell_at(x, y)
-                        .map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
+                    let cell = area_ref.cell_at(x, y);
+                    let new = cell.map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
+                    // Refill the panel only when the hovered cell changes (set_hover
+                    // reports the change); this also drives the cross-modal callback.
                     if area_ref.set_hover(new.clone()) {
                         on_hover(new);
+                        match cell {
+                            Some(i) => {
+                                let (path, is_dir, size) = {
+                                    let nodes = area_ref.imp().nodes.borrow();
+                                    let n = &nodes[i];
+                                    (n.path.clone(), n.is_dir, n.size as u64)
+                                };
+                                fill_hover_info(&panel, &path, is_dir, size);
+                                panel.set_visible(true);
+                            }
+                            None => panel.set_visible(false),
+                        }
+                    }
+                    // Track the pointer every motion while a cell is hovered, even if
+                    // the cell didn't change, so the panel follows the cursor.
+                    if cell.is_some() {
+                        position_panel(&panel, &area_ref, x, y);
                     }
                 });
             }
             {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
+                let panel = panel.clone();
                 motion.connect_leave(move |_| {
+                    panel.set_visible(false);
                     if area_ref.set_hover(None) {
                         on_hover(None);
                     }
@@ -442,37 +494,17 @@ impl Treemap {
             area.add_controller(motion);
         }
 
-        // Hover info: a floating panel describing the cell under the pointer — a
-        // directory's item count, or a file's metadata (mirroring the preview
-        // panel). Uses GTK's tooltip machinery (auto-positioned, no pointer grab,
-        // so no hover flicker); the `.map-tip` styling makes it the requested
-        // slightly-larger, semi-transparent rectangle.
-        area.set_has_tooltip(true);
-        {
-            let area_ref = area.clone();
-            area.connect_query_tooltip(move |_, x, y, keyboard, tooltip| {
-                if keyboard {
-                    return false; // pointer-driven only; no cell for a keyboard query
-                }
-                let Some(i) = area_ref.cell_at(x as f64, y as f64) else {
-                    return false;
-                };
-                let (path, is_dir, size) = {
-                    let nodes = area_ref.imp().nodes.borrow();
-                    let n = &nodes[i];
-                    (n.path.clone(), n.is_dir, n.size as u64)
-                };
-                tooltip.set_custom(Some(&build_hover_info(&path, is_dir, size)));
-                true
-            });
-        }
-
         {
             let current = current.clone();
             let area_ref = area.clone();
             let on_activate = on_activate.clone();
+            let panel = panel.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
+                // A click drills in / goes up, replacing the node set — so the panel's
+                // current content is about to be stale (and no motion fires for a
+                // still click). Hide it; the next pointer move refills it if needed.
+                panel.set_visible(false);
                 match area_ref.cell_at(x, y) {
                     // A child rectangle → drill into it.
                     Some(i) => {
@@ -518,6 +550,7 @@ impl Treemap {
         // (header in the seam bar, area in the collapsible pane) via `take_parts`.
         Treemap {
             area,
+            overlay,
             header,
             current,
             animation,
@@ -529,10 +562,12 @@ impl Treemap {
 
     /// Hand out the header label and the map area, so the app can host the **header
     /// in an always-visible seam bar** (with the collapse toggle) and the **area in
-    /// the collapsible pane**. The component keeps driving them via
-    /// `self.header`/`self.area`. Call once, at layout time.
+    /// the collapsible pane**. The second element is the **overlay** wrapping the
+    /// MapArea (so the hover-info panel renders over the map in the same surface),
+    /// not the bare MapArea — but the component keeps driving the area/header
+    /// directly via `self.area`/`self.header`. Call once, at layout time.
     pub fn take_parts(&self) -> (gtk::Label, gtk::Widget) {
-        (self.header.clone(), self.area.clone().upcast())
+        (self.header.clone(), self.overlay.clone().upcast())
     }
 
     /// Update just the seam header (name + cached size if known) without laying out
@@ -708,13 +743,17 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
     ));
 }
 
-/// The floating hover panel for a map cell (a custom tooltip widget): the cell's
-/// name in bold, then a few `key  value` rows — a directory's item counts and
-/// total size, or a file's type / size / modified time (the same facts the preview
-/// panel shows). `du_size` is the cell's area size (recursive for a directory).
-fn build_hover_info(path: &Path, is_dir: bool, du_size: u64) -> gtk::Widget {
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    panel.add_css_class("map-tip");
+/// Refill the persistent hover-info panel for a map cell: the cell's name in bold,
+/// then a few `key  value` rows — a directory's item counts and total size, or a
+/// file's type / size / modified time (the same facts the preview panel shows).
+/// `du_size` is the cell's area size (recursive for a directory). The panel is
+/// reused across hovers (an in-surface overlay child, not a fresh tooltip widget),
+/// so we clear its rows and repopulate rather than build a new box each time.
+fn fill_hover_info(panel: &gtk::Box, path: &Path, is_dir: bool, du_size: u64) {
+    // Drop the previous cell's rows before refilling.
+    while let Some(child) = panel.first_child() {
+        panel.remove(&child);
+    }
 
     let title = gtk::Label::builder().xalign(0.0).build();
     title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&name_of(path))));
@@ -755,7 +794,35 @@ fn build_hover_info(path: &Path, is_dir: bool, du_size: u64) -> gtk::Widget {
             row("Size", &crate::util::format_size(du_size));
         }
     }
-    panel.upcast()
+}
+
+/// Position the hover-info panel near the pointer but **never under it**: offset it
+/// down-right of `(x, y)` by [`HOVER_OFFSET`], then edge-clamp — if it would
+/// overflow the area's right/bottom edge, flip it to the left/above the pointer so
+/// it stays fully visible and clear of the cursor. Margins (from the panel's
+/// `Start`/`Start` anchor) place it within the overlay, which is the area's size.
+fn position_panel(panel: &gtk::Box, area: &MapArea, x: f64, y: f64) {
+    const HOVER_OFFSET: f64 = 14.0;
+    let (aw, ah) = (area.width() as f64, area.height() as f64);
+    // Natural size of the panel's current content (its measured width/height).
+    let pw = panel.measure(gtk::Orientation::Horizontal, -1).1 as f64;
+    let ph = panel.measure(gtk::Orientation::Vertical, -1).1 as f64;
+
+    // Prefer down-right of the cursor; flip to the opposite side of the pointer if
+    // that side would clip, so the panel never sits under the cursor.
+    let left = if x + HOVER_OFFSET + pw <= aw {
+        x + HOVER_OFFSET
+    } else {
+        (x - HOVER_OFFSET - pw).max(0.0)
+    };
+    let top = if y + HOVER_OFFSET + ph <= ah {
+        y + HOVER_OFFSET
+    } else {
+        (y - HOVER_OFFSET - ph).max(0.0)
+    };
+
+    panel.set_margin_start(left.round() as i32);
+    panel.set_margin_top(top.round() as i32);
 }
 
 /// Count a directory's *direct* children, split into files and sub-directories
