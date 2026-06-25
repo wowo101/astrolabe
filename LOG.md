@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — v0.1.1 feedback: console input ground
+
+The command input (a `TextView`) read slightly darker than the `.console-bar` it sits on. Dropped the
+textview's own background (`.console-input textview{,text}` → transparent) so the bar's ground shows
+through and the input and bar read as one surface.
+
+---
+
 ## 2026-06-25 — Map: don't round the bottom-left corner when the favourites rail is present
 
 Spotted in the installed app: the map rounded *both* its bottom corners to match the window, but since

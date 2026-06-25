@@ -282,6 +282,13 @@
 .console-input {
     padding: 6px 8px;
 }
+/* The input is a TextView whose own background reads slightly darker than the bar
+   it sits on — drop it so the bar's ground shows through and the two read as one. */
+.console-input textview,
+.console-input textview text {
+    background: none;
+    background-color: transparent;
+}
 /* The prompt is the log's expand/collapse toggle (a flat arrow button): compact,
    dim like chrome, brightening on hover. */
 .console-prompt {
