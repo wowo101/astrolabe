@@ -1477,6 +1477,9 @@ impl SimpleComponent for App {
             wire(&undo, || AppMsg::ActionUndo);
             let redo = make_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
             wire(&redo, || AppMsg::ActionRedo);
+            let new_folder = make_btn("folder-new-symbolic", "New folder here");
+            new_folder.set_sensitive(true); // acts on the current dir, not a selection
+            wire(&new_folder, || AppMsg::ActionNewFolder(None));
             let trash = make_btn("user-trash-symbolic", "Move selection to Trash (Ctrl+Backspace)");
             wire(&trash, || AppMsg::ActionTrash);
             let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
@@ -1507,10 +1510,11 @@ impl SimpleComponent for App {
                 });
             }
 
-            // Object actions are reduced to the ones that act on a *set* — single-item
-            // actions (rename, new folder) live in the context menu. Order: nav,
-            // history, then destructive/transform (trash, compress) and clipboard
-            // (copy, cut, paste); the view toggle trails at the end.
+            // Object actions are mostly the ones that act on a *set*; rename (single
+            // item) lives in the context menu, but new-folder (acts on the current dir)
+            // leads the object group. Order: nav, history, then create + destructive/
+            // transform (new-folder, trash, compress) and clipboard (copy, cut, paste);
+            // the view toggle trails at the end.
             let sep = || gtk::Separator::new(gtk::Orientation::Vertical);
             action_bar.append(&back);
             action_bar.append(&forward);
@@ -1518,6 +1522,7 @@ impl SimpleComponent for App {
             action_bar.append(&undo);
             action_bar.append(&redo);
             action_bar.append(&sep());
+            action_bar.append(&new_folder);
             action_bar.append(&trash);
             action_bar.append(&compress);
             action_bar.append(&sep());

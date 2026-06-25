@@ -345,9 +345,10 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 **Phase 6 — Acting on objects**
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation).
-      Reduced to the buttons that act on a **set**: `back forward │ undo redo │ trash compress │ copy
-      cut paste │ show-hidden` — single-item actions (**rename**, **new folder**) live in the context
-      menu instead. Its icon buttons are one step smaller than default header buttons. Back/forward
+      Mostly the buttons that act on a **set**: `back forward │ undo redo │ new-folder trash compress │
+      copy cut paste │ show-hidden` — **rename** (single item) lives in the context menu instead, while
+      **new-folder** (acts on the current dir) leads the object group. Its icon buttons are one step
+      smaller than default header buttons. Back/forward
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the

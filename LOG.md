@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Action bar: new-folder back in (before trash)
+
+Reversing yesterday's removal of new-folder from the bar, per the user. Unlike rename (a single-item
+action, kept to the context menu), new-folder acts on the *current directory* — handy to have at hand —
+so it leads the object group: `back forward │ undo redo │ new-folder trash compress │ copy cut paste │
+show-hidden`. Re-added its always-sensitive button (it doesn't track a selection, so it stays out of
+`ActionButtons`); the `ActionNewFolder` handler was untouched (still used by the context menu too).
+
+---
+
 ## 2026-06-25 — Versioning + CI + tagged releases (v0.1.1; retro v0.1.0)
 
 Stood up the build/release infrastructure that an earlier attempt left unfinished (the repo was still
