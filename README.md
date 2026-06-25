@@ -156,7 +156,9 @@ a polkit **authentication agent** running in the session to show its prompt.
   parse a few inputs (`cd`, search). Self-contained and tested.
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
   file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
-  (`desired` + `SelectionCause`).
+  (`desired` + `SelectionCause`). Row highlights (selection / hover / drop / search) are **full-width
+  bars** edge-to-edge between the column borders: the horizontal inset lives on each row's body, not on
+  the list, so the highlight reaches the edges while the text stays inset.
 - `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
   with a metadata panel floating over the top of the scrolling content.
 - `src/terminal.rs` — `TerminalBackend` trait + the VTE implementation (`terminal` feature).

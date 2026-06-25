@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — v0.1.1 feedback: full-width (edge-to-edge) row highlights
+
+The selected-folder highlight was Adwaita's default `row:selected` — inset and rounded — and the list's
+8px horizontal padding held every row off the column edges. Requested: the folder highlight should run
+edge to edge between the column borders (Finder-style). Moved the horizontal inset **off the list and
+onto each row's body** (`listview` padding `8px` → `8px 0`; `.row-body` padding `3px` → `3px 8px`), so a
+row's body box spans the full column width while its text stays inset. The selection now paints that
+full-bleed body (`row:selected` background cleared, `row:selected .row-body` → accent), and hover /
+search-hit / drop-target dropped their `border-radius` to match (they already painted the body, so they
+become full-width bars too — consistent). Background-only on the `row` node, so virtualization geometry
+is untouched.
+
+---
+
 ## 2026-06-25 — v0.1.1 feedback: browser key handling + window title
 
 Three input/window fixes in `app.rs`:

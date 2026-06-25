@@ -17,21 +17,32 @@
     background-color: @view_bg_color;
 }
 
-/* Horizontal inset for the lists, plus padding above the first row.
-   (The pane background is set at runtime to match the terminal.) */
+/* Vertical breathing room only (above the first / below the last row). The
+   *horizontal* inset lives on each row's body instead, so a row's highlight spans
+   the full column width, edge to edge. (Pane background is set at runtime.) */
 .column listview {
-    padding: 8px;
+    padding: 8px 0;
 }
 /* Each row's body box (`.row-body`, set in column.rs) owns the line-height as
-   *vertical padding* — inside the box's background, so every row-state highlight
-   below (hover/cut/drop/search), which paints this same box, fills the whole row.
-   Line-height and highlight therefore share one number in one place and can't
-   drift. (Padding goes here, on our box — not on the GTK-owned `row` node, which
-   would break GtkListView's virtualization geometry. Zebra pin-striping is
-   deferred for the same reason: touching the row node crashed the view.) */
+   vertical padding and the text inset as horizontal padding — both *inside* the
+   box's background, so every row-state highlight below (selection/hover/cut/drop/
+   search), which paints this same box, fills the whole row **edge to edge** while
+   the text stays inset. One number per concern, in one place, so they can't drift.
+   (Padding goes here, on our box — not on the GTK-owned `row` node, which would
+   break GtkListView's virtualization geometry.) */
 .column listview .row-body {
-    padding-top: 3px;
-    padding-bottom: 3px;
+    padding: 3px 8px;
+}
+/* The selected (folder) row: a full-width accent bar between the column borders.
+   Adwaita paints its own inset, rounded selection on the `row` node — drop that and
+   paint our full-bleed body box instead. (Background only, so the row node's
+   geometry is untouched.) */
+.column listview row:selected {
+    background: none;
+}
+.column listview row:selected .row-body {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
 }
 
 /* Per-column summary header (folders / files / size). */
@@ -72,7 +83,6 @@
 }
 .column listview .search-hit {
     background-color: alpha(@accent_bg_color, 0.22);
-    border-radius: 5px;
 }
 
 /* Autocompletion dropdown: a tight rectangle aligned with the typed token. */
@@ -103,7 +113,6 @@
 /* A directory row highlighted as a drag & drop target. */
 .column listview .drop-target {
     background-color: alpha(currentColor, 0.15);
-    border-radius: 5px;
 }
 
 /* Inline rename entry — compact so it sits within the row height, square to
@@ -121,7 +130,6 @@
 /* Cross-modal hover highlight on a row (set on the child box, not the row node). */
 .column listview .hover-hl {
     background-color: alpha(currentColor, 0.08);
-    border-radius: 5px;
 }
 
 /* Ghostty-style inner padding for the terminal grid. */
