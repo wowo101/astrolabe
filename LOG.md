@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Window title → "Space Explorer"
+
+Cosmetic: the window title was the lowercase package name `space-explorer`. Set it to the proper
+display name `Space Explorer` (`adw::ApplicationWindow::set_title` in the `view!`). The app-id stays
+`dev.wopperer.SpaceExplorer` (reverse-DNS, unchanged).
+
+---
+
 ## 2026-06-25 — Treemap cell: show subdir count too
 
 A folder whose gigabytes live in subdirectories was rendering "1.2 GB · 0 files" — technically true but

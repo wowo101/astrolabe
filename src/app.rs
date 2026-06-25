@@ -1114,7 +1114,7 @@ impl SimpleComponent for App {
 
     view! {
         adw::ApplicationWindow {
-            set_title: Some("space-explorer"),
+            set_title: Some("Space Explorer"),
             set_default_width: 1100,
             set_default_height: 700,
 
