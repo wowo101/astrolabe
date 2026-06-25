@@ -456,27 +456,28 @@ impl Treemap {
                 motion.connect_motion(move |_, x, y| {
                     let cell = area_ref.cell_at(x, y);
                     let new = cell.map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
-                    // Refill the panel only when the hovered cell changes (set_hover
-                    // reports the change); this also drives the cross-modal callback.
-                    if area_ref.set_hover(new.clone()) {
-                        on_hover(new);
-                        match cell {
-                            Some(i) => {
-                                let (path, is_dir, size) = {
-                                    let nodes = area_ref.imp().nodes.borrow();
-                                    let n = &nodes[i];
-                                    (n.path.clone(), n.is_dir, n.size as u64)
-                                };
-                                fill_hover_info(&panel, &path, is_dir, size);
-                                panel.set_visible(true);
-                            }
-                            None => panel.set_visible(false),
-                        }
+                    // Only act when the hovered cell *changes* (set_hover reports it).
+                    // Positioning the panel on every motion would relayout the overlay
+                    // each frame and leave a lagging ghost of the panel at its previous
+                    // spot ("two copies following the pointer"); anchoring it once per
+                    // cell (like a tooltip) avoids that. This also drives the highlight
+                    // and the cross-modal callback.
+                    if !area_ref.set_hover(new.clone()) {
+                        return;
                     }
-                    // Track the pointer every motion while a cell is hovered, even if
-                    // the cell didn't change, so the panel follows the cursor.
-                    if cell.is_some() {
-                        position_panel(&panel, &area_ref, x, y);
+                    on_hover(new);
+                    match cell {
+                        Some(i) => {
+                            let (path, is_dir, size) = {
+                                let nodes = area_ref.imp().nodes.borrow();
+                                let n = &nodes[i];
+                                (n.path.clone(), n.is_dir, n.size as u64)
+                            };
+                            fill_hover_info(&panel, &path, is_dir, size);
+                            panel.set_visible(true); // visible first → measure() is valid
+                            position_panel(&panel, &area_ref, x, y);
+                        }
+                        None => panel.set_visible(false),
                     }
                 });
             }
@@ -823,6 +824,10 @@ fn position_panel(panel: &gtk::Box, area: &MapArea, x: f64, y: f64) {
 
     panel.set_margin_start(left.round() as i32);
     panel.set_margin_top(top.round() as i32);
+    // Repaint the whole map region so the panel's previous spot can't linger as a
+    // stale ghost (the area underlies the overlay; its base layer is cached, so this
+    // is cheap). Belt-and-suspenders against move-damage not covering the old rect.
+    area.queue_draw();
 }
 
 /// Count a directory's *direct* children, split into files and sub-directories

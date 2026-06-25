@@ -394,7 +394,7 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
 .map-tip {
     padding: 5px 8px;
     font-size: 0.9em;
-    background-color: alpha(@view_bg_color, 0.9);
+    background-color: alpha(@view_bg_color, 0.7);
     border: 1px solid alpha(currentColor, 0.12);
     border-radius: 6px;
 }

@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap hover panel: stop the lagging-ghost double, more transparent
+
+Two follow-ups after the overlay rework. The panel was being **repositioned on every motion event** (to
+follow the cursor): relayouting the overlay child each frame left a lagging ghost of the panel at its
+previous spot — the user saw "two copies, one where the pointer is, one floating elsewhere but following."
+
+- **Anchor once per cell, not per motion.** `position_panel` now runs only when the hovered *cell*
+  changes (inside the `set_hover`-reported-change branch), like a tooltip — no per-frame relayout, so no
+  trailing copy. (`set_visible(true)` still precedes `position_panel` so the panel's `measure()` is
+  valid — an invisible widget measures as zero.)
+- **Repaint the vacated region.** `position_panel` ends with `area.queue_draw()` so the panel's old spot
+  can't linger as a stale ghost if move-damage doesn't cover it; cheap, since the map's base layer is a
+  cached render node.
+- **More transparent.** `.map-tip` ground `alpha(@view_bg_color, 0.9)` → `0.7`, as requested.
+
+All feature configs build; clippy clean.
+
+---
+
 ## 2026-06-25 — Treemap hover panel: in-surface overlay (fix the under-pointer flicker)
 
 The hover info panel (shipped earlier today on GTK's native tooltip) flickered: a tooltip is a
