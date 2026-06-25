@@ -559,17 +559,21 @@ impl App {
         self.treemap.set_selection(Vec::new(), None);
     }
 
-    /// Set the window title to "Space Explorer · <current folder>" (just "Space
-    /// Explorer" at the filesystem root, which has no name). Lets the desktop bar
-    /// show *where you are*, not a truncated app name.
+    /// Set the window title to the **current folder name alone** — the "active
+    /// content". By the GTK/Wayland convention the title is just the document/
+    /// location; the *app name* comes from the app-id, and shells compose the two
+    /// (e.g. DMS shows "Space Explorer · <folder>"). Putting "Space Explorer" in the
+    /// title too would double it. The filesystem root has no name, so show "/".
     fn update_window_title(&self) {
         let title = self
             .nav
             .path
             .last()
-            .and_then(|p| p.file_name())
-            .map(|n| format!("Space Explorer · {}", n.to_string_lossy()))
-            .unwrap_or_else(|| "Space Explorer".to_string());
+            .map(|p| match p.file_name() {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => "/".to_string(),
+            })
+            .unwrap_or_else(|| "/".to_string());
         self.window.set_title(Some(&title));
     }
 

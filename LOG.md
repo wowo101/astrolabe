@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-26 — Window title: content only (shells add the app name)
+
+The title fix doubled up: shells like DMS already compose `app name · active content` (the app name from
+the app-id), so a title of "Space Explorer · <folder>" rendered as "Space Explorer · Space Explorer ·
+<folder>". Corrected to the GTK/Wayland convention — the window title is **just the active content**
+(the current folder; "/" at the root) and the app name is left to the shell. So DMS now shows
+"Space Explorer · <folder>" with one app name and one middle dot.
+
+---
+
 ## 2026-06-25 — CI: silence the Node 20 deprecation
 
 GitHub warned that `actions/checkout@v4` and `softprops/action-gh-release@v2` still declare the Node 20
