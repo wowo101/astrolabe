@@ -20,8 +20,12 @@ description = "Run with the command surface + treemap insight view + PDF preview
 run = "cargo run --features console,syntax,treemap,pdf"
 
 [tasks.install]
-description = "Install `space-explorer` on PATH (full feature set) for the `explore` command"
-run = "cargo install --path . --features console,syntax,treemap,pdf --force"
+description = "Install Space Explorer standalone: release binary + .desktop + icon → ~/.local (see dist/)"
+run = "dist/install.sh"
+
+[tasks.uninstall]
+description = "Remove the standalone install (dist/uninstall.sh)"
+run = "dist/uninstall.sh"
 
 [tasks.build]
 description = "Debug build"

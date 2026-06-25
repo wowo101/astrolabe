@@ -113,11 +113,24 @@ The first argument is the starting directory (defaults to `.`). mise pins the Ru
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
 default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
-**The `explore` command.** To launch from anywhere, install the binary on `PATH` and add the shell
-function:
+### Standalone install (desktop app)
+
+To run it from your app launcher (and offer it as a folder handler) without `mise run`:
 
 ```sh
-mise run install     # cargo install --path . --features console,syntax,treemap,pdf  → ~/.cargo/bin
+mise run install     # release build → ~/.local/bin + a .desktop entry & icon (see dist/)
+mise run uninstall   # remove it
+```
+
+This installs the release binary to `~/.local/bin/space-explorer` and a `.desktop` launcher with an
+**absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). Drop a square SVG at
+`dist/dev.wopperer.SpaceExplorer.svg` and re-run to give it an icon — see [`dist/README.md`](./dist/README.md)
+for icon sources. Override the location with `PREFIX` (e.g. `PREFIX=/usr/local sudo dist/install.sh`).
+
+**The `explore` command.** With `~/.local/bin` on your `PATH` (from the install above), add the shell
+function to launch from a terminal:
+
+```sh
 ln -s "$PWD/contrib/explore.fish" ~/.config/fish/functions/explore.fish   # (or stow from dotfiles)
 ```
 

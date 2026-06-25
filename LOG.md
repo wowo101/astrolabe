@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Standalone packaging (desktop app)
+
+"Package it for standalone use" — make it launchable from the app menu without `mise run`. Chose a
+**user-level XDG install** (no sudo, no Arch packaging machinery) as the right fit for a personal app on
+this box: a `dist/install.sh` that release-builds (`--features console,syntax,treemap,pdf`), drops the
+binary in `~/.local/bin`, and installs a `.desktop` + icon under `~/.local/share`. `mise run install` /
+`uninstall` wrap the scripts; `PREFIX` overrides the location (e.g. `/usr/local` with sudo).
+
+Decisions worth recording:
+- **Absolute `Exec` path, generated at install time** (`@EXEC@` substituted via `sed` from a
+  `.desktop.in` template) — graphical launchers don't inherit the shell `PATH`, so a bare
+  `space-explorer` often fails to start from a menu. This was the main reason to template rather than
+  ship a static `.desktop`.
+- **Folder handler**: `MimeType=inode/directory` + `Categories=System;FileManager;FileTools;` (one main
+  category — `desktop-file-validate` flags two), so it can be offered as the default folder opener.
+  `StartupWMClass=dev.wopperer.SpaceExplorer` matches the Wayland app-id for window↔launcher association.
+- **Icon is left to choose**: install slots `dist/dev.wopperer.SpaceExplorer.svg` if present, else a
+  generic icon (app still fully installed). `dist/README.md` lists freely-licensed sources (Fluent Emoji
+  MIT, Noto Apache-2.0, openclipart/SVG Repo CC0; Twemoji/OpenMoji need attribution).
+- Replaces the old `cargo install`-based `install` task; `contrib/explore.fish` + README now point at
+  `~/.local/bin`. Verified end-to-end against a throwaway `PREFIX`: release builds, files land, the
+  `.desktop` validates clean, uninstall reverses it.
+
+---
+
 ## 2026-06-25 — Window title → "Space Explorer"
 
 Cosmetic: the window title was the lowercase package name `space-explorer`. Set it to the proper

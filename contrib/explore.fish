@@ -6,8 +6,8 @@
 # shown as a standalone root.
 #
 # Install:
-#   1. Put the binary on PATH:  mise run install   (or:
-#      `cargo install --path . --features console,syntax,treemap,pdf --force`)
+#   1. `mise run install` — puts `space-explorer` in ~/.local/bin (ensure that's on
+#      your PATH) plus a desktop launcher; see dist/README.md.
 #   2. Make this function available to fish, e.g.
 #        ln -s (pwd)/contrib/explore.fish ~/.config/fish/functions/explore.fish
 #      (or stow it from your dotfiles).
