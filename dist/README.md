@@ -17,16 +17,17 @@ shell `PATH`). It also makes Space Explorer offerable as a folder handler
 
 ## App icon
 
-The `.desktop` references the icon name `dev.wopperer.SpaceExplorer`. Drop a
-**square SVG** at `dist/dev.wopperer.SpaceExplorer.svg` and (re-)run
-`mise run install` — until then the launcher shows a generic icon (the app is
-otherwise fully installed).
+Ships with **`dev.wopperer.SpaceExplorer.svg`** — the 🔭 telescope from
+[Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji)
+(`assets/Telescope/Color/telescope_color.svg`), **MIT licensed, © Microsoft
+Corporation** (see `dev.wopperer.SpaceExplorer.svg.LICENSE`). The `.desktop`
+references the icon name `dev.wopperer.SpaceExplorer`; `install.sh` puts the SVG in
+`hicolor/scalable/apps`.
 
-Some freely-licensed sources for a space-themed icon (see the project chat for
-specific picks). Prefer a **no-attribution** license to keep things simple:
+To change it, replace that SVG (square viewBox) and re-run `mise run install`.
+Other freely-licensed sources — prefer a **no-attribution** license:
 
-- **Microsoft Fluent Emoji** — MIT, colorful (🚀 rocket, 🔭 telescope, 🪐 ringed
-  planet, 🛰️ satellite, 🧭 compass): <https://github.com/microsoft/fluentui-emoji>
+- **Microsoft Fluent Emoji** — MIT, colorful: <https://github.com/microsoft/fluentui-emoji>
 - **Google Noto Emoji** — Apache-2.0, clean/flat: <https://github.com/googlefonts/noto-emoji>
 - **openclipart** / **SVG Repo (CC0 section)** — public domain, quality varies:
   <https://openclipart.org> · <https://www.svgrepo.com>

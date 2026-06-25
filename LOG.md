@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — App icon: Fluent telescope
+
+Picked the 🔭 telescope from Microsoft Fluent Emoji (`Telescope/Color/telescope_color.svg`) for the app
+icon — colorful, reads clearly small, and evokes "exploring" for a file explorer. **MIT**, so no
+attribution obligation in use, but since the SVG is redistributed in-repo the license requires its
+notice be included: bundled as `dist/dev.wopperer.SpaceExplorer.svg` with `…svg.LICENSE` alongside.
+`install.sh` already slots it into `hicolor/scalable/apps`; verified it installs and the `.desktop` still
+validates.
+
+---
+
 ## 2026-06-25 — Standalone packaging (desktop app)
 
 "Package it for standalone use" — make it launchable from the app menu without `mise run`. Chose a
