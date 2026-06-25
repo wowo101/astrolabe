@@ -5,6 +5,29 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Treemap: drop the hover panel, put the file count on the cell
+
+The floating hover panel went through three rendering bugs in a row — under-pointer flicker (native
+tooltip), a lagging-ghost double (per-motion repositioning), then a random *starting* position. Each fix
+exposed the next; a free-floating, flicker-free overlay that tracks the pointer reliably turned out not
+to be worth the trouble for what is, after all, just a label. **The layer that gave was the design**: the
+information doesn't need to float — it can live on the segment.
+
+- **Removed the whole panel apparatus**: the `gtk::Overlay` wrapper + `gtk::Fixed` layer + `.map-tip`
+  box, `fill_hover_info`/`position_panel`/`tip_position`/`HOVER_OFFSET` and their tests, the panel
+  branches in the motion/leave/click handlers, the `overlay` field, and the `.map-tip` CSS. `take_parts`
+  hands the app the bare `MapArea` again; the motion controller is back to just the cross-modal hover.
+- **File count on the cell instead.** `draw_cell` now appends the folder's **direct file count** right
+  after the size on a directory cell's second line (`1.2 GB · 340 files`), when the cell is tall enough.
+  `Node` carries an `Option<usize> file_count`; `fill_counts` annotates the rendered level's directory
+  nodes, memoised in a new per-directory `counts` cache (so repeated shows / revisits don't re-`read_dir`),
+  and runs only on the rendered path — `frame_label` (collapsed) stays cheap. `count_dir_entries` is
+  reused (its files component).
+
+All feature configs build; clippy clean; treemap tests pass.
+
+---
+
 ## 2026-06-25 — Treemap hover panel: position via GtkFixed (fix the jumping-to-random-spots)
 
 After the previous round the panel started appearing in random spots, sometimes outside the map. Root

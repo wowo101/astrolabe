@@ -58,6 +58,9 @@ struct Node {
     path: PathBuf,
     is_dir: bool,
     size: f64,
+    /// Direct file count for a directory cell's label (`None` for files, or until
+    /// [`fill_counts`] populates it). Shown after the size when the cell is rendered.
+    file_count: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -345,16 +348,15 @@ pub struct Treemap {
     /// (the header goes in the always-visible seam bar, the area in the collapsible
     /// pane). The component drives them directly.
     area: MapArea,
-    /// The MapArea wrapped in a GtkOverlay so the hover-info panel renders *in the
-    /// same surface* as the map (no separate tooltip surface → no under-pointer
-    /// flicker). This — not the bare `area` — is what the app parents into the pane.
-    overlay: gtk::Overlay,
     header: gtk::Label,
     /// The framed (current) directory.
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Reusable driver for the zoom (replayed per transition).
     animation: adw::TimedAnimation,
     sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
+    /// Per-directory **direct file count** (the cell's "N files" label), memoised so
+    /// repeated shows / revisits don't re-scan. Populated lazily in [`fill_counts`].
+    counts: Rc<RefCell<HashMap<PathBuf, usize>>>,
     /// Bumped on every `show`; a background sizing job whose generation no longer
     /// matches has been superseded and its result is discarded.
     generation: Rc<Cell<u64>>,
@@ -376,36 +378,6 @@ impl Treemap {
         area.set_vexpand(true);
         area.add_css_class("treemap");
         area.set_corner_radius(window_corner_radius());
-
-        // The hover-info panel lives in a GtkOverlay over the MapArea — same surface
-        // as the map, so it can't flicker against the pointer the way a native
-        // tooltip surface does (the tooltip appears under the cursor, GTK dismisses
-        // it when the pointer reaches it, it re-shows → flicker loop). The panel is
-        // a persistent box we *refill* per hovered cell rather than rebuild.
-        let overlay = gtk::Overlay::new();
-        overlay.set_hexpand(true);
-        overlay.set_vexpand(true);
-        overlay.set_child(Some(&area));
-
-        // The hover-info panel sits in a `gtk::Fixed` overlaid on the map and is
-        // placed by absolute coordinates (`Fixed::move_`), NOT widget margins.
-        // Margins were the bug behind the panel jumping to random spots: GTK's
-        // `Widget::measure` *includes* a widget's own margins, so measuring the panel
-        // to clamp its position fed the previously-set margin back into the measured
-        // size, and the next placement compounded it. In a Fixed the panel keeps zero
-        // margins, so `measure` reports just its content and placement is exact.
-        let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        panel.add_css_class("map-tip");
-        panel.set_visible(false);
-        // Both the layer and the panel are non-interactive, so pointer events fall
-        // straight through to the MapArea beneath (same surface → its motion
-        // controller keeps firing, no enter/leave churn).
-        panel.set_can_target(false);
-        panel.set_can_focus(false);
-        let tip_layer = gtk::Fixed::new();
-        tip_layer.set_can_target(false);
-        tip_layer.put(&panel, 0.0, 0.0);
-        overlay.add_overlay(&tip_layer);
 
         // Warm the render-to-texture pipeline at realize: the *first* render_texture
         // in the process pays a one-time ~80ms GPU/shader warmup, which would
@@ -447,11 +419,8 @@ impl Treemap {
             move |_| area.clear_anim()
         });
 
-        // Hover: brighten the cell under the pointer, report it to the app, and
-        // drive the in-surface info panel — show it positioned near (but never
-        // under) the pointer on a cell, hide it over a gap or on leave, refill its
-        // content only when the hovered cell changes. One hit-test per motion event
-        // serves all three (highlight, cross-modal callback, info panel).
+        // Hover: brighten the cell under the pointer and report it to the app (the
+        // cross-modal highlight). The cell's name/size/file-count live *in* the cell.
         {
             let area_ref = area.clone();
             let on_hover = std::rc::Rc::new(on_hover);
@@ -459,42 +428,19 @@ impl Treemap {
             {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
-                let panel = panel.clone();
-                let tip_layer = tip_layer.clone();
                 motion.connect_motion(move |_, x, y| {
-                    let cell = area_ref.cell_at(x, y);
-                    let new = cell.map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
-                    // Only act when the hovered cell *changes* (set_hover reports it).
-                    // Positioning the panel on every motion would relayout it each
-                    // frame and leave a lagging ghost at its previous spot ("two copies
-                    // following the pointer"); anchoring it once per cell (like a
-                    // tooltip) avoids that. This also drives the highlight and the
-                    // cross-modal callback.
-                    if !area_ref.set_hover(new.clone()) {
-                        return;
-                    }
-                    on_hover(new);
-                    match cell {
-                        Some(i) => {
-                            let (path, is_dir, size) = {
-                                let nodes = area_ref.imp().nodes.borrow();
-                                let n = &nodes[i];
-                                (n.path.clone(), n.is_dir, n.size as u64)
-                            };
-                            fill_hover_info(&panel, &path, is_dir, size);
-                            panel.set_visible(true); // visible first → measure() is valid
-                            position_panel(&tip_layer, &panel, &area_ref, x, y);
-                        }
-                        None => panel.set_visible(false),
+                    let new = area_ref
+                        .cell_at(x, y)
+                        .map(|i| area_ref.imp().nodes.borrow()[i].path.clone());
+                    if area_ref.set_hover(new.clone()) {
+                        on_hover(new);
                     }
                 });
             }
             {
                 let area_ref = area_ref.clone();
                 let on_hover = on_hover.clone();
-                let panel = panel.clone();
                 motion.connect_leave(move |_| {
-                    panel.set_visible(false);
                     if area_ref.set_hover(None) {
                         on_hover(None);
                     }
@@ -507,13 +453,8 @@ impl Treemap {
             let current = current.clone();
             let area_ref = area.clone();
             let on_activate = on_activate.clone();
-            let panel = panel.clone();
             let click = gtk::GestureClick::new();
             click.connect_pressed(move |_, _, x, y| {
-                // A click drills in / goes up, replacing the node set — so the panel's
-                // current content is about to be stale (and no motion fires for a
-                // still click). Hide it; the next pointer move refills it if needed.
-                panel.set_visible(false);
                 match area_ref.cell_at(x, y) {
                     // A child rectangle → drill into it.
                     Some(i) => {
@@ -559,11 +500,11 @@ impl Treemap {
         // (header in the seam bar, area in the collapsible pane) via `take_parts`.
         Treemap {
             area,
-            overlay,
             header,
             current,
             animation,
             sizes: Rc::new(RefCell::new(HashMap::new())),
+            counts: Rc::new(RefCell::new(HashMap::new())),
             generation: Rc::new(Cell::new(0)),
             computing: Rc::new(RefCell::new(None)),
         }
@@ -571,12 +512,10 @@ impl Treemap {
 
     /// Hand out the header label and the map area, so the app can host the **header
     /// in an always-visible seam bar** (with the collapse toggle) and the **area in
-    /// the collapsible pane**. The second element is the **overlay** wrapping the
-    /// MapArea (so the hover-info panel renders over the map in the same surface),
-    /// not the bare MapArea — but the component keeps driving the area/header
-    /// directly via `self.area`/`self.header`. Call once, at layout time.
+    /// the collapsible pane**. The component keeps driving them via
+    /// `self.header`/`self.area`. Call once, at layout time.
     pub fn take_parts(&self) -> (gtk::Label, gtk::Widget) {
-        (self.header.clone(), self.overlay.clone().upcast())
+        (self.header.clone(), self.area.clone().upcast())
     }
 
     /// Update just the seam header (name + cached size if known) without laying out
@@ -622,7 +561,10 @@ impl Treemap {
 
         let built = build_children(dir, &self.sizes.borrow(), None);
         match built {
-            Ok(children) => self.show_ready(dir, children),
+            Ok(mut children) => {
+                fill_counts(&mut children, &self.counts);
+                self.show_ready(dir, children);
+            }
             Err(missing) => self.show_computing(dir, missing),
         }
     }
@@ -707,6 +649,7 @@ impl Treemap {
         });
 
         let sizes = self.sizes.clone();
+        let counts = self.counts.clone();
         let area = self.area.clone();
         let header = self.header.clone();
         let generation = self.generation.clone();
@@ -726,7 +669,8 @@ impl Treemap {
             // cache) so a budget-truncated directory still shows at its partial
             // size, and mark the header `~`.
             let overlay = (!complete).then_some(&partial);
-            let children = build_children(&dir, &sizes.borrow(), overlay).unwrap_or_default();
+            let mut children = build_children(&dir, &sizes.borrow(), overlay).unwrap_or_default();
+            fill_counts(&mut children, &counts);
             let total: u64 = children.iter().map(|n| n.size as u64).sum();
             write_header(&header, &dir, Some(total), !complete);
             area.set_nodes(children); // clears the "Computing…" message
@@ -752,98 +696,22 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
     ));
 }
 
-/// Refill the persistent hover-info panel for a map cell: the cell's name in bold,
-/// then a few `key  value` rows — a directory's item counts and total size, or a
-/// file's type / size / modified time (the same facts the preview panel shows).
-/// `du_size` is the cell's area size (recursive for a directory). The panel is
-/// reused across hovers (an in-surface overlay child, not a fresh tooltip widget),
-/// so we clear its rows and repopulate rather than build a new box each time.
-fn fill_hover_info(panel: &gtk::Box, path: &Path, is_dir: bool, du_size: u64) {
-    // Drop the previous cell's rows before refilling.
-    while let Some(child) = panel.first_child() {
-        panel.remove(&child);
+/// Annotate each **directory** node with its direct file count (the cell's "N
+/// files" label), memoised in `cache` so repeated shows and revisits don't re-scan.
+/// Files keep `None`. Runs only for the rendered level (not the collapsed
+/// `frame_label` path), so the per-child `read_dir` cost stays off the cheap path.
+fn fill_counts(nodes: &mut [Node], cache: &Rc<RefCell<HashMap<PathBuf, usize>>>) {
+    let mut cache = cache.borrow_mut();
+    for node in nodes.iter_mut().filter(|n| n.is_dir) {
+        let count = *cache
+            .entry(node.path.clone())
+            .or_insert_with(|| count_dir_entries(&node.path).0);
+        node.file_count = Some(count);
     }
-
-    let title = gtk::Label::builder().xalign(0.0).build();
-    title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&name_of(path))));
-    panel.append(&title);
-
-    // A dim `key`, a normal `value`, left-aligned on one row.
-    let row = |key: &str, value: &str| {
-        let label = gtk::Label::builder().xalign(0.0).build();
-        label.set_markup(&format!(
-            "<span alpha=\"60%\">{}</span>  {}",
-            glib::markup_escape_text(key),
-            glib::markup_escape_text(value)
-        ));
-        panel.append(&label);
-    };
-
-    if is_dir {
-        let (files, dirs) = count_dir_entries(path);
-        row("Contents", &format!("{files} files, {dirs} folders"));
-        row("Size", &crate::util::format_size(du_size));
-    } else {
-        // Mirror the preview's metadata footer: type, (apparent) size, modified.
-        if let Ok(info) = gio::File::for_path(path).query_info(
-            "standard::content-type,standard::size,time::modified",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        ) {
-            if let Some(ct) = info.content_type() {
-                row("Type", &ct);
-            }
-            row("Size", &crate::util::format_size(info.size().max(0) as u64));
-            if let Some(dt) = info.modification_date_time() {
-                if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
-                    row("Modified", &s);
-                }
-            }
-        } else {
-            row("Size", &crate::util::format_size(du_size));
-        }
-    }
-}
-
-/// Offset of the hover-info panel from the pointer (px). Down-right unless that
-/// would clip, then it flips — see [`tip_position`].
-const HOVER_OFFSET: f64 = 14.0;
-
-/// Place the hover-info panel within `layer` (the `gtk::Fixed` over the map) near
-/// the pointer `(x, y)`. The panel must already be visible so `measure` reports its
-/// real content size (an invisible widget measures as zero). Positioning is by
-/// absolute `Fixed::move_` coordinates, so the panel keeps zero margins and `measure`
-/// can't feed its own position back into the size.
-fn position_panel(layer: &gtk::Fixed, panel: &gtk::Box, area: &MapArea, x: f64, y: f64) {
-    let (aw, ah) = (area.width() as f64, area.height() as f64);
-    let pw = panel.measure(gtk::Orientation::Horizontal, -1).1 as f64;
-    let ph = panel.measure(gtk::Orientation::Vertical, -1).1 as f64;
-    let (left, top) = tip_position(x, y, pw, ph, aw, ah, HOVER_OFFSET);
-    tracing::debug!(x, y, pw, ph, aw, ah, left, top, "treemap hover panel position");
-    layer.move_(panel, left, top);
-}
-
-/// Pure placement math for the hover-info panel: put its top-left `offset` px
-/// down-right of the pointer `(x, y)`, but **flip to the opposite side** of the
-/// pointer when that would overflow the area's right/bottom edge (area `aw`×`ah`,
-/// panel `pw`×`ph`), clamped to `≥ 0` so it always stays within the map and never
-/// sits under the cursor. Pure → unit-tested without a display.
-fn tip_position(x: f64, y: f64, pw: f64, ph: f64, aw: f64, ah: f64, offset: f64) -> (f64, f64) {
-    let left = if x + offset + pw <= aw {
-        x + offset
-    } else {
-        (x - offset - pw).max(0.0)
-    };
-    let top = if y + offset + ph <= ah {
-        y + offset
-    } else {
-        (y - offset - ph).max(0.0)
-    };
-    (left, top)
 }
 
 /// Count a directory's *direct* children, split into files and sub-directories
-/// (cheap, non-recursive — for the hover panel). An unreadable dir reads as empty.
+/// (cheap, non-recursive). An unreadable dir reads as empty.
 fn count_dir_entries(dir: &Path) -> (usize, usize) {
     let mut files = 0;
     let mut dirs = 0;
@@ -1146,6 +1014,7 @@ fn build_children(
             path,
             is_dir,
             size: size as f64,
+            file_count: None, // filled in by `fill_counts` for the rendered level
         });
     }
     if missing.is_empty() {
@@ -1306,7 +1175,13 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         if r.h > 32.0 {
             cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
             cr.move_to(r.x + 5.0, r.y + 26.0);
-            let _ = cr.show_text(&crate::util::format_size(node.size as u64));
+            // Size, then the folder's direct file count right after it (directories
+            // only — files have no "files in the folder" to show).
+            let mut meta = crate::util::format_size(node.size as u64);
+            if let Some(n) = node.file_count {
+                meta.push_str(&format!(" · {n} {}", if n == 1 { "file" } else { "files" }));
+            }
+            let _ = cr.show_text(&meta);
         }
         cr.restore().ok();
     }
@@ -1444,43 +1319,5 @@ mod tests {
             assert!(r.x >= -1e-9 && r.y >= -1e-9);
             assert!(r.x + r.w <= 10.0 + 1e-6 && r.y + r.h <= 10.0 + 1e-6);
         }
-    }
-
-    // Hover-info panel placement (`tip_position`): all values are integral, so exact
-    // float equality is fine. Area is 1000×1000, panel 150×80, offset 14 unless noted.
-    #[test]
-    fn tip_sits_below_right_when_there_is_room() {
-        assert_eq!(
-            tip_position(100.0, 100.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
-            (114.0, 114.0)
-        );
-    }
-
-    #[test]
-    fn tip_flips_left_near_right_edge() {
-        // 950 + 14 + 150 = 1114 > 1000 → flip: 950 - 14 - 150 = 786.
-        assert_eq!(
-            tip_position(950.0, 100.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
-            (786.0, 114.0)
-        );
-    }
-
-    #[test]
-    fn tip_flips_up_near_bottom_edge() {
-        // 980 + 14 + 80 = 1074 > 1000 → flip: 980 - 14 - 80 = 886.
-        assert_eq!(
-            tip_position(100.0, 980.0, 150.0, 80.0, 1000.0, 1000.0, 14.0),
-            (114.0, 886.0)
-        );
-    }
-
-    #[test]
-    fn tip_clamps_to_zero_when_panel_exceeds_area() {
-        // Panel larger than the area near the origin: both sides clip, so clamp to 0
-        // (never positions the panel off-screen / outside the map).
-        assert_eq!(
-            tip_position(10.0, 10.0, 5000.0, 5000.0, 800.0, 600.0, 14.0),
-            (0.0, 0.0)
-        );
     }
 }

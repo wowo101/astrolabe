@@ -247,12 +247,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
       cell layer is cached as a render node, so hover repaints only the one cell — no lag on large
       directories).
-- [x] **Hover info panel**: resting on a map cell shows a small, semi-transparent floating panel — for
-      a **directory**, its name, direct item counts (files / folders) and total size; for a **file**,
-      the same facts the preview footer shows (type, size, modified). It's an **overlay child in the
-      map's own surface** (not a tooltip window — that flickered against the pointer), made
-      non-interactive (`can_target = false`) so pointer events fall through to the map, and positioned
-      beside the cursor with edge-clamping so it never sits under it.
+- [x] **Cell labels carry name, size, and (for a folder) its direct file count** — drawn right on the
+      segment (size then `· N files`) when the cell is tall enough. The count is memoised per directory
+      so repeated renders don't re-scan. (An earlier floating hover panel for this was removed — getting
+      a flicker- and ghost-free tooltip-style overlay reliably wasn't worth it; the info lives on the
+      cell instead.)
 - [x] **Animated zoom** on single-level parent↔child moves: a **two-layer camera** (the child's
       children and the parent level share one camera mapping the child's cell ↔ the viewport) — the
       new level emerges from / collapses into the child's cell while the other level scales and
