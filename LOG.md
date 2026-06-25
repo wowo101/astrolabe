@@ -5,6 +5,13 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Release v0.1.2
+
+Cut 0.1.2: version bump → `v0.1.2` tag → the release workflow builds the Arch binary and publishes the
+GitHub Release. Contents over 0.1.1: new-folder back on the action bar (the entry above).
+
+---
+
 ## 2026-06-25 — Action bar: new-folder back in (before trash)
 
 Reversing yesterday's removal of new-folder from the bar, per the user. Unlike rename (a single-item
