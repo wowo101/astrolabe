@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-25 — Map: don't round the bottom-left corner when the favourites rail is present
+
+Spotted in the installed app: the map rounded *both* its bottom corners to match the window, but since
+the favourites rail arrived it owns the window's bottom-left — so the map's bottom-left rounding is now
+mid-window, a spurious rounded notch. Round only the bottom-right when the rail is present
+(`cfg!(feature = "console")` → bottom-left radius 0), keep both when it isn't (treemap-only build, map
+spans the full bottom). One-line `cfg!` in the `MapArea` snapshot clip; both configs build, clippy clean.
+
+---
+
 ## 2026-06-25 — App icon: Fluent telescope
 
 Picked the 🔭 telescope from Microsoft Fluent Emoji (`Telescope/Color/telescope_color.svg`) for the app

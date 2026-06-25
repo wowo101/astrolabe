@@ -234,8 +234,9 @@ logic only (path chains, config parsing, formatting), no display server needed.
 **Phase 3 — Polish & feel**
 - [x] **Ownership / sudo awareness**: items the current user can't write show a **padlock** in the
       browser (via gio `access::can-write`) — a heads-up that operations will need elevated rights.
-- [x] The map's **bottom corners are rounded** to match the window (radius from niri's
-      `geometry-corner-radius`, else 12px).
+- [x] The map's **bottom corner(s) are rounded** to match the window (radius from niri's
+      `geometry-corner-radius`, else 12px) — only the bottom-right when the favourites rail is present
+      (it owns the window's bottom-left), both bottom corners without it.
 - [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
       base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
       `@accent_*` — resolve and the system **accent** flows in), with the colour scheme **forced

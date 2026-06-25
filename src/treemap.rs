@@ -154,16 +154,20 @@ mod imp {
 
             // Round the bottom corners to match the window (the map sits at the
             // window's bottom edge). Clip the GSK content so cells/animation honour it.
+            // With the favourites rail (console feature) the rail owns the window's
+            // bottom-left, so the map only meets the window edge at the bottom-right —
+            // round just that corner; without the rail the map spans the full bottom.
             let radius = self.corner_radius.get();
             let clipped = radius > 0.0;
             if clipped {
                 let r = radius as f32;
+                let bl = if cfg!(feature = "console") { 0.0 } else { r };
                 let rrect = gsk::RoundedRect::new(
                     graphene::Rect::new(0.0, 0.0, w as f32, h as f32),
-                    graphene::Size::new(0.0, 0.0),
-                    graphene::Size::new(0.0, 0.0),
-                    graphene::Size::new(r, r),
-                    graphene::Size::new(r, r),
+                    graphene::Size::new(0.0, 0.0), // top-left
+                    graphene::Size::new(0.0, 0.0), // top-right
+                    graphene::Size::new(r, r),     // bottom-right
+                    graphene::Size::new(bl, bl),   // bottom-left
                 );
                 snapshot.push_rounded_clip(&rrect);
             }
