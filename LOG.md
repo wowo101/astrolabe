@@ -5,6 +5,13 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-06-26 — Release v0.1.3
+
+Cut 0.1.3. Changes since v0.1.2: the window-title fix (content only — entry below) and the CI/release
+actions bumped to Node 24.
+
+---
+
 ## 2026-06-26 — Window title: content only (shells add the app name)
 
 The title fix doubled up: shells like DMS already compose `app name · active content` (the app name from
