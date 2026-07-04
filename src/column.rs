@@ -1135,30 +1135,53 @@ impl FactoryComponent for Column {
             widgets
                 .resize_handle
                 .set_cursor_from_name(Some("col-resize"));
+
+            // Drag → set the width to the pointer's distance from the column's fixed
+            // left edge. Reading the pointer in the *handle's* own frame (as a raw
+            // drag offset does) is unstable: the handle travels right as the column
+            // widens, so the offset feeds back — width tracks only half the pointer
+            // motion (the "rubber-band" feel) and the columns to the right vibrate.
+            // Translating the pointer into the column root's frame (whose left edge
+            // doesn't move) cancels that shift, so width tracks the pointer 1:1.
             let drag = gtk::GestureDrag::new();
-            let start = Rc::new(Cell::new(0));
             {
                 let root = root.clone();
-                let start = start.clone();
-                drag.connect_drag_begin(move |_, _, _| start.set(root.width().max(MIN_WIDTH)));
-            }
-            {
-                let root = root.clone();
-                drag.connect_drag_update(move |_, ox, _| {
-                    let w = (start.get() + ox as i32).clamp(MIN_WIDTH, MAX_WIDTH);
-                    root.set_width_request(w);
+                let handle = widgets.resize_handle.clone();
+                drag.connect_drag_update(move |g, _, _| {
+                    if let Some((x, _)) = g.point(None) {
+                        let p = gtk::graphene::Point::new(x as f32, 0.0);
+                        if let Some(rp) = handle.compute_point(&root, &p) {
+                            root.set_width_request((rp.x() as i32).clamp(MIN_WIDTH, MAX_WIDTH));
+                        }
+                    }
                 });
             }
             widgets.resize_handle.add_controller(drag);
 
-            // Double-click → fit the content. Measure the *list view* directly (the
-            // scroller doesn't propagate its child's natural width), clamped.
+            // Double-click → fit the widest *realised* row. The name labels ellipsize,
+            // so their natural width collapses to almost nothing — which made a naive
+            // `list_view.measure()` fit far too narrow ("snaps back"). Measure with
+            // ellipsis off: disable it on every realised label, take the list's natural
+            // width (now the full filename widths, incl. icon + insets), then restore.
+            // Synchronous, so no intermediate frame flashes.
             let click = gtk::GestureClick::new();
             let root = root.clone();
             let list_view = widgets.list_view.clone();
+            let rows = self.hover_rows.clone();
             click.connect_pressed(move |_, n, _, _| {
                 if n == 2 {
+                    let labels: Vec<gtk::Label> = rows
+                        .borrow()
+                        .iter()
+                        .filter_map(|(_, b)| row_name_label(b))
+                        .collect();
+                    for l in &labels {
+                        l.set_ellipsize(pango::EllipsizeMode::None);
+                    }
                     let natural = list_view.measure(gtk::Orientation::Horizontal, -1).1;
+                    for l in &labels {
+                        l.set_ellipsize(pango::EllipsizeMode::Middle);
+                    }
                     root.set_width_request(natural.clamp(MIN_WIDTH, MAX_WIDTH));
                 }
             });
@@ -1564,6 +1587,14 @@ fn row_widgets(row: &gtk::Box) -> Option<RowWidgets> {
 /// layout assumption stays in one place.
 fn name_stack(row: &gtk::Box) -> Option<gtk::Stack> {
     row_widgets(row).map(|w| w.name_stack)
+}
+
+/// The name *label* of a row (the stack's "view" child) — used by double-click-to-fit
+/// to measure filenames with ellipsis off.
+fn row_name_label(row: &gtk::Box) -> Option<gtk::Label> {
+    name_stack(row)?
+        .child_by_name("view")
+        .and_downcast::<gtk::Label>()
 }
 
 /// Flip a row's name slot to its edit entry, focused, with the name stem

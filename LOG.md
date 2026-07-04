@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Column resize: 1:1 drag and a real fit measurement
+
+Two column-width complaints from the feedback.
+
+**Drag felt like a rubber band, and the columns to the right vibrated.** The drag read the gesture's
+offset in the *handle's own* coordinate frame — but the handle travels right as the column widens, so
+a physically stationary pointer's handle-relative x shrinks by the same amount the width grew.
+Working it through, `width = start + offset` collapses to `start + (pointer_delta / 2)`: width tracks
+only *half* the pointer, and re-evaluating against the moved handle each event jitters the downstream
+columns. Fixed by measuring against a frame that *doesn't* move: translate the live pointer
+(`gesture.point`) into the column root's coordinate space (`compute_point`), whose origin is the
+column's fixed left edge — so the new width is simply the pointer's distance from that edge, a direct
+function of pointer position with no feedback. Tracks 1:1. (No `drag_begin`/`start` needed anymore.)
+
+**Double-click-to-fit snapped back too narrow.** It measured `list_view.measure(Horizontal)` for the
+natural width, but the row name labels ellipsize (`EllipsizeMode::Middle`) and an ellipsizing label's
+natural width collapses to almost nothing — so "fit" fit to the collapsed width, not the filenames.
+Now it disables ellipsis on every *realised* row label, measures the list's natural width (full
+filename widths, incl. icon + insets), then restores ellipsis — all synchronous, so no frame flashes.
+Off-screen rows aren't measured (virtualisation), which keeps the existing "widest *realised* row"
+semantics.
+
+`compute_point` replaces the deprecated `translate_coordinates` (CI is `-D warnings`). Both configs
+clippy-clean; the drag/fit *feel* still wants a hands-on check.
+
+---
+
 ## 2026-07-04 — Rename keeps the file selected (and in view)
 
 Feedback: renaming a file **deselected it and could scroll it out of view**. A rename runs as
