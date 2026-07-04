@@ -5,6 +5,43 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Collapse the preview pane *fully* flat (the metadata-sliver leak)
+
+The 2026-07-04 "collapse flat" fix (below) only fixed the **text** page; collapsing with an image or a
+generic file still left the floating metadata panel + a slice of preview. That fix set the content
+stack non-vhomogeneous (measure the visible page, not the tallest) — necessary but not sufficient.
+
+**Root cause, found by measuring, not guessing.** The collapse floor is the split end-child's minimum
+height = seam + the visible stack page's minimum. The page minimums were the leak:
+- the **image/icon/loading** pages carried `margin_top = inset` (the panel's height) — a *margin*
+  floors a widget's minimum, so the pane couldn't collapse below ~panel-height;
+- the **text** page reached ~0 only because its inset is *internal* (the text view's own top margin,
+  inside a scroller), not a page margin.
+
+**Verified the mechanism in isolation (PyGObject) before trusting it** — and it overturned my first
+guess. Wrapping the icon in a `policy=Never` scroller still floored at the full child height (Never
+means "can't scroll, so request it all"); `Automatic` floored at ~46px (the scrollbar's minimum
+slider length — still a metadata sliver, since the panel floats at the very top); only
+**`vscrollbar_policy = External`** reports a true **0** minimum (scrollable, but the ScrolledWindow
+draws no bar). Confirmed the whole chain too: the `GtkOverlay` doesn't measure its floating child
+(`measure-overlay` defaults false), so overlay-min = stack-min = 0, and a replica of the real
+`[seam | stack]` region measured a collapse floor equal to the seam for **all four** page types.
+
+**The fix.** Every preview page now lives in a min-0 `External`-vertical scroller, with the inset
+applied *inside* it (text: the view's top margin; icon: the icon's top margin). The **image** page
+stops being inset — it fills the pane with the panel floating over its top, exactly like the text
+page. Kinetic/wheel scrolling is untouched (`External` only hides the ScrolledWindow's own bar, not
+scrollability — the load-bearing scroll invariant holds); the visible overlay-scrollbar (already
+thin/auto-hiding in Adwaita) simply no longer appears in the preview.
+
+**Which layer gave — a principle, slightly.** The old rule "content sits *below* the floating panel"
+was already only half-true (scrolling text slides *under* it). It broke on the fit-to-view image,
+whose full-inset was the one thing flooring the collapse. Resolution: **the panel floats over *all*
+content uniformly**; the image's special inset gave way. The cost — an image's top ~panel-height sits
+under the 95% panel (Quick-Look-ish) — is the price of a bare-seam collapse, and it reads consistently
+with the text page. If that coverage ever bites, revisit; for now the collapse behavior the pane
+promised is the one it delivers.
+
 ## 2026-07-04 — Real app icon: gold astrolabe extracted from a generated render
 
 Replaced the placeholder MIT Fluent-Emoji **telescope** with a purpose-made mark: a gold astrolabe

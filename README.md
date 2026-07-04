@@ -80,9 +80,12 @@ point in it, shown as the chain from `/` down. The CLI start argument only choos
 browser opens, not a boundary.
 
 **Preview:** files show a preview column — text via `GtkSourceView`, images via
-`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); scrolling text
-slides underneath it while it stays put, and the non-scrolling pages (image, icon) sit just below
-it. The inset tracks the panel's height (re-measured after layout and on pane resize).
+`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); text and images fill
+the pane with the panel floating over *their* top, while the generic-file icon is inset just below it
+(the inset tracks the panel's height, re-measured after layout and on pane resize). Every page lives in
+a **minimum-height-0 scroller** (`External` vertical policy) so, in the treemap layout, collapsing the
+bottom pane slides it **flat to the bare seam** — no leftover metadata or preview sliver — whatever the
+file type.
 
 **Terminal:** a pane behind a `TerminalBackend` trait.
 - **MVP backend: VTE4** (`vte4`) — mature, proven in Rust+GTK4.

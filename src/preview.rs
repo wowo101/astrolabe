@@ -114,11 +114,17 @@ impl SimpleComponent for Preview {
         // split, so this doesn't change the open layout.)
         stack.set_vhomogeneous(false);
 
-        // Image page: the picture in a scroller so it can pan when pinch-zoomed.
+        // Image page: the picture in a scroller so it can pan when pinch-zoomed. Vertical
+        // policy External (not Automatic) so the page reports a 0 minimum height and the
+        // pane collapses flat — the image still pans (kinetic/gesture), just without the
+        // ScrolledWindow's own vertical bar; horizontal stays Automatic for zoom-pan.
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
-        let image_scroll = gtk::ScrolledWindow::builder().child(&picture).build();
+        let image_scroll = gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .child(&picture)
+            .build();
         stack.add_named(&image_scroll, Some("image"));
 
         // `Some(aspect)` while a rendered document is shown (see `doc_aspect`).
@@ -214,6 +220,9 @@ impl SimpleComponent for Preview {
             let text_scroll = gtk::ScrolledWindow::builder()
                 .vexpand(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
+                // External (not Automatic): reports a 0 minimum height so the pane
+                // collapses flat to the seam; the text still scrolls (kinetic/wheel).
+                .vscrollbar_policy(gtk::PolicyType::External)
                 .child(&view)
                 .build();
             stack.add_named(&text_scroll, Some("text"));
@@ -232,6 +241,9 @@ impl SimpleComponent for Preview {
             let text_scroll = gtk::ScrolledWindow::builder()
                 .vexpand(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
+                // External (not Automatic): reports a 0 minimum height so the pane
+                // collapses flat to the seam; the text still scrolls (kinetic/wheel).
+                .vscrollbar_policy(gtk::PolicyType::External)
                 .child(&view)
                 .build();
             stack.add_named(&text_scroll, Some("text"));
@@ -241,16 +253,26 @@ impl SimpleComponent for Preview {
         let icon = gtk::Image::new();
         icon.set_pixel_size(64);
         icon.set_halign(gtk::Align::Center);
+        icon.set_hexpand(true); // fill the scroller's width so halign centres the icon
         // Sit below the metadata with breathing room, not jammed under it.
         icon.set_valign(gtk::Align::Start);
         icon.set_margin_top(32);
         icon.add_css_class("dim-label");
-        stack.add_named(&icon, Some("none"));
+        // In a min-height-0 scroller so the icon's inset below the panel can't floor the
+        // pane's collapse — this page slides flat to the seam. The vertical policy must be
+        // *External*, not Never/Automatic: Never requests the child's full height, and
+        // Automatic reserves the scrollbar's minimum length (~46px) — both leave a sliver
+        // of the floating panel showing. External keeps it scrollable (unused here) while
+        // reporting a 0 minimum. (Inset: apply_content_inset.)
+        let icon_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .child(&icon)
+            .build();
+        stack.add_named(&icon_scroll, Some("none"));
 
         // Loading page: a centred spinner + label, shown while an off-thread render
-        // (PDF) is in flight. Like the other non-scrolling pages it picks up the
-        // panel inset automatically (see `apply_content_inset`). The spinner animates
-        // only while this page is mapped.
+        // (PDF) is in flight. The spinner animates only while this page is mapped.
         let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
         loading.set_halign(gtk::Align::Center);
         loading.set_valign(gtk::Align::Center);
@@ -261,7 +283,13 @@ impl SimpleComponent for Preview {
         loading_label.add_css_class("dim-label");
         loading.append(&spinner);
         loading.append(&loading_label);
-        stack.add_named(&loading, Some("loading"));
+        // Same min-0 (External) scroller treatment, so a collapse mid-render goes flat too.
+        let loading_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .child(&loading)
+            .build();
+        stack.add_named(&loading_scroll, Some("loading"));
 
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -287,18 +315,18 @@ impl SimpleComponent for Preview {
         // (its hadjustment page-size) tracks the pane width — the same width-change
         // signal the breadcrumb uses to re-elide.
         if let Some(scroll) = stack.child_by_name("text").and_downcast::<gtk::ScrolledWindow>() {
-            let stack = stack.clone();
             let meta = meta.clone();
             let text_view = text_view.clone();
+            let icon = icon.clone();
             scroll
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
                     // Defer out of the allocation pass this notify fires within —
                     // mutating margins synchronously here re-enters layout.
-                    let (stack, meta, text_view) =
-                        (stack.clone(), meta.clone(), text_view.clone());
+                    let (meta, text_view, icon) =
+                        (meta.clone(), text_view.clone(), icon.clone());
                     gtk::glib::idle_add_local_once(move || {
-                        apply_content_inset(&stack, &meta, &text_view);
+                        apply_content_inset(&meta, &text_view, &icon);
                     });
                 });
         }
@@ -307,12 +335,12 @@ impl SimpleComponent for Preview {
         // GtkTextView assertion), so the first preview shown before realization would
         // otherwise never get tucked below the panel until an unrelated resize fired.
         {
-            let stack = stack.clone();
             let meta = meta.clone();
+            let icon = icon.clone();
             text_view.connect_map(move |tv| {
-                let (stack, meta, tv) = (stack.clone(), meta.clone(), tv.clone());
+                let (meta, tv, icon) = (meta.clone(), tv.clone(), icon.clone());
                 gtk::glib::idle_add_local_once(move || {
-                    apply_content_inset(&stack, &meta, &tv);
+                    apply_content_inset(&meta, &tv, &icon);
                 });
             });
         }
@@ -556,11 +584,11 @@ impl Preview {
     /// depends on its allocated width, which (on the first preview) is only known
     /// once it's been allocated.
     fn sync_content_inset(&self) {
-        let stack = self.stack.clone();
         let meta = self.meta.clone();
         let text_view = self.text_view.clone();
+        let icon = self.icon.clone();
         gtk::glib::idle_add_local_once(move || {
-            apply_content_inset(&stack, &meta, &text_view);
+            apply_content_inset(&meta, &text_view, &icon);
         });
     }
 
@@ -616,19 +644,19 @@ impl Preview {
     }
 }
 
-/// Tuck every content page below the floating metadata panel by the panel's
-/// measured height — reserved **once** as `inset` and applied uniformly, so a new
-/// stack page can't drift out of register or render under the panel.
+/// Tuck the content below the floating metadata panel by the panel's measured height.
+/// Every stack page lives in a **min-height-0 scroller**, so the inset is applied
+/// *inside* the page (never as the page widget's own top margin) — otherwise the margin
+/// would floor the pane's collapse and leave the panel + a slice of preview instead of a
+/// bare seam. Only the two pages that would otherwise render *under* the panel are inset:
+/// - the **text** page scrolls under the panel, so the inset is the text view's own top
+///   margin (first line below the panel, then slides behind it as you scroll);
+/// - the **icon** ("none") page sits below the panel, so the inset is the icon's top
+///   margin, inside its scroller.
 ///
-/// Two ways a page honours the inset, by whether it scrolls:
-/// - The **text page** scrolls *under* the panel, so the inset is the text view's
-///   own top margin (the first line sits below the panel, then slides behind it as
-///   you scroll).
-/// - Every **other page** (image, icon, the render spinner, …) just sits below the
-///   panel, so it takes the inset as its widget top margin. We apply it by walking
-///   the stack's pages and skipping the text scroller — so a page added later is
-///   covered automatically, with no per-page constant to remember.
-fn apply_content_inset(stack: &gtk::Stack, meta: &gtk::Box, text_view: &gtk::TextView) {
+/// The **image** page fills the pane with the panel floating over its top (like the text
+/// page), and the transient **loading** spinner needs no inset.
+fn apply_content_inset(meta: &gtk::Box, text_view: &gtk::TextView, icon: &gtk::Image) {
     let width = if meta.width() > 0 { meta.width() } else { WIDTH };
     let panel = meta.measure(gtk::Orientation::Vertical, width).1;
     let inset = panel + PAD;
@@ -646,19 +674,10 @@ fn apply_content_inset(stack: &gtk::Stack, meta: &gtk::Box, text_view: &gtk::Tex
         text_view.set_top_margin(inset);
     }
 
-    // Every non-scrolling page sits below the panel: give each the inset as its
-    // widget top margin. The text page (the scroller holding `text_view`) is the one
-    // exception — it scrolls under the panel — so skip it.
-    let text_page = text_view.ancestor(gtk::ScrolledWindow::static_type());
-    let mut child = stack.first_child();
-    while let Some(page) = child {
-        child = page.next_sibling();
-        if text_page.as_ref() == Some(&page) {
-            continue;
-        }
-        if page.margin_top() != inset {
-            page.set_margin_top(inset);
-        }
+    // The icon page sits below the panel — inset the icon itself (inside its scroller,
+    // so the scroller, and thus the collapse floor, stays at 0).
+    if icon.margin_top() != inset {
+        icon.set_margin_top(inset);
     }
 }
 
