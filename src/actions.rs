@@ -271,13 +271,17 @@ pub(crate) async fn read_stream_capped(
 }
 
 /// If `cmd` is a recognised search, return the shell command to run for it
-/// (grep/rg/ag/find/fd as typed; `glob PAT` → `find . -name PAT`). Its output is
-/// routed to the results pane rather than the transcript.
+/// (grep/rg/ag/find/fd as typed; `locate`/`plocate` as typed — an *index-backed*
+/// filename search over the whole machine, answered from the plocate DB rather than
+/// a live walk; `glob PAT` → `find . -name PAT`). Its output is routed to the results
+/// pane rather than the transcript.
 pub(crate) fn search_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
     let tool = trimmed.split_whitespace().next().unwrap_or("");
     match tool {
-        "grep" | "rg" | "ag" | "find" | "fd" | "fdfind" => Some(trimmed.to_string()),
+        "grep" | "rg" | "ag" | "find" | "fd" | "fdfind" | "locate" | "plocate" | "mlocate" => {
+            Some(trimmed.to_string())
+        }
         "glob" => {
             let pat = trimmed[tool.len()..].trim();
             (!pat.is_empty()).then(|| format!("find . -name {}", shell_quote(pat)))
@@ -350,6 +354,19 @@ mod tests {
             parse_cd("cd does-not-exist", Path::new("/tmp")),
             Some(PathBuf::from("/tmp/does-not-exist"))
         );
+    }
+
+    #[test]
+    fn search_recognises_tools_and_index_and_glob() {
+        // Live-search tools and the index-backed locate pass through verbatim.
+        assert_eq!(search_command("rg foo").as_deref(), Some("rg foo"));
+        assert_eq!(search_command("locate report.pdf").as_deref(), Some("locate report.pdf"));
+        assert_eq!(search_command("plocate -i notes").as_deref(), Some("plocate -i notes"));
+        // `glob PAT` is sugar for a name-find; an empty pattern isn't a search.
+        assert_eq!(search_command("glob *.rs").as_deref(), Some("find . -name '*.rs'"));
+        assert!(search_command("glob").is_none());
+        // Ordinary commands aren't searches.
+        assert!(search_command("ls -la").is_none());
     }
 
     #[test]

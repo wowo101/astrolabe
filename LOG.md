@@ -5,6 +5,22 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Index-backed search: recognise `locate`/`plocate`
+
+Feedback asked whether we can use the machine's indexing systems for search instead of only
+`find`/`grep`/`glob`. Surveyed what's actually installed: **plocate** is present with a fresh DB
+(`/var/lib/plocate/plocate.db`, rebuilt today); there's no usable *content* indexer (`tinysparql` is
+there but no `tracker3`/`recoll` CLI). So the clean, no-new-dependency win is filename search: teach
+`search_command` to recognise `locate`/`plocate`/`mlocate` alongside the live tools. Its output is
+newline-delimited absolute paths — exactly what the results pane already parses (find/glob paths) — so
+the entire pipeline (results pane, column badges, byte/row caps, browser steering) is reused unchanged;
+the only change is one match arm (pass-through, like grep/find, so the user keeps full control of
+flags) plus a `search_recognises_*` test. Content indexing stays out of scope (no indexer to adopt) —
+content search remains a live `rg`. README/DESIGN note the step from *searching* to *querying an index*.
+Isolated to `actions.rs`; 32 tests pass.
+
+---
+
 ## 2026-07-04 — First-click-no-preview: harden the user-cause path + instrument (investigation)
 
 Feedback: **the first click on a file doesn't always open the preview** (a PDF in `~/Downloads`). The

@@ -309,9 +309,14 @@ that takes a directory (`cd`/`pushd`/`rmdir`) offers only directories. Per-comma
 deferred (it needs per-command knowledge — a future `carapace`-if-present layer).
 
 **Search results are a second, transient view that drives navigation.** A recognised search
-(`grep`/`rg`/`find`/`fd`/`glob`) is still just a command on the one surface — echoed and recorded —
-but its *output* is a set of paths, so it routes to a **results pane** (between the console and the
-browser) instead of the transcript. The pane is not a Miller column; it's a flat, **virtualised**
+(`grep`/`rg`/`find`/`fd`/`glob`, plus the **index-backed** `locate`/`plocate`) is still just a command
+on the one surface — echoed and recorded — but its *output* is a set of paths, so it routes to a
+**results pane** (between the console and the browser) instead of the transcript. Recognising `locate`
+is the deliberate small step from *searching* (a live walk with `find`/`grep`) to *querying an index*:
+the plocate DB already exists on the machine, so a whole-machine filename search is one recognised verb
+away, answered instantly and routed through the exact same launchpad — the "insight" faculty reusing an
+index the system already maintains, with no indexer of our own to build or keep fresh. (Content
+indexing would need an indexer we don't have, so it stays a live `rg`.) The pane is not a Miller column; it's a flat, **virtualised**
 (`GtkListView`) list whose job is to be a **launchpad**: selecting a hit steers the browser to that
 file (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
 but virtualisation bounds only the *widgets*, so the *model* is capped (first 5000 rows, with an

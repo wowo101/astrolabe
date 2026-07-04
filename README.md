@@ -427,10 +427,12 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).
 - [x] **Search → results view** (`results.rs`): a recognised search on the command line —
-      `grep`/`rg`/`find`/`fd`, or a `glob <pattern>` convenience (→ `find . -name`) — runs as usual but
+      `grep`/`rg`/`find`/`fd`, the **index-backed** `locate`/`plocate` (a whole-machine filename search
+      answered from the plocate DB rather than a live walk), or a `glob <pattern>` convenience
+      (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
-      **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob
+      **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob/locate
       show paths. The `GtkListView` virtualises the *widgets* (only on-screen rows are built); the
       *model* is capped at the first **5000** rows (with an `N of M results` note), the **parse** stops
       storing past that cap, and the **upstream stdout read is byte-capped** (8 MiB → the pipe is
