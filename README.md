@@ -173,7 +173,11 @@ a polkit **authentication agent** running in the session to show its prompt.
   with a metadata panel floating over the top of the scrolling content.
 - `src/terminal.rs` — `TerminalBackend` trait + the VTE implementation (`terminal` feature).
 - `src/ghostty.rs` — reads the user's Ghostty config/theme (`syntax`/`terminal` look).
-- `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`).
+- `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`, `set_row_icon`). Row icons
+  derive from the cheap `fast-content-type` at bind time; **file** MIME icons resolve against a fuller
+  icon theme (Papirus, if installed) so specific types get real icons where the base theme (Adwaita)
+  ships only generic ones — folders and chrome stay on the base theme; degrades cleanly when no such
+  theme is present.
 - `src/main.rs` — boot.
 
 Tests: `mise exec -- cargo test` (and `--features terminal,syntax` for the gated ones) — pure
@@ -257,9 +261,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       dark** to match Ghostty via `StyleManager`.
 
 (Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
-preview bullet. Other once-listed polish — thumbnails/icon-theme, a dedicated "excellent
-highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is **dropped**; see
-`LOG.md`.)
+preview bullet. The **icon-theme** half of the once-dropped "thumbnails/icon-theme" item is now
+**back** — file MIME icons resolve against a fuller theme (see `src/util.rs`) — while **thumbnails**
+stay dropped; other once-listed polish — a dedicated "excellent highlighting" pass, the 1px-hairline
+divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 **Phase 4 — "insightful" features**
 - [x] **Search** shipped as the Phase-6 search→results view. The rest of "beyond trees" —

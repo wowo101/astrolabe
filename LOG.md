@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Content-type icons for files (option B: base theme kept, MIME icons enriched)
+
+Feedback #5 asked for real file-type icons "instead of the generic ones." Investigating: the row
+icons are *already* content-type-derived (`util::icon_for` → `content_type_get_icon` off the cheap
+`fast-content-type`). The generic look is the **icon theme**: the active theme is **Adwaita**, which
+ships only *generic-category* MIME icons — `application-pdf`, `application-zip`, `text-x-rust`, … are
+all missing — so those types fall through to a generic glyph. **Papirus** is installed and has the
+full set. So this is theme *resolution*, not new derivation.
+
+Chose **option B** (the user runs Adwaita as their GTK default and wanted to keep it): resolve *only
+file MIME icons* against a fuller theme, leaving folders and all chrome on the base theme. A
+thread-local standalone `gtk::IconTheme` is built once — the display theme's search path + the first
+installed rich theme (`Papirus`/`-Dark`/`-Light`), gated on a `has_icon("application-pdf")` probe so a
+box without it degrades to the base theme (file icons simply unchanged, never broken). It's a
+*separate* theme object, so consulting it never touches the display's theme (the chrome). `bind` now
+calls `set_row_icon`, which routes files → rich-theme `lookup_by_gicon` → paintable, and dirs / the
+no-rich-theme case → `set_from_gicon` on the base theme.
+
+**Scale invariant (P1) re-verified:** the lookup runs at `bind`, for *visible rows only*, off
+`fast-content-type` (no per-entry content sniff — `DIR_ATTRS` unchanged), and `GtkIconTheme` caches by
+name/size/scale, so a big directory pays one SVG load per distinct type, not per row. Smoke-launched
+on a mixed directory (no jank, no crash). Falling back to **option A** (whole-app rich theme) later is
+a one-liner if the base-Adwaita-folders-beside-Papirus-files mix reads as disjointed. Reverses a
+*slice* of the dropped "thumbnails/icon-theme" item — the icon-theme half, not thumbnails.
+Clippy-clean on all configs; 32 tests pass.
+
+---
+
 ## 2026-07-04 — Post-review cleanups (bug-fix batch)
 
 Two independent review agents went over the six-commit bug-fix batch. **No correctness bugs** — the

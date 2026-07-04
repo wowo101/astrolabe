@@ -347,7 +347,13 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   the next column or the preview. **Ask GIO only for what we render:** the enumerated
   attribute set is a per-file cost, and `standard::icon`/`standard::content-type` each force
   per-file content *sniffing* — so we request the cheap `standard::fast-content-type` and
-  derive the row icon at bind time (visible rows only). Equally, the async load fires
+  derive the row icon at bind time (visible rows only). *File* MIME icons are then resolved against a
+  fuller icon theme (Papirus, if installed) so specific types read as themselves where the base theme
+  ships only generic ones — but that stays inside the same discipline: it runs at bind for visible rows
+  only, off the already-cheap `fast-content-type` (no extra sniff), and `GtkIconTheme` caches by
+  name/size, so a big directory pays one SVG load per *distinct type*, not per row. (Folders and chrome
+  stay on the base theme — a separate `IconTheme` object is consulted, so the display's theme is
+  untouched.) Equally, the async load fires
   `items-changed` in bursts, so each reaction is kept O(of the change): the header counts are
   maintained **incrementally** (a burst only appends, so it adds its items in O(added); a full
   recount runs only on the rare removal), and the O(n) **reselect** scan is **coalesced into one

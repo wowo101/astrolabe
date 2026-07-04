@@ -690,8 +690,10 @@ impl FactoryComponent for Column {
                 .unwrap();
 
             // Always set (icon_for has a fallback) so a recycled row can't keep the
-            // previously-bound item's icon.
-            icon.set_from_gicon(&crate::util::icon_for(&info));
+            // previously-bound item's icon. Files resolve their MIME icon against a
+            // fuller theme if one's installed (Adwaita lacks specific ones); dirs and
+            // chrome stay on the base theme.
+            crate::util::set_row_icon(&icon, &info);
             label.set_label(&info.display_name());
             // A padlock when the current user can't write it (operations need sudo).
             let writable =

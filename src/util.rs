@@ -59,6 +59,70 @@ pub fn icon_for(info: &gio::FileInfo) -> gio::Icon {
         .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast())
 }
 
+/// Fuller icon themes consulted *only for file MIME icons*, in preference order —
+/// the first one installed (with real MIME coverage) wins. The app's base theme
+/// (Adwaita here) ships only *generic-category* MIME icons, so specific types (PDF,
+/// archive, source, …) would otherwise fall back to a generic glyph. We resolve file
+/// icons against one of these while leaving folders and all chrome on the base theme,
+/// so the app's overall look is unchanged — only file rows gain specific icons.
+const RICH_ICON_THEMES: &[&str] = &["Papirus", "Papirus-Dark", "Papirus-Light"];
+/// A MIME type Adwaita lacks but a full theme carries — the probe that a candidate
+/// theme actually resolved it (rather than falling through to hicolor).
+const RICH_ICON_PROBE: &str = "application-pdf";
+/// Row icons render at the default 16px (no CSS `-gtk-icon-size` on the list).
+const ROW_ICON_PX: i32 = 16;
+
+thread_local! {
+    /// Resolved once per thread: a standalone `IconTheme` set to the first installed
+    /// rich theme (sharing the base theme's search path), or `None` when none is
+    /// present — in which case file icons fall back to the base theme, unchanged. A
+    /// separate theme object, so consulting it never disturbs the display's theme
+    /// (the chrome).
+    static FILE_ICON_THEME: std::cell::OnceCell<Option<gtk::IconTheme>> =
+        const { std::cell::OnceCell::new() };
+}
+
+fn file_icon_theme() -> Option<gtk::IconTheme> {
+    FILE_ICON_THEME.with(|cell| {
+        cell.get_or_init(|| {
+            let display = gtk::gdk::Display::default()?;
+            let base = gtk::IconTheme::for_display(&display);
+            let paths = base.search_path();
+            let theme = gtk::IconTheme::new();
+            theme.set_search_path(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>());
+            RICH_ICON_THEMES.iter().find_map(|name| {
+                theme.set_theme_name(Some(name));
+                theme.has_icon(RICH_ICON_PROBE).then(|| theme.clone())
+            })
+        })
+        .clone()
+    })
+}
+
+/// Set a listing row's icon. **Directories** (and everything, when no rich theme is
+/// installed) use the app's base icon theme, so the look stays consistent; only
+/// **file** MIME icons resolve against the fuller theme (see `RICH_ICON_THEMES`),
+/// where the base theme would otherwise show a generic glyph. Called from `bind` for
+/// visible rows only, off the cheap `fast-content-type` — so `DIR_ATTRS`'s scale
+/// discipline holds (no per-entry content sniffing).
+pub fn set_row_icon(image: &gtk::Image, info: &gio::FileInfo) {
+    let gicon = icon_for(info);
+    // Files → rich theme (if present); dirs and the no-rich-theme case → base theme.
+    match (is_dir(info), file_icon_theme()) {
+        (false, Some(theme)) => {
+            let paintable = theme.lookup_by_gicon(
+                &gicon,
+                ROW_ICON_PX,
+                image.scale_factor().max(1),
+                gtk::TextDirection::None,
+                gtk::IconLookupFlags::empty(),
+            );
+            image.set_paintable(Some(&paintable));
+        }
+        _ => image.set_from_gicon(&gicon),
+    }
+}
+
 /// Scroll an adjustment to its far end (reveal the rightmost column / the current
 /// breadcrumb segment). Deferred to idle so it runs *after* the new content is
 /// allocated and `upper` has settled — doing it synchronously races the layout
