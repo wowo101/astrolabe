@@ -1124,17 +1124,7 @@ impl FactoryComponent for Column {
                         // doesn't change the selection, so this won't fire (and won't
                         // fight the user's scroll during an async load).
                         if changed {
-                            let set = selection.selection();
-                            if set.size() > 0 {
-                                let pos = set.nth(0);
-                                if pos != gtk::INVALID_LIST_POSITION {
-                                    list_view.scroll_to(
-                                        pos,
-                                        gtk::ListScrollFlags::empty(),
-                                        None,
-                                    );
-                                }
-                            }
+                            scroll_to_selected(&list_view, &selection);
                         }
                     });
                 });
@@ -1285,8 +1275,15 @@ impl FactoryComponent for Column {
                                 if l.is_loading() {
                                     return;
                                 }
-                                let max = (vadj.upper() - vadj.page_size()).max(0.0);
-                                vadj.set_value(keep.min(max));
+                                // Defer the restore to idle: when `loading` flips
+                                // false the ListView may not have re-laid-out yet, so
+                                // `vadj.upper()` can still be stale and the clamp would
+                                // undershoot. One idle tick later the extent is settled.
+                                let vadj = vadj.clone();
+                                gtk::glib::idle_add_local_once(move || {
+                                    let max = (vadj.upper() - vadj.page_size()).max(0.0);
+                                    vadj.set_value(keep.min(max));
+                                });
                                 if let Some(id) = handler2.borrow_mut().take() {
                                     list2.disconnect(id);
                                 }
@@ -1313,14 +1310,8 @@ impl FactoryComponent for Column {
                 self.cause.set(SelectionCause::User);
                 // Scroll the selected row into view (e.g. when the selection was
                 // driven from the map and the row is below the fold).
-                let set = self.selection.selection();
-                if set.size() > 0 {
-                    let pos = set.nth(0);
-                    if pos != gtk::INVALID_LIST_POSITION {
-                        if let Some(list_view) = &self.list_view {
-                            list_view.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
-                        }
-                    }
+                if let Some(list_view) = &self.list_view {
+                    scroll_to_selected(list_view, &self.selection);
                 }
             }
             ColumnInput::Deselect => {
@@ -1372,11 +1363,8 @@ impl FactoryComponent for Column {
                     return;
                 };
                 // Bring it into view, then flip its name slot to the edit entry.
-                let set = self.selection.selection();
-                if set.size() == 1 {
-                    if let Some(list_view) = &self.list_view {
-                        list_view.scroll_to(set.nth(0), gtk::ListScrollFlags::empty(), None);
-                    }
+                if let Some(list_view) = &self.list_view {
+                    scroll_to_selected(list_view, &self.selection);
                 }
                 let rows = self.hover_rows.borrow();
                 if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
@@ -1676,6 +1664,20 @@ fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
         .and_downcast::<gio::FileInfo>()
         .and_then(|info| crate::util::file_of(&info))
         .and_then(|file| file.path())
+}
+
+/// Scroll the first selected row into view, if there is one — a no-op on an empty or
+/// invalid selection. Used wherever a programmatic (re)selection needs its row on
+/// screen (map/result-driven select, a renamed file reappearing, rename-in-place).
+fn scroll_to_selected(list_view: &gtk::ListView, selection: &gtk::MultiSelection) {
+    let set = selection.selection();
+    if set.size() == 0 {
+        return;
+    }
+    let pos = set.nth(0);
+    if pos != gtk::INVALID_LIST_POSITION {
+        list_view.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
+    }
 }
 
 /// Drag payload codec: paths joined by the Unit Separator (U+001F). It can't be

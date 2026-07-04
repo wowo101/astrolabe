@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Post-review cleanups (bug-fix batch)
+
+Two independent review agents went over the six-commit bug-fix batch. **No correctness bugs** — the
+`prune_missing` keep/underflow math, the `columns.len() == nav.path.len()` invariant, the deferred
+reconcile's closure lifetimes (no UAF/leak/double-disconnect/deadlock on a column dropped mid-timer),
+the `apply_desired → bool`, the resize `compute_point` coordinate reasoning, and the capture-phase
+`cause = User` all checked out. Applied their follow-ups:
+
+- **`collapse_to(keep, sender)` extracted** (`app.rs`): `prune_missing` and `ColumnDeselected` shared a
+  verbatim block — pop-columns-to-N + truncate + focus + the fiddly cfg-gated preview-hide /
+  rebuild-breadcrumb / show-map trio. Now one helper does the structural collapse; each caller keeps its
+  own selection bookkeeping around it (deselect clears the target; prune additionally `Deselect`s the
+  surviving column and `retain`s existing paths). `go_to` is deliberately *not* a client — it rebuilds
+  columns and reveals the deepest, so its semantics differ.
+- **`scroll_to_selected(list_view, selection)` extracted** (`column.rs`): the "first selected pos →
+  guard INVALID → `scroll_to`" shape recurred in the items_changed idle, `SelectChild`, and
+  `RenameSelected`. One free fn now, matching the file's `selected_path`/`name_stack` idiom. (The
+  `MoveSelection` scroll targets a *computed* position, not the selection, so it stays inline.)
+- **Deferred scroll-restore now idle-defers its `set_value`** (`column.rs`): the one low-severity
+  finding — when `loading` flips false the ListView may not have re-laid-out, so `vadj.upper()` can be
+  stale and the clamp undershoot. One idle tick later the extent is settled. (Rare path — a genuinely
+  missed monitor event — but cheap to get right.)
+
+All four feature configs clippy-clean; 32 tests pass.
+
+---
+
 ## 2026-07-04 — Index-backed search: recognise `locate`/`plocate`
 
 Feedback asked whether we can use the machine's indexing systems for search instead of only

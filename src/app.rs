@@ -504,6 +504,29 @@ impl App {
         }
     }
 
+    /// Collapse the browser to `keep` columns: drop any columns to the right, truncate
+    /// `nav.path` to match (the P2 invariant `columns.len() == nav.path.len()` holds),
+    /// point the focus at the new deepest, and refresh the bottom pane (map/preview) +
+    /// breadcrumb. A *collapse*, not a navigation — the horizontal scroll is left where
+    /// the user had it. Callers do their own selection bookkeeping around this. Shared
+    /// by the empty-space deselect and the delete-prune.
+    fn collapse_to(&mut self, keep: usize, sender: &ComponentSender<Self>) {
+        {
+            let mut guard = self.columns.guard();
+            while guard.len() > keep {
+                guard.pop_back();
+            }
+        }
+        self.nav.path.truncate(keep);
+        self.nav.focused = keep.saturating_sub(1);
+
+        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+        self.preview.emit(PreviewMsg::Hide);
+        self.rebuild_breadcrumb(sender);
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        self.show_map_pane();
+    }
+
     /// After a mutation, prune the navigation path if a directory *in it* was
     /// removed (e.g. trashing the folder you're inside). The columns are
     /// monitor-backed, but `nav.path` (P2) has no monitor of its own — so a deleted
@@ -527,30 +550,15 @@ impl App {
             return; // nothing vanished
         }
 
-        // Drop the invalid columns and truncate the path to the surviving prefix.
-        {
-            let mut guard = self.columns.guard();
-            while guard.len() > keep {
-                guard.pop_back();
-            }
-        }
-        self.nav.path.truncate(keep);
-        self.nav.focused = keep - 1;
-
         // The deepest surviving column had the vanished child selected — clear its
-        // highlight and `desired` so a live refresh doesn't try to re-apply it.
+        // highlight and `desired` so a live refresh doesn't try to re-apply it (sent
+        // before the collapse drops the columns beyond `keep`, so it still exists).
         self.columns.send(keep - 1, ColumnInput::Deselect);
-
         // The acted-on selection pointed into the vanished subtree — drop what's gone.
         self.selection.borrow_mut().retain(|p| p.exists());
         self.update_action_bar();
 
-        // A collapse (not a navigation): leave the horizontal scroll where it is.
-        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
-        self.preview.emit(PreviewMsg::Hide);
-        self.rebuild_breadcrumb(sender);
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-        self.show_map_pane();
+        self.collapse_to(keep, sender);
     }
 
     /// Smoothly animate the split divider to `target` (eased ~200ms) — so the map
@@ -2394,21 +2402,9 @@ impl SimpleComponent for App {
             // A column's empty space was clicked: drop everything to its right and
             // clear the action target (the column itself stays, with no selection).
             AppMsg::ColumnDeselected { index } => {
-                {
-                    let mut guard = self.columns.guard();
-                    while guard.len() > index + 1 {
-                        guard.pop_back();
-                    }
-                }
-                self.nav.path.truncate(index + 1);
-                self.nav.focused = index;
                 #[cfg(feature = "console")]
                 self.selection.borrow_mut().clear();
-                #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
-                self.preview.emit(PreviewMsg::Hide);
-                self.rebuild_breadcrumb(&sender);
-                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
-                self.show_map_pane();
+                self.collapse_to(index + 1, &sender);
             }
 
             // Drop the held set into a directory (the given one, or the current/
