@@ -378,6 +378,41 @@ pub enum AppMsg {
     TreemapActivate(PathBuf, bool),
 }
 
+/// GNOME Sushi's floating previewer, addressed over the session bus.
+#[cfg(feature = "console")]
+const SUSHI_BUS: &str = "org.gnome.NautilusPreviewer";
+#[cfg(feature = "console")]
+const SUSHI_PATH: &str = "/org/gnome/NautilusPreviewer";
+#[cfg(feature = "console")]
+const SUSHI_IFACE: &str = "org.gnome.NautilusPreviewer2";
+
+/// Quick-look `path` in GNOME Sushi's floating window (`ShowFile`), called natively
+/// over the session bus (no `gdbus` subprocess), fire-and-forget. A no-op if Sushi
+/// isn't installed (the call just fails). `windowHandle` is left empty → an
+/// unparented floating window (we don't export our Wayland surface);
+/// `closeIfAlreadyShown = true` makes Space toggle the same file.
+#[cfg(feature = "console")]
+fn quick_look(path: &Path) {
+    let uri = gio::File::for_path(path).uri();
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        return;
+    };
+    // ShowFile(s uri, s windowHandle, b closeIfAlreadyShown, s activationToken) → (ssbs).
+    let args = (uri.as_str(), "", true, "").to_variant();
+    conn.call(
+        Some(SUSHI_BUS),
+        SUSHI_PATH,
+        SUSHI_IFACE,
+        "ShowFile",
+        Some(&args),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+        gio::Cancellable::NONE,
+        |_| {},
+    );
+}
+
 /// The chain of directories from `root` down to `target` (or just `[target]`
 /// if it's outside the root). Pure, so it's unit-testable.
 fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
@@ -2219,38 +2254,14 @@ impl SimpleComponent for App {
             }
 
             // Space quick-look: pop the selected file in GNOME Sushi's floating
-            // previewer (`org.gnome.NautilusPreviewer2.ShowFile`) — a leaf launch,
-            // like Open, not a filesystem action. Called natively over the session
-            // bus (no `gdbus` subprocess), fire-and-forget.
+            // previewer — a leaf launch, like Open, not a filesystem action. Only a
+            // single selected *file* (Sushi previews files; a dir would just show an
+            // empty window).
             #[cfg(feature = "console")]
             AppMsg::QuickLook => {
-                let sel = self.selection.borrow();
-                // Exactly one item, and a file (Sushi previews files; a dir would
-                // just show an empty window). `closeIfAlreadyShown = true` gives Space
-                // its toggle: press it again on the same file to dismiss.
-                if let [path] = &sel[..] {
+                if let [path] = &self.selection.borrow()[..] {
                     if path.is_file() {
-                        let uri = gio::File::for_path(path).uri();
-                        if let Ok(conn) =
-                            gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-                        {
-                            // (uri, windowHandle, closeIfAlreadyShown, activationToken);
-                            // empty windowHandle → an unparented floating window (we
-                            // don't export our Wayland surface), which is what we want.
-                            let args = (uri.as_str(), "", true, "").to_variant();
-                            conn.call(
-                                Some("org.gnome.NautilusPreviewer"),
-                                "/org/gnome/NautilusPreviewer",
-                                "org.gnome.NautilusPreviewer2",
-                                "ShowFile",
-                                Some(&args),
-                                None,
-                                gio::DBusCallFlags::NONE,
-                                -1,
-                                gio::Cancellable::NONE,
-                                |_| {},
-                            );
-                        }
+                        quick_look(path);
                     }
                 }
             }

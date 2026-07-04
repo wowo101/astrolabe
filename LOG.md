@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Post-review cleanups (feature batch)
+
+Two independent reviews over the feature commits (plocate search, the earlier post-review cleanups,
+content-type icons, Sushi quick-look). **No correctness bugs** — all four feature configs compile,
+clippy-clean, 32 tests pass; the reviewers verified the D-Bus `(ssbs)` variant against live Sushi
+introspection, the `collapse_to`/`scroll_to_selected` extractions as behaviour-preserving, and the
+icon `IconTheme`/`OnceCell` lifetimes. Applied the quality follow-ups:
+
+- **Extracted `quick_look(path)`** from the `QuickLook` handler (`app.rs`) — the inline 10-arg
+  `conn.call(...)` was an outlier next to the one-liner leaf launches it compares itself to (Open).
+  The handler is now the guard (single selected file), the helper is the launch.
+- **Named the Sushi D-Bus strings** as consts (`SUSHI_BUS`/`SUSHI_PATH`/`SUSHI_IFACE`) — matching how
+  the codebase lifts magic strings elsewhere (`DIR_ATTRS`, `RICH_ICON_PROBE`).
+- **`util::icon_for` demoted to private** — its only caller is `set_row_icon` now.
+
+Behaviour-preserving; both configs clippy-clean.
+
+---
+
 ## 2026-07-04 — Quick Look on Space, via GNOME Sushi
 
 Feedback asked for a Preview-like floating quick-look, ideally on Space. Rather than build a second
