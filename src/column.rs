@@ -38,6 +38,13 @@ const MAX_WIDTH: i32 = 900;
 #[cfg(feature = "console")]
 const RECONCILE_DELAY_MS: u64 = 250;
 
+/// Spring-loaded folders: how long a drag must hover a directory row before it opens
+/// as the next column, so you can drag *into* it to reach a deeper drop target. The
+/// row blinks (`.spring-pending`) during the wait to announce the pending open. Long
+/// enough that merely passing over a folder on the way elsewhere doesn't trip it.
+#[cfg(feature = "console")]
+const SPRING_OPEN_DELAY: Duration = Duration::from_millis(900);
+
 /// The width a column opens at on this display: roughly a quarter of a half-screen
 /// window (≈ the first monitor's width / 8), so a typical half-screen tile shows
 /// about four columns at a comfortable reading width. Computed once at startup and held —
@@ -158,6 +165,11 @@ pub struct Column {
     /// one. One pending check per column (coalesced).
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     reconcile_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+    /// Pending spring-load timer: a drag hovering a directory row arms it, and on fire
+    /// the folder opens as the next column. Cancelled when the drag leaves the row or a
+    /// drop lands. One per column (only one row is hovered at a time).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    spring_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
     /// Shared search hits — badges (matches inside a directory) + matched-file
     /// highlight; read in `bind` and on `RefreshSearch`.
     search: SharedSearch,
@@ -368,6 +380,7 @@ impl FactoryComponent for Column {
             search: init.search,
             rename_timer: Rc::new(RefCell::new(None)),
             reconcile_timer: Rc::new(RefCell::new(None)),
+            spring_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
             width: init.width,
         }
@@ -392,6 +405,8 @@ impl FactoryComponent for Column {
         let setup_dir = self.dir.clone();
         #[cfg(feature = "console")]
         let setup_timer = self.rename_timer.clone();
+        #[cfg(feature = "console")]
+        let setup_spring = self.spring_timer.clone();
         factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -653,7 +668,14 @@ impl FactoryComponent for Column {
                 let row_dst = row.clone();
                 let sender = setup_sender.clone();
                 let col_dir = setup_dir.clone();
+                let spring_drop = setup_spring.clone();
                 drop.connect_drop(move |_, value, _, _| {
+                    // A drop landed here — cancel any pending spring-open (no point
+                    // descending into the folder we just dropped onto).
+                    if let Some(id) = spring_drop.borrow_mut().take() {
+                        id.remove();
+                    }
+                    row_dst.remove_css_class("spring-pending");
                     let Ok(joined) = value.get::<String>() else {
                         return false;
                     };
@@ -676,24 +698,60 @@ impl FactoryComponent for Column {
                 });
                 // Default to move; Alt switches to copy (drives the cursor too).
                 drop.connect_motion(move |_, _, _| drop_action());
-                // Highlight a directory row while a drag hovers it.
+                // While a drag hovers a directory row: highlight it as a drop target,
+                // and spring-load it — after a short blink (`.spring-pending`), open it
+                // as the next column so the drag can descend into it toward a deeper
+                // target (macOS Finder's spring-loaded folders). Skip the folder that's
+                // already the open child: re-selecting it would collapse its column
+                // mid-drag.
                 let rows_hl = setup_rows.clone();
                 let row_hl = row.clone();
+                let spring_arm = setup_spring.clone();
+                let spring_sel = setup_selection.clone();
+                let spring_cause = setup_cause.clone();
                 drop.connect_enter(move |_, _, _| {
-                    let is_dir = rows_hl
+                    let dir_path = rows_hl
                         .borrow()
                         .iter()
                         .find(|(_, b)| *b == row_hl)
-                        .map(|(p, _)| p.is_dir())
-                        .unwrap_or(false);
-                    if is_dir {
+                        .map(|(p, _)| p.clone())
+                        .filter(|p| p.is_dir());
+                    if let Some(path) = dir_path {
                         row_hl.add_css_class("drop-target");
+                        if !selected_paths(&spring_sel).contains(&path) {
+                            row_hl.add_css_class("spring-pending");
+                            if let Some(id) = spring_arm.borrow_mut().take() {
+                                id.remove();
+                            }
+                            let arm = spring_arm.clone();
+                            let sel = spring_sel.clone();
+                            let cause = spring_cause.clone();
+                            let row_open = row_hl.clone();
+                            let id = gtk::glib::timeout_add_local_once(
+                                SPRING_OPEN_DELAY,
+                                move || {
+                                    arm.borrow_mut().take();
+                                    row_open.remove_css_class("spring-pending");
+                                    // Drive the real selection: the normal selection
+                                    // path opens the column and highlights the row,
+                                    // exactly as a click would (no duplicate open path).
+                                    cause.set(SelectionCause::User);
+                                    select_path(&sel, &path);
+                                },
+                            );
+                            *spring_arm.borrow_mut() = Some(id);
+                        }
                     }
                     drop_action()
                 });
                 let row_hl2 = row.clone();
+                let spring_leave = setup_spring.clone();
                 drop.connect_leave(move |_| {
                     row_hl2.remove_css_class("drop-target");
+                    row_hl2.remove_css_class("spring-pending");
+                    if let Some(id) = spring_leave.borrow_mut().take() {
+                        id.remove();
+                    }
                 });
                 row.add_controller(drop);
             }
@@ -1677,13 +1735,20 @@ fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<Pa
     if selected_path(selection).as_deref() == Some(want.as_path()) {
         return false;
     }
+    select_path(selection, &want)
+}
+
+/// Exclusively select the row whose path is `want` (unselecting the rest), returning
+/// whether a matching row was found. An O(n) scan over the model, so it's for the cold
+/// path only — a desired re-apply or a spring-load open, never per-frame.
+fn select_path(selection: &gtk::MultiSelection, want: &Path) -> bool {
     for i in 0..selection.n_items() {
         let path = selection
             .item(i)
             .and_downcast::<gio::FileInfo>()
             .and_then(|info| crate::util::file_of(&info))
             .and_then(|file| file.path());
-        if path.as_deref() == Some(want.as_path()) {
+        if path.as_deref() == Some(want) {
             selection.select_item(i, true);
             return true;
         }

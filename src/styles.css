@@ -115,6 +115,17 @@
     background-color: alpha(currentColor, 0.15);
 }
 
+/* Spring-loaded folders: a directory the drag is hovering blinks to announce that it
+   is about to open as the next column (so you can drag into it). The pulse rides on
+   top of the steady `.drop-target` fill above. */
+@keyframes spring-pulse {
+    0%, 100% { background-color: alpha(currentColor, 0.15); }
+    50%      { background-color: alpha(currentColor, 0.40); }
+}
+.column listview .spring-pending {
+    animation: spring-pulse 0.5s ease-in-out infinite;
+}
+
 /* Inline rename entry — compact so it sits within the row height, square to
    match the row (no rounded corners). */
 .rename-entry {

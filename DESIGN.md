@@ -274,7 +274,12 @@ the right-clicked column's dir); a move clears the held set **only once it succe
 it. The held set has a **single source of truth** (`hold_clipboard`/`clear_clipboard`), so the
 derived "is something held" flag and the cut dimming can't drift. **Drag & drop is the
 direct-manipulation twin** — drop to move, hold **Ctrl** to copy (GDK's native copy modifier, so the
-cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it). **Neither overwrites
+cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it). **A drag reaches a deep
+target by navigating, not by a special mode:** dwelling on a folder mid-drag **springs it open** as the
+next column, which is literally a click *synthesized by dwell* — it drives the same selection that a
+real click does, so there is **one** open-a-column path, not a parallel drag-only one. A short blink
+announces the pending open (dwell is invisible; the affordance must not be), and the already-open child
+is skipped so a spring can't collapse the very column you're aiming into. **Neither overwrites
 silently:** if an item would land on a same-named entry, both paste and drop first raise a modal
 Replace/Cancel dialog naming the collisions — the one confirmation we *do* keep, because the
 alternative isn't a tidier UI but lost data that undo can't bring back (a clobbered file never

@@ -415,7 +415,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Drag & drop**: drag a row (or the whole multi-selection it's in) onto a directory row
       (highlighted) to move it in, or onto a column's empty space to move into that directory. Runs as
       `mv` (P8), or **`cp -r` while holding Ctrl** (copy — GDK's native copy modifier, so the cursor
-      shows the "+"); sources already in the destination are skipped.
+      shows the "+"); sources already in the destination are skipped. **Spring-loaded folders:** hovering
+      a folder during a drag makes it **blink** and, after ~0.9 s, **open as the next column** — so you
+      can drag *into* it and keep descending toward a deep drop target without dropping first (Finder's
+      spring-loading). The already-open child is skipped (re-opening it would collapse mid-drag).
 - [x] **Open files**: double-click (or Enter) opens a file with its default handler
       (`AppInfo::launch_default_for_uri`). A *slow* single click on a selected file renames instead
       (a 400 ms delay lets a double-click win).

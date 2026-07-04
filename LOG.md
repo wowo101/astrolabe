@@ -5,6 +5,49 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Spring-loaded folders (drag-hover to open a column)
+
+**Experience that surfaced it:** dragging a file to a folder several levels deep meant dropping it in
+the parent, opening the parent, dropping again, deeper — or giving up on drag and using the terminal.
+The columns already *show* the depth; the drag couldn't *use* it. Finder solves this with
+**spring-loaded folders**: hover a folder mid-drag and it opens so you can continue into it.
+
+**Which layer gave:** the design. The principle (drag is the direct-manipulation twin of navigation;
+navigation is the shared currency, P4) already implied this — the drag just wasn't *reaching* through
+the hierarchy the way selection does. So no principle moved; we extended the design to honor one we
+already held, and recorded that in `DESIGN.md`'s DnD passage.
+
+**The load-bearing choice — reuse the click path, don't add a drag-only one.** Spring-open is
+implemented as a *synthesized click*: after the dwell, we drive the column's real `MultiSelection`
+(`select_path`, the same selector `apply_desired` uses) and let the existing selection-changed →
+`ColumnOutput::Selected` → app "open the next column" path run untouched. That means the folder also
+gets its normal selection highlight, `nav.path`/columns stay consistent, and there is exactly **one**
+open-a-column code path to reason about — no parallel drag-only opener that could drift. The
+alternative (a bespoke `SpringOpen` output that opens a column without selecting) was rejected for
+exactly that drift risk and the missing highlight.
+
+**Details that came out of the loop:**
+- **Announce the dwell.** Dwell is invisible, so a bare timer feels like a lag/glitch. The hovered
+  directory row gets a `.spring-pending` class that **blinks** (`@keyframes spring-pulse`, riding on
+  top of the steady `.drop-target` fill) for the ~0.9 s wait — the first CSS animation in the app.
+- **~0.9 s delay (`SPRING_OPEN_DELAY`).** Long enough that merely crossing a folder on the way to
+  another one doesn't trip it; short enough to feel deliberate, not stuck. "A few seconds" (the
+  request's words) felt too slow once tried.
+- **Skip the already-open child.** Re-selecting the folder that's *already* the next column collapses
+  it (that's the click-to-collapse behavior) — which would tear down the very column you're aiming
+  into. Guard: don't arm the spring when the hovered path is in the current selection.
+- **Cancel on leave and on drop.** One shared timer per column (only one row is hovered at a time);
+  leaving the row or landing a drop cancels it and clears the blink.
+
+**Scope note — no spring-*back* yet.** Finder collapses the sprung-open columns if you cancel without
+dropping; here they stay (springing is real navigation, so you simply end up where you dragged). That
+deviation is deliberate for a first pass — it needs the *experience* of living with it to decide
+whether restoring the pre-drag column stack on a cancelled drag is worth the extra drag-lifecycle
+state. Left for a later loop if it bothers in use.
+
+**Hygiene footnote:** `cargo fmt` (rustfmt 1.9.0 here) reformats the whole tree — HEAD isn't kept
+rustfmt-clean — so it was reverted; this commit hand-formats its two files to keep the diff atomic.
+
 ## 2026-07-04 — Renamed the project: space-explorer → **Astrolabe**
 
 Renamed the whole project to **Astrolabe** (an astrolabe is a navigation-and-sighting instrument — it
