@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — First-click-no-preview: harden the user-cause path + instrument (investigation)
+
+Feedback: **the first click on a file doesn't always open the preview** (a PDF in `~/Downloads`). The
+symptom matches a hazard the code already names — the `SelectChild` comment warns that a `cause` flag
+stuck on `Programmatic` makes the selection-changed handler mistake a *genuine* click for an echo and
+swallow it ("row highlights but no preview"). Every programmatic path reverts the flag synchronously,
+so I *couldn't* construct the stuck state by static reading, and reproducing an intermittent race needs
+interactive clicking I can't drive here. So rather than ship a blind fix, this does two things:
+
+1. **Harden the class at its source.** A real pointer press is unambiguously a *user* selection, so the
+   row's primary-click handler now `cause.set(User)` up front — before the ListView processes the
+   selection. Any programmatic path that (somehow) left the flag on `Programmatic` can no longer cause
+   the next genuine click to be swallowed. Principled and harmless (a press *is* a user cause); it
+   closes the whole echo-swallow class whether or not it was the trigger.
+2. **Instrument the handoff.** `tracing::debug!` at the column's file-`Selected` emit (and the echo-swallow
+   branch) and at the preview's `render` start + stale-discard — so a recurrence is diagnosable from
+   `RUST_LOG=space_explorer=debug` (the treemap-placement precedent) instead of guesswork. The other
+   live suspect is the PDF render-generation guard discarding the first render; the trace will show
+   which (a swallowed `Selected` vs. a discarded render) if it recurs.
+
+Honest status: **not confirmed fixed** — needs a hands-on check of the PDF-in-`~/Downloads` case, and
+the trace to pin it if it still happens. Both configs clippy-clean.
+
+---
+
 ## 2026-07-04 — Column resize: 1:1 drag and a real fit measurement
 
 Two column-width complaints from the feedback.

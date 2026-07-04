@@ -391,6 +391,7 @@ impl Preview {
         // Invalidate any in-flight off-thread render (a previous PDF): its
         // completion handler compares this against the value it captured.
         self.render_gen.set(self.render_gen.get().wrapping_add(1));
+        tracing::debug!(path = ?file.path(), gen = self.render_gen.get(), "preview render");
 
         let info = file
             .query_info(
@@ -473,6 +474,7 @@ impl Preview {
                     let pixels = handle.await.ok().flatten();
                     // Superseded by a newer selection → discard.
                     if render_gen.get() != gen {
+                        tracing::debug!(gen, now = render_gen.get(), "pdf render discarded (stale)");
                         return;
                     }
                     match pixels {

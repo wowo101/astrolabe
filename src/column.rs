@@ -356,6 +356,7 @@ impl FactoryComponent for Column {
         let setup_scrolling = self.scrolling.clone();
         let setup_selection = self.selection.clone();
         let setup_index = self.index.clone();
+        let setup_cause = self.cause.clone();
         #[cfg(feature = "console")]
         let setup_dir = self.dir.clone();
         #[cfg(feature = "console")]
@@ -501,6 +502,7 @@ impl FactoryComponent for Column {
                 let sender = setup_sender.clone();
                 let selection = setup_selection.clone();
                 let index = setup_index.clone();
+                let cause = setup_cause.clone();
                 #[cfg(feature = "console")]
                 let timer = setup_timer.clone();
                 let row_ref = row.clone();
@@ -508,6 +510,14 @@ impl FactoryComponent for Column {
                 click.set_button(gtk::gdk::BUTTON_PRIMARY);
                 click.set_propagation_phase(gtk::PropagationPhase::Capture);
                 click.connect_pressed(move |gesture, _, _, _| {
+                    // A real pointer press is unambiguously a *user* selection — assert
+                    // it at the source. Otherwise, if any programmatic path (a coalesced
+                    // reselect, a map/result-driven select) left `cause` on
+                    // `Programmatic`, the ensuing selection-changed would mistake this
+                    // genuine click for an echo and swallow it — the row highlights but
+                    // the preview never opens (the intermittent "first click does
+                    // nothing"). Resetting here closes that whole class.
+                    cause.set(SelectionCause::User);
                     let pass = || gesture.set_state(gtk::EventSequenceState::Denied);
                     // Modifiers build/extend a set (P6) — never collapse.
                     let mods = gesture.current_event_state();
@@ -1042,6 +1052,7 @@ impl FactoryComponent for Column {
                             && path.as_deref() == want.as_deref()
                     };
                     if echo {
+                        tracing::debug!(?path, "selection echo swallowed (no preview)");
                         return;
                     }
 

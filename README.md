@@ -162,9 +162,11 @@ a polkit **authentication agent** running in the session to show its prompt.
   parse a few inputs (`cd`, search). Self-contained and tested.
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
   file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
-  (`desired` + `SelectionCause`), and a **deferred** missed-event reconcile (re-check the on-disk count
-  a beat later, so an *in-flight* monitor event isn't mistaken for a dropped one — otherwise a
-  just-moved file double-adds or the column scrolls to top). Row highlights (selection / hover / drop /
+  (`desired` + `SelectionCause`; a real pointer press asserts a *user* selection, so a lingering
+  programmatic-select flag can't swallow it — the "click highlights but no preview" guard), and a
+  **deferred** missed-event reconcile (re-check the on-disk count a beat later, so an *in-flight*
+  monitor event isn't mistaken for a dropped one — otherwise a just-moved file double-adds or the
+  column scrolls to top). Row highlights (selection / hover / drop /
   search) are **full-width bars** edge-to-edge between the column borders: the horizontal inset lives on
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
 - `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
