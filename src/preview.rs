@@ -105,6 +105,14 @@ impl SimpleComponent for Preview {
         // Fill the pane vertically (in the treemap build the preview is the whole
         // bottom pane, not a short column strip).
         stack.set_vexpand(true);
+        // Measure only the *visible* page, not the tallest of all pages. Otherwise the
+        // stack's minimum height is the loading/icon page's (~a metadata panel's worth)
+        // even while showing a scrollable text/image page that could shrink to nothing —
+        // and that floor is what stops the bottom pane collapsing flat (it leaves the
+        // metadata + a slice of the preview). The scrollable pages then reach 0, so the
+        // pane collapses to the seam like the map does. (Expanded height is set by the
+        // split, so this doesn't change the open layout.)
+        stack.set_vhomogeneous(false);
 
         // Image page: the picture in a scroller so it can pan when pinch-zoomed.
         let picture = gtk::Picture::new();

@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Bottom pane collapses flat when showing the file preview
+
+Feedback: collapsing the bottom pane while a **file** was selected didn't collapse fully — it left the
+metadata panel and a slice of the preview. (With a *directory* selected — the map — it collapsed
+cleanly.) Same seam/split machinery for both, so the difference was the content's *minimum height*.
+
+Cause: the preview's content **stack** (image / text / pdf / icon / loading pages) is
+`vhomogeneous` by default, so it always requests the height of its **tallest** page — the loading/icon
+page, roughly a metadata panel's worth — even while showing a scrollable text/image page that could
+shrink to nothing. The collapse slides the split to the seam but `shrink_end_child(false)` (which keeps
+the seam from being clipped) stops it at that minimum, so the floor's worth of preview stayed on
+screen. The map area has no such floor (a custom widget measuring to 0), which is why *it* collapsed
+flat. Fix: `stack.set_vhomogeneous(false)` — measure the *visible* page only, so a scrollable preview
+reaches 0 and the pane collapses to the seam like the map. Expanded height is set by the split, so the
+open layout is unchanged. One line; both configs clippy-clean. (An unpreviewable file showing the icon
+page still has that page's small min — a minor residual, not the reported case.)
+
+---
+
 ## 2026-07-04 — Post-review cleanups (feature batch)
 
 Two independent reviews over the feature commits (plocate search, the earlier post-review cleanups,
