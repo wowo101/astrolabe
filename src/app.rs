@@ -21,7 +21,7 @@ use relm4::prelude::*;
 
 #[cfg(feature = "console")]
 use crate::actions::*;
-use crate::column::{Column, ColumnInit, ColumnInput, ColumnOutput};
+use crate::column::{Column, ColumnInit, ColumnInput, ColumnOutput, SortMode};
 use crate::preview::{Preview, PreviewMsg};
 
 /// The navigator's location and the single source of truth for "where am I":
@@ -146,6 +146,8 @@ pub struct App {
     /// The show-hidden eye toggle, so a navigation into a hidden path can switch it
     /// on (and keep the button in sync). `None` until the header is built.
     show_hidden_toggle: Option<gtk::ToggleButton>,
+    /// Shared with every column's sorter — one switch re-sorts them all.
+    sort_mode: Rc<Cell<SortMode>>,
     /// Shared with every column: whether a copy/move set is held (the context
     /// menu shows Paste only when it is).
     clipboard_held: Rc<Cell<bool>>,
@@ -238,6 +240,10 @@ pub enum AppMsg {
     NavigateTo(PathBuf),
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
+    /// Change the sort mode (re-sorts every column). The switch is in the console
+    /// build's action bar.
+    #[cfg(feature = "console")]
+    SetSort(SortMode),
     /// The shell reported a new working directory (terminal → navigator).
     #[cfg(feature = "terminal")]
     TerminalCd(PathBuf),
@@ -487,6 +493,7 @@ impl App {
                     show_hidden: self.show_hidden.clone(),
                     clipboard_held: self.clipboard_held.clone(),
                     search: self.search_hits.clone(),
+                    sort_mode: self.sort_mode.clone(),
                     width: self.default_col_width,
                 });
                 self.nav.path.push(dir.clone());
@@ -1480,6 +1487,7 @@ impl SimpleComponent for App {
             // automatically when a navigation target lives under a dot-directory.
             show_hidden: Rc::new(Cell::new(false)),
             show_hidden_toggle: None,
+            sort_mode: Rc::new(Cell::new(SortMode::default())),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
             terminal,
@@ -1510,6 +1518,7 @@ impl SimpleComponent for App {
             show_hidden,
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
+            sort_mode: model.sort_mode.clone(),
             width: model.default_col_width,
         });
 
@@ -1597,6 +1606,48 @@ impl SimpleComponent for App {
             clip_label.add_css_class("action-clip");
             clip_label.set_visible(false);
 
+            // Sort switch — a menu button (radio popover) in the view section, next to
+            // show-hidden: name (default) / type / date / size, re-sorting every column.
+            let sort_button = gtk::MenuButton::new();
+            sort_button.set_icon_name("view-sort-descending-symbolic");
+            sort_button.add_css_class("flat");
+            sort_button.set_cursor_from_name(Some("pointer"));
+            sort_button.set_tooltip_text(Some("Sort order"));
+            {
+                let popover = gtk::Popover::new();
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                let mut group: Option<gtk::CheckButton> = None;
+                for (label, mode) in [
+                    ("Name", SortMode::Name),
+                    ("Type", SortMode::Type),
+                    ("Date modified", SortMode::Date),
+                    ("Size", SortMode::Size),
+                ] {
+                    let item = gtk::CheckButton::with_label(label);
+                    if let Some(g) = &group {
+                        item.set_group(Some(g));
+                    }
+                    item.set_active(mode == SortMode::default());
+                    {
+                        let input = sender.input_sender().clone();
+                        let popover = popover.clone();
+                        item.connect_toggled(move |b| {
+                            // Radios fire twice (old off, new on) — act on the new one.
+                            if b.is_active() {
+                                let _ = input.send(AppMsg::SetSort(mode));
+                                popover.popdown();
+                            }
+                        });
+                    }
+                    list.append(&item);
+                    if group.is_none() {
+                        group = Some(item);
+                    }
+                }
+                popover.set_child(Some(&list));
+                sort_button.set_popover(Some(&popover));
+            }
+
             // Show-hidden lives at the end of the action bar (after a separator) —
             // it's a content option that acts on everything below, like the rest.
             let show_hidden = gtk::ToggleButton::new();
@@ -1632,6 +1683,7 @@ impl SimpleComponent for App {
             action_bar.append(&cut);
             action_bar.append(&paste);
             action_bar.append(&sep());
+            action_bar.append(&sort_button);
             action_bar.append(&show_hidden);
             action_bar.append(&clip_label);
 
@@ -1977,6 +2029,7 @@ impl SimpleComponent for App {
                             show_hidden: self.show_hidden.clone(),
                             clipboard_held: self.clipboard_held.clone(),
                             search: self.search_hits.clone(),
+                            sort_mode: self.sort_mode.clone(),
                             width: self.default_col_width,
                         });
                     }
@@ -2102,6 +2155,15 @@ impl SimpleComponent for App {
                 self.show_hidden.set(show);
                 for i in 0..self.columns.len() {
                     self.columns.send(i, ColumnInput::RefreshFilter);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SetSort(mode) => {
+                if self.sort_mode.replace(mode) != mode {
+                    for i in 0..self.columns.len() {
+                        self.columns.send(i, ColumnInput::Resort);
+                    }
                 }
             }
 

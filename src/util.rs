@@ -17,7 +17,7 @@ use relm4::gtk::{self, gio, prelude::*};
 /// of a working link is its *target's* (so a link to a dir is drillable); a link
 /// whose type reports back as `symbolic-link` is **broken** (target unresolvable).
 pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::type,\
-standard::is-hidden,standard::fast-content-type,standard::size,access::can-write,\
+standard::is-hidden,standard::fast-content-type,standard::size,time::modified,access::can-write,\
 standard::is-symlink,standard::symlink-target";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it

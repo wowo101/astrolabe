@@ -205,8 +205,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
 - [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
       default** (revealed by the eye toggle, and automatically when you navigate into a
-      dot-directory), and **dimmed** when shown (the toggle is the future home for sorting
-      options). Selection
+      dot-directory), and **dimmed** when shown. A **sort switch** in the view section of the action
+      bar orders every column by **Name** (default), **Type** (extension), **Date modified** (newest
+      first), or **Size** (largest first) — folders always first, sorted among themselves by the same
+      key. Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
 - [x] **Symlinks** are marked: the name is **italic** with the target in a tooltip (`→ target`),
@@ -362,13 +364,14 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation).
       Mostly the buttons that act on a **set**: `back forward │ undo redo │ new-folder trash compress │
-      copy cut paste │ show-hidden` — **rename** (single item) lives in the context menu instead, while
+      copy cut paste │ sort show-hidden` — **rename** (single item) lives in the context menu instead, while
       **new-folder** (acts on the current dir) leads the object group. Its icon buttons are one step
       smaller than default header buttons. Back/forward
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
-      **show-hidden** eye toggle (after a separator). The **log show/hide** lives on the console's
+      view section (after a separator): a **sort** menu (Name / Type / Date modified / Size, a radio
+      popover) and the **show-hidden** eye toggle. The **log show/hide** lives on the console's
       **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):

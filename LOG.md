@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Four-way sort switch (name / type / date / size)
+
+Requested: sort by name (default), type/extension, date, or size, from a switch in the view section of
+the action bar. Built it on the exact machinery the show-hidden toggle already uses, so it stays
+coherent rather than a parallel system:
+
+- **Shared `SortMode`** (`Name`/`Type`/`Date`/`Size`) on `App` as an `Rc<Cell>`, threaded into every
+  `ColumnInit` (like the show-hidden flag). Each column's `CustomSorter` closure reads it; on a switch
+  the app sets the cell and broadcasts `Resort`, and each column calls `sorter.changed(Different)` —
+  the sort mirror of `RefreshFilter`. One switch re-sorts every open column in place (no rebuild).
+- **Keys:** folders always first (in every mode, sorted among themselves by the key); among peers —
+  Name = case-insensitive A→Z; Type = extension then name; **Date = `time::modified`, newest first**
+  (added `time::modified` to `DIR_ATTRS` — cheap, from the lstat the enumerator already does); **Size =
+  `standard::size`, largest first**. ("Date" is modified time — the reliable Linux equivalent of
+  "date added," which isn't a real filesystem concept here.)
+- **UI:** a `MenuButton` with a sort icon + a radio `Popover` (Name / Type / Date modified / Size),
+  dimmed-at-rest like the rest of the view chrome, next to show-hidden. Console-only (that's where the
+  action bar lives); other builds sort by the default Name — so `SetSort`/`Resort`/the non-Name
+  `SortMode` variants are `#[cfg(feature = "console")]`-gated (or `allow(dead_code)`), and the `sorter`
+  field carries the same `not(console)` allowance as `directory_list`.
+
+Session-only (default Name), like show-hidden — no persistence yet. All four configs clippy-clean; 32
+tests pass; smoke-launched.
+
+---
+
 ## 2026-07-04 — Bottom pane collapses flat when showing the file preview
 
 Feedback: collapsing the bottom pane while a **file** was selected didn't collapse fully — it left the

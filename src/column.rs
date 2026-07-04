@@ -68,6 +68,25 @@ pub struct SearchHits {
 /// reads it when binding/refreshing rows).
 pub type SharedSearch = Rc<RefCell<SearchHits>>;
 
+/// How rows are ordered within a column. Folders always sort before files (in every
+/// mode); the mode decides the key among peers. Shared across all columns via an
+/// `Rc<Cell>` (like the show-hidden flag), so one switch re-sorts them all.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+// The switch that picks a non-default mode is console-only; other builds always
+// sort by Name, so the other variants read as dead there.
+#[cfg_attr(not(feature = "console"), allow(dead_code))]
+pub enum SortMode {
+    /// Case-insensitive name, A→Z (the default).
+    #[default]
+    Name,
+    /// By extension (then name) — groups like file types together.
+    Type,
+    /// By modification time, newest first.
+    Date,
+    /// By size, largest first.
+    Size,
+}
+
 /// What a column needs to display a directory: the directory itself and the
 /// shared "show hidden files" flag (so the filter reacts to the global toggle).
 pub struct ColumnInit {
@@ -78,6 +97,8 @@ pub struct ColumnInit {
     pub clipboard_held: Rc<Cell<bool>>,
     /// Shared search hits (badges + match highlight); empty when no search.
     pub search: SharedSearch,
+    /// Shared sort mode — the column's sorter reads it, and a `Resort` re-applies it.
+    pub sort_mode: Rc<Cell<SortMode>>,
     /// The width this column opens at (see `App::default_col_width`). Sticky: only
     /// a manual drag/double-click on the handle changes it afterward.
     pub width: i32,
@@ -96,6 +117,11 @@ enum SelectionCause {
 pub struct Column {
     selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
+    /// The row comparator (reads the shared `SortMode`); a `Resort` calls
+    /// `changed()` on it so the switch re-sorts every column in place. (The switch is
+    /// console-only; the sorter still sorts by the default in other builds.)
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    sorter: gtk::Sorter,
     /// The backing directory model (under the filter/sort/selection chain), kept so
     /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
     /// change (see `ReconcileIfStale`).
@@ -156,6 +182,9 @@ pub enum ColumnInput {
     GrabFocus,
     /// Re-evaluate the hidden-files filter (the global toggle changed).
     RefreshFilter,
+    /// Re-sort the column (the shared `SortMode` changed). The switch is console-only.
+    #[cfg(feature = "console")]
+    Resort,
     /// After a mutating action, re-enumerate *if* the model still shows a file that
     /// no longer exists on disk — i.e. a file monitor missed the change. A no-op
     /// (no flicker) when the monitor already updated. Console-only (actions are).
@@ -315,7 +344,8 @@ impl FactoryComponent for Column {
         });
         let filter_model =
             gtk::FilterListModel::new(Some(directory_list.clone()), Some(filter.clone()));
-        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(file_sorter()));
+        let sorter = file_sorter(init.sort_mode.clone());
+        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(sorter.clone()));
         // Multi-selection so Ctrl/Shift-click can build a set; a plain click
         // still selects one (unselecting the rest) — see the selection handler.
         let selection = gtk::MultiSelection::new(Some(sort_model));
@@ -323,6 +353,7 @@ impl FactoryComponent for Column {
         Column {
             selection,
             filter,
+            sorter,
             directory_list,
             dir: init.dir.path().unwrap_or_default(),
             index: index.clone(),
@@ -1234,6 +1265,10 @@ impl FactoryComponent for Column {
             ColumnInput::RefreshFilter => {
                 self.filter.changed(gtk::FilterChange::Different);
             }
+            #[cfg(feature = "console")]
+            ColumnInput::Resort => {
+                self.sorter.changed(gtk::SorterChange::Different);
+            }
             // Belt-and-suspenders for a *missed* file-monitor event: if the entry
             // count on disk differs from the model's, the monitor may have dropped a
             // change (add or remove). But an event can also arrive a beat *after* the
@@ -1822,21 +1857,49 @@ fn header_text(c: HeaderCounts) -> String {
 }
 
 /// Directories first, then case-insensitive by display name.
-fn file_sorter() -> gtk::Sorter {
-    gtk::CustomSorter::new(|a, b| {
+/// The lowercased extension of a filename (empty when there's none) — the key for
+/// `SortMode::Type`.
+fn ext_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+/// The column's row comparator. Folders always precede files (every mode); among
+/// peers, the shared `mode` picks the key — so re-sorting on a mode change is just
+/// `sorter.changed()` (the closure reads the new `mode`).
+fn file_sorter(mode: Rc<Cell<SortMode>>) -> gtk::Sorter {
+    gtk::CustomSorter::new(move |a, b| {
         let a = a.downcast_ref::<gio::FileInfo>().unwrap();
         let b = b.downcast_ref::<gio::FileInfo>().unwrap();
-        let a_dir = crate::util::is_dir(a);
-        let b_dir = crate::util::is_dir(b);
-        match (a_dir, b_dir) {
-            (true, false) => gtk::Ordering::Smaller,
-            (false, true) => gtk::Ordering::Larger,
-            _ => a
-                .display_name()
+        // Folders first, in every mode.
+        match (crate::util::is_dir(a), crate::util::is_dir(b)) {
+            (true, false) => return gtk::Ordering::Smaller,
+            (false, true) => return gtk::Ordering::Larger,
+            _ => {}
+        }
+        // Name is the key for `Name` and the tiebreaker for the others.
+        let by_name = || {
+            a.display_name()
                 .to_lowercase()
                 .cmp(&b.display_name().to_lowercase())
-                .into(),
-        }
+        };
+        let ord = match mode.get() {
+            SortMode::Name => by_name(),
+            SortMode::Type => ext_of(&a.display_name())
+                .cmp(&ext_of(&b.display_name()))
+                .then_with(by_name),
+            // Newest first.
+            SortMode::Date => b
+                .attribute_uint64("time::modified")
+                .cmp(&a.attribute_uint64("time::modified"))
+                .then_with(by_name),
+            // Largest first.
+            SortMode::Size => b.size().cmp(&a.size()).then_with(by_name),
+        };
+        ord.into()
     })
     .upcast()
 }
