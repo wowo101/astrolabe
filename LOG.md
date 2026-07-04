@@ -38,8 +38,10 @@ Now reliably opens at 50% (measured across frames).
 header" — the single line that always names whatever the bottom pane is about. Recorded in `DESIGN.md`;
 it's also *why* the flat-collapse fix mattered (the seam **is** the collapsed state, so no sliver may
 sit under it). The detailed metadata (type, dates) stays in the floating panel — the seam carries only
-the identity worth showing at all times. Open question left for the *experience* pass: with the seam
-now naming the file, the floating panel's name+size row is redundant; slim it if it reads double.
+the identity worth showing at all times. Follow-up (same day, next commit): confirmed in use that the
+seam + the floating panel's own name/size read double, so **dropped Name and Size from the floating
+panel** — it now carries only link target, type, and dates. The seam owns identity; the panel owns
+detail.
 
 ## 2026-07-04 — Collapse the preview pane *fully* flat (the metadata-sliver leak)
 

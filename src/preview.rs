@@ -597,11 +597,9 @@ impl Preview {
             self.meta.remove(&child);
         }
 
-        let name = info
-            .map(|i| i.display_name().to_string())
-            .or_else(|| file.basename().map(|b| b.to_string_lossy().into_owned()))
-            .unwrap_or_default();
-        add_meta_row(&self.meta, "Name", &name);
+        // Name and size aren't shown here — the always-visible seam bar carries the
+        // subject's name + size (see app::show_map_pane / set_header_file); this panel
+        // holds only the detail that seam can't: link target, type, and dates.
 
         // If this is a symlink, show where it points. The render query follows the
         // link (so its `info` describes the target), so lstat it separately
@@ -624,11 +622,6 @@ impl Preview {
             if let Some(ct) = info.content_type() {
                 add_meta_row(&self.meta, "Type", &ct);
             }
-            add_meta_row(
-                &self.meta,
-                "Size",
-                &crate::util::format_size(info.size().max(0) as u64),
-            );
             if let Some(dt) = info.creation_date_time() {
                 if let Ok(s) = dt.format("%Y-%m-%d %H:%M") {
                     add_meta_row(&self.meta, "Created", &s);
