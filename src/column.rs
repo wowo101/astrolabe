@@ -172,7 +172,7 @@ pub struct Column {
     width: i32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ColumnInput {
     /// Move the selection by a delta (keyboard up/down); emits a selection.
     MoveSelection(i32),

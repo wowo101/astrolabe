@@ -454,9 +454,7 @@ impl App {
             return;
         }
         self.show_hidden.set(true);
-        for i in 0..self.columns.len() {
-            self.columns.send(i, ColumnInput::RefreshFilter);
-        }
+        self.broadcast(ColumnInput::RefreshFilter);
         // Keep the eye toggle in sync (its handler re-applies SetShowHidden, which is
         // idempotent with what we just did).
         if let Some(t) = &self.show_hidden_toggle {
@@ -534,6 +532,15 @@ impl App {
     fn reveal_deepest_column(&self) {
         if let Some(adj) = &self.columns_hadj {
             crate::util::scroll_to_end(adj);
+        }
+    }
+
+    /// Send the same input to every column — for a view-option change that touches
+    /// them all (hidden-files filter, sort, search marks, cut dimming). Conditional
+    /// per-column sends (e.g. the stale reconcile) don't use this.
+    fn broadcast(&self, input: ColumnInput) {
+        for i in 0..self.columns.len() {
+            self.columns.send(i, input.clone());
         }
     }
 
@@ -826,9 +833,7 @@ impl App {
     /// Re-apply search badges/highlight to every column's realized rows.
     #[cfg(feature = "console")]
     fn refresh_search_marks(&self) {
-        for i in 0..self.columns.len() {
-            self.columns.send(i, ColumnInput::RefreshSearch);
-        }
+        self.broadcast(ColumnInput::RefreshSearch);
     }
 
     /// Open the log layer (idempotent). `set_history_visible` also flips the prompt
@@ -842,9 +847,7 @@ impl App {
     /// pasted or cancelled. An empty set clears the dimming.
     #[cfg(feature = "console")]
     fn broadcast_cut(&self, paths: Vec<PathBuf>) {
-        for i in 0..self.columns.len() {
-            self.columns.send(i, ColumnInput::SetCut(paths.clone()));
-        }
+        self.broadcast(ColumnInput::SetCut(paths));
     }
 
     /// Hold a set for copy/move — the single place clipboard state is set, so the
@@ -2153,17 +2156,13 @@ impl SimpleComponent for App {
 
             AppMsg::SetShowHidden(show) => {
                 self.show_hidden.set(show);
-                for i in 0..self.columns.len() {
-                    self.columns.send(i, ColumnInput::RefreshFilter);
-                }
+                self.broadcast(ColumnInput::RefreshFilter);
             }
 
             #[cfg(feature = "console")]
             AppMsg::SetSort(mode) => {
                 if self.sort_mode.replace(mode) != mode {
-                    for i in 0..self.columns.len() {
-                        self.columns.send(i, ColumnInput::Resort);
-                    }
+                    self.broadcast(ColumnInput::Resort);
                 }
             }
 

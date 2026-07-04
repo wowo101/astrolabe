@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Post-review cleanup: a `broadcast` helper for per-column sends
+
+Two independent reviews over the sort switch + collapse fix + the quick-look cleanup found **no
+correctness bugs** (all four configs clean under `-D warnings`; the reviewers verified the sort
+directions, the radio-group wiring, the same-sorter-re-sorts chain, the `vhomogeneous` reasoning, and
+the cfg-gating). The one worthwhile follow-up: the sort switch made
+`for i in 0..self.columns.len() { self.columns.send(i, ColumnInput::X) }` appear a third time, so it
+crossed the rule of three. Extracted `App::broadcast(input)` (a same-input send to every column) and
+folded the five unconditional broadcasts through it — the hidden-files filter (×2), search-mark
+refresh, cut dimming, and sort — leaving the *conditional* per-column send (the stale reconcile) inline
+where it belongs. Needed `#[derive(Clone)]` on `ColumnInput` (all-Clone payloads) so the helper can
+send a copy per column. The reviewers' explicit advice to *not* merge the `SetShowHidden`/`SetSort`
+handlers or the `RefreshFilter`/`Resort` inputs was followed — those dispatch to different GTK objects
+and the sort's no-op guard is a correct asymmetry. Behaviour-preserving; 32 tests pass.
+
+---
+
 ## 2026-07-04 — Four-way sort switch (name / type / date / size)
 
 Requested: sort by name (default), type/extension, date, or size, from a switch in the view section of
