@@ -119,6 +119,14 @@ preview + metadata). They're the same question answered for the two kinds of thi
 so they share one pane and swap with the selection. This also keeps the **columns free of
 file-preview chrome** — a file is no longer a half-column of metadata; it's the pane's subject.
 
+**The seam bar names that subject, and is the one always-visible line.** Whatever the pane shows —
+a directory (map), a file (preview), or a multi-selection — the seam states its name and size/count.
+So a single line serves two jobs: the **header** of the pane when open, and a **status line** when
+collapsed (the pane area slides to zero under it). That's why collapsing must land *flat on the seam*
+(no metadata sliver — see `LOG.md`): the seam *is* the collapsed state, not a remnant of it. The
+detailed metadata (type, dates) stays as the preview's floating panel; the seam carries only the
+identity (name + size/count) that's worth keeping on screen at all times.
+
 **Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item
 fails — a big sibling crowds the highlighted small one to invisibility. A *nested* window of
 several levels was tried and dropped (too many levels open at once, and it reads as clutter).

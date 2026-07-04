@@ -655,6 +655,10 @@ impl App {
             stack.set_visible_child_name("map");
         }
         self.treemap.set_selection(Vec::new(), None);
+        // The map (a directory) is the subject again — release the seam header from any
+        // pinned file/selection subject so it tracks the framed dir. (A multi-selection
+        // re-pins it right after, with its count·size summary.)
+        self.treemap.unpin_header();
         self.refresh_treemap();
     }
 
@@ -1783,13 +1787,20 @@ impl SimpleComponent for App {
             widgets.outer.append(&split);
             model.split = Some(split);
 
-            // Map on by default — balance the split once it's allocated.
+            // Map on by default — balance the split at ~half on its first real
+            // allocation. A one-shot idle can fire *before* the window is allocated
+            // (height 0), leaving the divider at the Paned's default — and since the map
+            // area requests almost no height, that default collapses the bottom pane
+            // ("collapsed by default"). A tick callback retries each frame until the
+            // split has a height, sets the 50% split once, then stops.
             if let Some(split) = &model.split {
-                let split = split.clone();
-                relm4::gtk::glib::idle_add_local_once(move || {
+                split.add_tick_callback(|split, _| {
                     let h = split.height();
                     if h > 0 {
                         split.set_position((h as f64 * 0.5) as i32);
+                        relm4::gtk::glib::ControlFlow::Break
+                    } else {
+                        relm4::gtk::glib::ControlFlow::Continue
                     }
                 });
             }
@@ -2078,6 +2089,21 @@ impl SimpleComponent for App {
                     self.show_map_pane();
                 } else {
                     self.show_preview_pane();
+                    // The seam header becomes the preview's header — the file's name +
+                    // size — so it reads as a status line when the pane is collapsed.
+                    let name = file
+                        .basename()
+                        .map(|b| b.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let size = file
+                        .query_info(
+                            "standard::size",
+                            gio::FileQueryInfoFlags::NONE,
+                            gio::Cancellable::NONE,
+                        )
+                        .map(|i| i.size().max(0) as u64)
+                        .unwrap_or(0);
+                    self.treemap.set_header_file(&name, size);
                 }
             }
 
@@ -2112,6 +2138,9 @@ impl SimpleComponent for App {
                     self.show_map_pane(); // frames the set's dir; clears prior selection
                     let summary = format!("{count} items · {}", crate::util::format_size(total_size));
                     self.treemap.set_selection(paths, Some(summary));
+                    // The seam header becomes the set's summary (count + total size) — so
+                    // the always-visible bar headers the selection, collapsed or not.
+                    self.treemap.set_header_summary(count, total_size);
                 }
                 #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
                 {

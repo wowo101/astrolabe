@@ -5,6 +5,42 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-05 — The seam bar as the subject header (+ open-at-half by default)
+
+Two reports after the collapse fix: the bottom bar looked "completely gone when collapsed," and the
+pane "seemed collapsed by default." Both turned out to be different bugs than they sounded — found by
+**measuring**, since a native-Wayland GTK4 window can't be screenshotted under Niri (no `grim`, and
+`import` grabs a black GPU buffer). Instrumented the widgets and read allocations under the X11 backend.
+
+**"Completely gone" was wrong content, not missing geometry.** The seam is always ~28px and visible
+(measured). The real problem: the seam only ever showed the *framed directory* — selecting a file
+never changed it — while the thing that *did* show the file's name/size was the floating metadata
+panel, which the previous fix (correctly) hides on collapse. So collapsing a file preview left a seam
+naming the parent dir, and the file's identity vanished. The fix is to make the seam name **the bottom
+pane's subject**: a file → name + size, a multi-selection → "N items · total", a directory → its
+name + size (as before). One always-visible line that is the pane's *header* open and its *status
+line* collapsed.
+
+Guarding it needed a **pin flag** on the treemap: `set_header_file`/`set_header_summary` pin the seam
+to the selection, and the directory-tracking writes (`frame_label`, `show`, and the async `du`
+completion) skip while pinned — otherwise a background `du` finishing for the parent dir would clobber
+the file header a beat later. `show_map_pane` unpins (the map/dir is the subject again). Verified live
+(xdotool under X11): the seam re-titles on every selection.
+
+**"Collapsed by default" was a lost race.** The "map on by default" setter was a one-shot
+`idle_add_local_once`, which fires *before* the window is allocated (measured `height == 0`), so it
+never set the 50% split. And since the map area requests **~8px** of height (measured), the Paned's
+untouched default hands the bottom pane almost nothing — collapsed. Replaced the idle with an
+`add_tick_callback` that retries each frame until the split has a height, sets ~half once, then stops.
+Now reliably opens at 50% (measured across frames).
+
+**Which layer gave:** a principle sharpened. The seam went from "the map's dir label" to "the *subject*
+header" — the single line that always names whatever the bottom pane is about. Recorded in `DESIGN.md`;
+it's also *why* the flat-collapse fix mattered (the seam **is** the collapsed state, so no sliver may
+sit under it). The detailed metadata (type, dates) stays in the floating panel — the seam carries only
+the identity worth showing at all times. Open question left for the *experience* pass: with the seam
+now naming the file, the floating panel's name+size row is redundant; slim it if it reads double.
+
 ## 2026-07-04 — Collapse the preview pane *fully* flat (the metadata-sliver leak)
 
 The 2026-07-04 "collapse flat" fix (below) only fixed the **text** page; collapsing with an image or a

@@ -274,10 +274,13 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] Navigation history: **back/forward** buttons (in the actions bar — see Phase 6).
 - [x] **Treemap** of disk usage (`treemap` feature, `mise run run-map`): a third, co-visible pane
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
-      once**. Its **seam bar** (the framed dir's name + size) is **always visible** and carries an
-      **expand/collapse toggle** (▸ collapsed / ▼ open) — collapsing hides just the pane area below it
-      (the map, or the file preview when a file is selected — both collapse flat to the seam), so the
-      toggle stays reachable; the seam name keeps tracking the current dir even when collapsed.
+      once** (the split opens at ~half on first allocation). Its **seam bar** is **always visible** and
+      names the bottom pane's **current subject** — the framed **directory** (name + size), a selected
+      **file** (name + size), or a **multi-selection** (N items + total) — so it doubles as the preview's
+      header when expanded and a status line when collapsed. It carries an **expand/collapse toggle**
+      (▸ collapsed / ▼ open) — collapsing hides just the pane area below it (the map, or the file preview
+      when a file is selected — both collapse flat to the seam), so the toggle stays reachable; the seam
+      keeps naming the current subject even when collapsed.
       A **zoomable single-level** map: the current directory (named in the seam) + its
       children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal

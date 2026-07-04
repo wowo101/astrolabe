@@ -369,6 +369,11 @@ pub struct Treemap {
     /// The directory currently being sized off-thread — so a re-entrant `show`
     /// for the same dir doesn't spawn a second walk of the whole subtree.
     computing: Rc<RefCell<Option<PathBuf>>>,
+    /// The seam header is **pinned** to a file/selection subject (name + size/count)
+    /// rather than the framed directory — set when a file or multi-selection is the
+    /// current subject, so the dir-tracking writes (`frame_label`, `show`, and the
+    /// async `du` completion) don't clobber it. Cleared by [`unpin_header`].
+    pinned: Rc<Cell<bool>>,
 }
 
 impl Treemap {
@@ -513,7 +518,29 @@ impl Treemap {
             counts: Rc::new(RefCell::new(HashMap::new())),
             generation: Rc::new(Cell::new(0)),
             computing: Rc::new(RefCell::new(None)),
+            pinned: Rc::new(Cell::new(false)),
         }
+    }
+
+    /// Pin the seam header to a **single file** subject — its name + size — so the bar
+    /// headers the preview (and reads as a status line when collapsed) instead of the
+    /// framed directory. Suppresses the dir-tracking writes until [`unpin_header`].
+    pub fn set_header_file(&self, name: &str, size: u64) {
+        self.pinned.set(true);
+        set_header_markup(&self.header, name, &crate::util::format_size(size));
+    }
+
+    /// Pin the seam header to a **multi-selection** subject — "N items" + total size.
+    pub fn set_header_summary(&self, count: usize, total: u64) {
+        self.pinned.set(true);
+        let items = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
+        set_header_markup(&self.header, &items, &crate::util::format_size(total));
+    }
+
+    /// Release the header back to tracking the framed directory (the map is the subject
+    /// again — a directory selection or a deselect). The next dir write repaints it.
+    pub fn unpin_header(&self) {
+        self.pinned.set(false);
     }
 
     /// Hand out the header label and the map area, so the app can host the **header
@@ -531,7 +558,9 @@ impl Treemap {
         let total = build_children(dir, &self.sizes.borrow(), None)
             .ok()
             .map(|c| c.iter().map(|n| n.size as u64).sum());
-        write_header(&self.header, dir, total, false);
+        if !self.pinned.get() {
+            write_header(&self.header, dir, total, false);
+        }
         *self.current.borrow_mut() = Some(dir.to_path_buf());
     }
 
@@ -582,7 +611,9 @@ impl Treemap {
         let old_dir = self.current.borrow().clone();
         let old_nodes = self.area.nodes_snapshot();
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
-        write_header(&self.header, dir, Some(total), false);
+        if !self.pinned.get() {
+            write_header(&self.header, dir, Some(total), false);
+        }
 
         // Re-entrant / live-refresh call for the dir we already frame: a single
         // drill fires several selection updates (go_to *and* the column's
@@ -631,7 +662,9 @@ impl Treemap {
         let dir = dir.to_path_buf();
         *self.current.borrow_mut() = Some(dir.clone());
         *self.computing.borrow_mut() = Some(dir.clone());
-        write_header(&self.header, &dir, None, false);
+        if !self.pinned.get() {
+            write_header(&self.header, &dir, None, false);
+        }
         self.area.clear_anim();
         self.area.set_message(Some("Computing…".into()));
 
@@ -660,6 +693,7 @@ impl Treemap {
         let header = self.header.clone();
         let generation = self.generation.clone();
         let computing = self.computing.clone();
+        let pinned = self.pinned.clone();
         glib::spawn_future_local(async move {
             let (out, partial, complete) = handle.await.unwrap_or_default();
             // Populate the cache even if we've been superseded (idempotent, and it
@@ -678,7 +712,9 @@ impl Treemap {
             let mut children = build_children(&dir, &sizes.borrow(), overlay).unwrap_or_default();
             fill_counts(&mut children, &counts);
             let total: u64 = children.iter().map(|n| n.size as u64).sum();
-            write_header(&header, &dir, Some(total), !complete);
+            if !pinned.get() {
+                write_header(&header, &dir, Some(total), !complete);
+            }
             area.set_nodes(children); // clears the "Computing…" message
         });
     }
@@ -695,10 +731,17 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
         }
         None => "…".to_string(),
     };
+    set_header_markup(header, &name_of(dir), &size);
+}
+
+/// Paint the seam header: `name` in full shade, `detail` (a size or count) toned down.
+/// Shared by the directory tracking (`write_header`) and the pinned file/selection
+/// subjects (`set_header_file`/`set_header_summary`).
+fn set_header_markup(header: &gtk::Label, name: &str, detail: &str) {
     header.set_markup(&format!(
         "{}  <span alpha=\"55%\">{}</span>",
-        glib::markup_escape_text(&name_of(dir)),
-        size
+        glib::markup_escape_text(name),
+        glib::markup_escape_text(detail),
     ));
 }
 
