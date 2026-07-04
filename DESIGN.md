@@ -285,6 +285,15 @@ holds where the act is reversible; an overwrite isn't.
 its default handler — the OS owns "what opens this." Renaming a selected file is a *delayed* single
 click that a double-click cancels (the Finder model), so the two don't collide.
 
+**Quick Look (Space) is a fuller look, delegated — not a second previewer we build.** The bottom-pane
+preview (P7) is the always-there *glance* at the selection; **Space** is the deliberate "show me
+properly" gesture, and rather than grow our own full previewer we defer to the platform's
+(GNOME **Sushi**, via `org.gnome.NautilusPreviewer2`) as a floating window — the same delegation as
+Open ("the OS owns viewing this"), just a look rather than an edit. It's a **leaf launch**: no
+filesystem effect, no undo, not recorded. So there are two preview surfaces by intent — an embedded
+glance we own (fast, always visible) and an on-demand floating look we borrow (fuller, the platform's)
+— and we don't reimplement the latter.
+
 *Status:* **implemented** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
 (mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
 recycler is undisturbed; Enter → `mv`), **create folder** (`mkdir` → inline-rename the new row when

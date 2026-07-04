@@ -252,6 +252,9 @@ pub enum AppMsg {
     /// Action bar: move the current selection to the trash (no confirmation).
     #[cfg(feature = "console")]
     ActionTrash,
+    /// Space: quick-look the selected file in a floating window (GNOME Sushi).
+    #[cfg(feature = "console")]
+    QuickLook,
     /// Action bar: hold the current selection for a copy / move (mark step).
     #[cfg(feature = "console")]
     ActionCopy,
@@ -1846,6 +1849,15 @@ impl SimpleComponent for App {
                     let _ = input.send(AppMsg::ActionTrash);
                     return glib::Propagation::Stop;
                 }
+                // Space quick-looks the selected file in a floating window (Sushi) —
+                // Finder's space-to-preview. Eaten so it doesn't also toggle the row.
+                #[cfg(feature = "console")]
+                if keyval == Key::space
+                    && !state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                {
+                    let _ = input.send(AppMsg::QuickLook);
+                    return glib::Propagation::Stop;
+                }
                 // Ctrl+Z undoes, Ctrl+Shift+Z redoes. Scoped to the browser (this
                 // controller is on the columns scroller), so they don't shadow text
                 // undo/redo in the console input.
@@ -2204,6 +2216,43 @@ impl SimpleComponent for App {
                     crate::favourites::save(&favs);
                 }
                 self.rebuild_favourites(&sender);
+            }
+
+            // Space quick-look: pop the selected file in GNOME Sushi's floating
+            // previewer (`org.gnome.NautilusPreviewer2.ShowFile`) — a leaf launch,
+            // like Open, not a filesystem action. Called natively over the session
+            // bus (no `gdbus` subprocess), fire-and-forget.
+            #[cfg(feature = "console")]
+            AppMsg::QuickLook => {
+                let sel = self.selection.borrow();
+                // Exactly one item, and a file (Sushi previews files; a dir would
+                // just show an empty window). `closeIfAlreadyShown = true` gives Space
+                // its toggle: press it again on the same file to dismiss.
+                if let [path] = &sel[..] {
+                    if path.is_file() {
+                        let uri = gio::File::for_path(path).uri();
+                        if let Ok(conn) =
+                            gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                        {
+                            // (uri, windowHandle, closeIfAlreadyShown, activationToken);
+                            // empty windowHandle → an unparented floating window (we
+                            // don't export our Wayland surface), which is what we want.
+                            let args = (uri.as_str(), "", true, "").to_variant();
+                            conn.call(
+                                Some("org.gnome.NautilusPreviewer"),
+                                "/org/gnome/NautilusPreviewer",
+                                "org.gnome.NautilusPreviewer2",
+                                "ShowFile",
+                                Some(&args),
+                                None,
+                                gio::DBusCallFlags::NONE,
+                                -1,
+                                gio::Cancellable::NONE,
+                                |_| {},
+                            );
+                        }
+                    }
+                }
             }
 
             // Trash the selection by routing a real `gio trash` command through the

@@ -149,7 +149,9 @@ target is navigated to (highlighted in its parent column), not shown as a standa
 glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —
 `sudo pacman -S glycin-loaders`. Compress uses **`bsdtar`** (libarchive, normally already present).
 Acting on **non-writable** locations elevates via **`pkexec`** (polkit, normally present), which needs
-a polkit **authentication agent** running in the session to show its prompt.
+a polkit **authentication agent** running in the session to show its prompt. **Space** quick-look needs
+**`sushi`** (GNOME's previewer — `sudo pacman -S sushi`); without it, Space is a no-op. Richer **file
+icons** use **`papirus-icon-theme`** if installed (else the base theme's generic icons); optional.
 
 ## Project layout
 
@@ -419,6 +421,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Open files**: double-click (or Enter) opens a file with its default handler
       (`AppInfo::launch_default_for_uri`). A *slow* single click on a selected file renames instead
       (a 400 ms delay lets a double-click win).
+- [x] **Quick Look** (**Space**): pops the selected file in a **floating previewer window** — GNOME
+      **Sushi** via its `org.gnome.NautilusPreviewer2.ShowFile` D-Bus method (called natively over the
+      session bus). Space again on the same file dismisses it (Finder's space-to-preview). A leaf
+      launch, like Open — not a filesystem action; needs `sushi` installed (else the call is a no-op).
 - [x] **Context menu** (right-click): on a file, **Open** (default app) and **Open With…** (a
       submenu of the apps for its type) lead — the order macOS and GNOME agree on — then a separator;
       then **Copy / Cut / Paste** (Paste when a set is held) **/ Rename / Move to Trash / Compress**

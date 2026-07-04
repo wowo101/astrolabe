@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Quick Look on Space, via GNOME Sushi
+
+Feedback asked for a Preview-like floating quick-look, ideally on Space. Rather than build a second
+previewer, delegate to the platform's — **GNOME Sushi** (installed on request). Introspected the live
+service: the interface is **`org.gnome.NautilusPreviewer2`** (not the older `NautilusPreviewer`), with
+`ShowFile(uri, windowHandle, closeIfAlreadyShown, activationToken)` + `Close()`. Wired **Space** in the
+browser key controller (capture phase, already guarded so it doesn't fire while a text field is
+focused) to call it on the single selected **file** — `closeIfAlreadyShown = true`, so Space toggles
+(press again on the same file to dismiss). `windowHandle` is left empty (we don't export our Wayland
+surface via xdg-foreign), which gives an unparented floating window — exactly the ask.
+
+Called **natively over the session bus** (`gio::bus_get_sync` + `DBusConnection::call`, args
+`(ssbs).to_variant()`), fire-and-forget — no `gdbus` subprocess (avoids the external-binary dep and a
+lingering child), consistent with the app's other leaf launches (Open, Open-With, Open-Terminal-Here).
+A leaf launch by nature: no filesystem effect, no undo, not recorded (DESIGN P8). `sushi` is an
+optional runtime dep — without it the call is a harmless no-op. Verified the D-Bus method against a
+real file (Sushi popped the window); both configs clippy-clean; smoke-launched.
+
+---
+
 ## 2026-07-04 — Content-type icons for files (option B: base theme kept, MIME icons enriched)
 
 Feedback #5 asked for real file-type icons "instead of the generic ones." Investigating: the row
