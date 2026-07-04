@@ -129,9 +129,10 @@ mise run uninstall   # remove it
 ```
 
 This installs the release binary to `~/.local/bin/astrolabe` and a `.desktop` launcher with an
-**absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). It ships with a 🔭
-telescope icon (Microsoft Fluent Emoji, MIT) — replace `dist/dev.wopperer.Astrolabe.svg` to change
-it; see [`dist/README.md`](./dist/README.md). Override the location with `PREFIX`
+**absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). It ships with the
+gold-astrolabe-on-a-blue-squircle app icon (`dist/dev.wopperer.Astrolabe.png`, a 512 px master that
+`install.sh` fans out into the hicolor size set) — replace that PNG to change it; see
+[`dist/README.md`](./dist/README.md). Override the location with `PREFIX`
 (e.g. `PREFIX=/usr/local sudo dist/install.sh`).
 
 **Launching from a terminal.** With `~/.local/bin` on your `PATH` (from the install above),

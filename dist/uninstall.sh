@@ -4,10 +4,16 @@ set -euo pipefail
 
 APP_ID="dev.wopperer.Astrolabe"
 PREFIX="${PREFIX:-$HOME/.local}"
+HICOLOR="$PREFIX/share/icons/hicolor"
 
 rm -fv "$PREFIX/bin/astrolabe" \
-       "$PREFIX/share/applications/$APP_ID.desktop" \
-       "$PREFIX/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+       "$PREFIX/share/applications/$APP_ID.desktop"
+
+# Icon: the PNG in every hicolor bucket, plus the scalable SVG older installs left.
+for s in 512 256 128 64 48; do
+    rm -fv "$HICOLOR/${s}x${s}/apps/$APP_ID.png"
+done
+rm -fv "$HICOLOR/scalable/apps/$APP_ID.svg"
 
 command -v update-desktop-database >/dev/null 2>&1 && \
     update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true

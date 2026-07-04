@@ -17,15 +17,29 @@ terminal works too.
 
 ## App icon
 
-Ships with **`dev.wopperer.Astrolabe.svg`** — the 🔭 telescope from
-[Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji)
-(`assets/Telescope/Color/telescope_color.svg`), **MIT licensed, © Microsoft
-Corporation** (see `dev.wopperer.Astrolabe.svg.LICENSE`). The `.desktop`
-references the icon name `dev.wopperer.Astrolabe`; `install.sh` puts the SVG in
-`hicolor/scalable/apps`.
+Ships with **`dev.wopperer.Astrolabe.png`** — a gold astrolabe on a blue squircle,
+original artwork generated with Google Gemini's image model and extracted for the icon
+(see `dev.wopperer.Astrolabe.png.LICENSE` for provenance). It's a **512 px square master**
+with transparent corners; the `.desktop` references the icon *name*
+`dev.wopperer.Astrolabe`, and `install.sh` downscales the master into the hicolor size
+buckets (`512/256/128/64/48 → hicolor/<size>/apps/`) when ImageMagick is present, or drops
+just the 512 px into `hicolor/512x512/apps` otherwise (the icon theme then downscales).
 
-To change it, replace that SVG (square viewBox) and re-run `mise run install`.
-Other freely-licensed sources — prefer a **no-attribution** license:
+To change it, replace that PNG (square, transparent corners) and re-run `mise run install`.
+It was extracted from the source render with ImageMagick — background flood-filled to
+transparent, then trimmed and padded to square:
+
+```sh
+IN=source.png    # the full-frame render
+magick "$IN" -crop 720x720+155+158 +repage -alpha set -fuzz 18% \
+  -fill none -draw 'color 0,0 floodfill'     -fill none -draw 'color 719,0 floodfill' \
+  -fill none -draw 'color 0,719 floodfill'   -fill none -draw 'color 719,719 floodfill' \
+  -trim +repage -background none -gravity center -extent 692x692 \
+  -resize 512x512 dev.wopperer.Astrolabe.png
+```
+
+For a different icon, any square PNG with transparent corners works. Freely-licensed
+sources if you want a drawn glyph instead — prefer a **no-attribution** license:
 
 - **Microsoft Fluent Emoji** — MIT, colorful: <https://github.com/microsoft/fluentui-emoji>
 - **Google Noto Emoji** — Apache-2.0, clean/flat: <https://github.com/googlefonts/noto-emoji>

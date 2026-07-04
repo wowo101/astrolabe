@@ -5,6 +5,42 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Real app icon: gold astrolabe extracted from a generated render
+
+Replaced the placeholder MIT Fluent-Emoji **telescope** with a purpose-made mark: a gold astrolabe
+on a blue squircle, generated with Google Gemini and extracted for the icon. The telescope was always
+a stand-in (it even shipped with an MS copyright LICENSE); the astrolabe *is* the project's namesake,
+so the icon should be it.
+
+**The source was a mood-board sheet, not an icon.** The render bundled one hero tile plus mockup
+garnish — a fake toolbar (calendar/gear/power/sparkle/folder) and a fake picker tray (duplicate
+thumbnails, two monochrome line-art variants, a `>` glyph). Only the hero was a usable asset; the rest
+is AI decoration at ~80 px, and the app already uses Adwaita symbolics for UI chrome. So extraction =
+*isolate the hero*, not "cut out every element." (The monochrome astrolabe could later be traced into
+a symbolic/monochrome variant — noted, not done.)
+
+**Extraction, fully scripted (ImageMagick, no `rembg` needed).** The hero sits on a light gradient with
+a soft drop-shadow. A background **flood-fill from the four corners** (`-fuzz 18% -draw 'color x,y
+floodfill'`) follows the squircle's own painted edge — cleaner than a guessed rounded-rect mask, which
+would need pixel-perfect radius/centre matching against a slightly-imperfect AI shape. Then trim →
+centre-pad to square → downscale. A faint asymmetric shadow survives the cut; kept, because it reads as
+depth and vanishes below ~128 px anyway. The exact command lives in `dist/README.md` so the icon is
+regenerable from a new render.
+
+**Packaging: raster set, not a fake SVG.** The source is raster with fine detail (ring numerals, gold
+shading, star field) — tracing it to real vector would destroy that, and embedding a PNG in an SVG is
+just a raster in a costume. So the honest artifact is a **512 px master PNG** committed in `dist/`, and
+`install.sh` fans it into the hicolor buckets (512/256/128/64/48) when ImageMagick is present, else
+drops the 512 alone (the icon theme downscales). The `.desktop` still references it by *name*, so
+nothing else changed. Verified end-to-end in a temp `PREFIX`: five buckets populated, uninstall clears
+them (and the old scalable SVG, for upgraders).
+
+**Layer note:** no principle moved — this is a design/packaging change. The one durable decision worth
+remembering is *prefer the honest artifact to the prestigious-sounding one*: a raster master beats a
+vector-shaped lie when the art is raster. Licensing moved too — the MS-copyright `*.svg.LICENSE` is
+gone, replaced by a provenance note flagging that AI-image copyright is unsettled and this is the
+project's own asset.
+
 ## 2026-07-04 — Spring-loaded folders (drag-hover to open a column)
 
 **Experience that surfaced it:** dragging a file to a folder several levels deep meant dropping it in

@@ -16,7 +16,10 @@ FEATURES="console,syntax,treemap,pdf"
 PREFIX="${PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 DESKTOP_DIR="$PREFIX/share/applications"
-ICON_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
+ICON_HICOLOR="$PREFIX/share/icons/hicolor"
+# Sizes to fan the 512 px master out into. 256 is the standard top size Linux
+# launchers/docks reach for; the rest cover menus and HiDPI downscales.
+ICON_SIZES="512 256 128 64 48"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 if [ -x "$here/astrolabe" ]; then
@@ -32,17 +35,34 @@ else
     assets="$repo_root/dist"
 fi
 
-mkdir -p "$BIN_DIR" "$DESKTOP_DIR" "$ICON_DIR"
+mkdir -p "$BIN_DIR" "$DESKTOP_DIR"
 install -m755 "$bin" "$BIN_DIR/astrolabe"
 
 # .desktop with an absolute Exec (graphical launchers don't inherit your shell PATH).
 sed "s|@EXEC@|$BIN_DIR/astrolabe|g" \
     "$assets/$APP_ID.desktop.in" > "$DESKTOP_DIR/$APP_ID.desktop"
 
-# Icon (optional — without it the launcher just shows a generic icon).
-if [ -f "$assets/$APP_ID.svg" ]; then
-    install -m644 "$assets/$APP_ID.svg" "$ICON_DIR/$APP_ID.svg"
-    echo "Installed icon → $ICON_DIR/$APP_ID.svg"
+# Icon (optional — without it the launcher just shows a generic icon). Ships as a 512 px
+# master PNG; downscale it into each hicolor bucket if ImageMagick is present (crisper at
+# menu sizes than a single file the theme downscales), else drop just the 512 in.
+master="$assets/$APP_ID.png"
+if [ -f "$master" ]; then
+    magick=""
+    command -v magick  >/dev/null 2>&1 && magick="magick"
+    [ -z "$magick" ] && command -v convert >/dev/null 2>&1 && magick="convert"
+    if [ -n "$magick" ]; then
+        for s in $ICON_SIZES; do
+            d="$ICON_HICOLOR/${s}x${s}/apps"
+            mkdir -p "$d"
+            "$magick" "$master" -resize "${s}x${s}" -strip "$d/$APP_ID.png"
+        done
+        echo "Installed icon (${ICON_SIZES// /, } px) → $ICON_HICOLOR"
+    else
+        d="$ICON_HICOLOR/512x512/apps"
+        mkdir -p "$d"
+        install -m644 "$master" "$d/$APP_ID.png"
+        echo "Installed icon (512 px; install ImageMagick for a full size set) → $d"
+    fi
 fi
 
 # Refresh the desktop/icon caches (best-effort; harmless if the tools are absent).
