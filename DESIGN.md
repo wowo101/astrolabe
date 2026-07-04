@@ -225,6 +225,20 @@ runs a cheap reconcile — compare the on-disk entry count (one `read_dir`, no p
 model's, and re-enumerate only on a mismatch. It's a no-op (no flicker) when the monitor worked, so
 the monitor stays the primary mechanism and this just catches the rare miss.
 
+*The monitor reflects a directory's **contents**; it does not reflect **`nav.path` itself**.* A
+`GtkDirectoryList` monitors the folder a column shows, so removing an *entry* updates that column —
+but `nav.path` (P2), the list of directories the columns descend through, has no monitor of its own.
+So deleting a directory you're standing *inside* (trashing the folder whose contents fill the deepest
+column) removes its row from the parent column yet leaves the deeper columns — and the console `cwd`,
+which is `nav.path`'s deepest entry — pointing at a folder that no longer exists (whence the "doesn't
+exist" a command then hits). The fix is symmetric with the contents reconcile: after a successful
+command, **prune `nav.path` to its deepest still-existing prefix** (a handful of `exists()` checks,
+bounded by path depth), dropping the dangling columns and collapsing to the surviving directory. It
+runs for typed commands too (an `rm` of a directory you're in), and — being a *collapse*, not a
+navigation — leaves the horizontal scroll where it was. And a spawn failure (the shape a vanished
+`cwd` still takes if one slips through) is now surfaced: it reveals the log like any other error,
+rather than appending into a closed panel.
+
 **The log reveals only what's worth seeing — output, not the act.** No command forces the transcript
 open just by running (it would startle and, on a silent success, add nothing); the reveal is tied to
 *output*. A successful trash/cp/mv — or any command that prints nothing — stays closed; a command

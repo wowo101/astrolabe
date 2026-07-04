@@ -380,7 +380,11 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
       recorded in the directory's history, and honours its context (P3). No confirmation (trash is
       reversible).
       The browser reflects the removal automatically (columns are `GtkDirectoryList`-backed, with
-      live file monitors), which is also the answer to action↔UI sync in general.
+      live file monitors), which is also the answer to action↔UI sync in general. Deleting the folder
+      you're *inside* also collapses cleanly: after a successful command the navigation path is pruned
+      to its deepest still-existing directory (the monitors reflect a folder's contents, but the path
+      itself has no monitor — see `DESIGN.md` P8), so no stale columns linger and the `cwd` a console
+      command runs in can't point at a folder that's gone.
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
       the held set; a copy keeps it (paste into several places). **Cut dims the held rows** until

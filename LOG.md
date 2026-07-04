@@ -5,6 +5,35 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Prune the nav path when a directory in it is deleted (and reveal spawn errors)
+
+Two linked symptoms from the feedback: **(1)** trashing the folder you're inside left its contents
+visible in the deeper columns, and **(2)** a console command then run against them failed with
+"doesn't exist" *without the log opening* to show the error. They're the same event.
+
+**The gap.** The browser is monitor-backed (P8), but a `GtkDirectoryList` monitors a folder's
+*contents*, not `nav.path` (P2) — the chain of directories the columns descend through. So deleting a
+directory you're standing inside removes its row from the *parent* column but leaves the deeper
+columns dangling, and the console `cwd` (`nav.path`'s deepest entry) still points at the vanished
+folder. `launcher.set_cwd(<gone>)` then makes `spawn` fail — and that error branch appended into a
+*closed* log (no `reveal_history`), so symptom 2 fell straight out of symptom 1.
+
+**The fix, symmetric with the contents reconcile.** After any successful command (`CommandDone`),
+`prune_missing` truncates `nav.path` to its deepest still-existing prefix — `position(|d| !d.exists())`,
+so the first gone member cuts everything below it (a child of a deleted dir can't exist), root always
+survives. It drops the dangling columns, `Deselect`s the surviving deepest (clearing the stale child
+highlight/`desired`), retains only still-existing paths in the action selection, and collapses the
+bottom pane — and, being a *collapse* not a navigation, leaves the horizontal scroll put. It runs for
+typed commands too (they carry no undo `commit`), so `rm somedir` reconciles the path, not just the
+GUI trash. Cheap: a few `exists()` calls bounded by path depth, on the success path only.
+
+And the spawn-error branch now `reveal_history()`s before appending, so a genuine spawn failure (the
+shape a vanished cwd still takes if one slips through the prune) is surfaced instead of hidden. Both
+the shipping (`console,syntax,treemap,pdf`) and `console,syntax` configs check clean; clippy clean.
+DESIGN P8's monitor-reflection note gained the "the path itself has no monitor" case.
+
+---
+
 ## 2026-07-04 — Hidden files off by default
 
 From a round of hands-on feedback. Hidden files defaulted to *shown*, which is the reverse of

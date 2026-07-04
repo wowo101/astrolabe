@@ -504,6 +504,55 @@ impl App {
         }
     }
 
+    /// After a mutation, prune the navigation path if a directory *in it* was
+    /// removed (e.g. trashing the folder you're inside). The columns are
+    /// monitor-backed, but `nav.path` (P2) has no monitor of its own — so a deleted
+    /// path member would otherwise leave stale columns showing a folder that no
+    /// longer exists, and console commands running with a vanished `cwd`
+    /// (`nav.deepest()`), which fail with "doesn't exist". Cheap: a handful of
+    /// `exists()` checks (bounded by path depth), run on every successful command.
+    #[cfg(feature = "console")]
+    fn prune_missing(&mut self, sender: &ComponentSender<Self>) {
+        // First path member that no longer exists → everything from there down is
+        // invalid (a child of a deleted directory can't exist). Root (`/`) always
+        // exists, so `keep` is at least 1.
+        let keep = self
+            .nav
+            .path
+            .iter()
+            .position(|d| !d.exists())
+            .unwrap_or(self.nav.path.len())
+            .max(1);
+        if keep >= self.nav.path.len() {
+            return; // nothing vanished
+        }
+
+        // Drop the invalid columns and truncate the path to the surviving prefix.
+        {
+            let mut guard = self.columns.guard();
+            while guard.len() > keep {
+                guard.pop_back();
+            }
+        }
+        self.nav.path.truncate(keep);
+        self.nav.focused = keep - 1;
+
+        // The deepest surviving column had the vanished child selected — clear its
+        // highlight and `desired` so a live refresh doesn't try to re-apply it.
+        self.columns.send(keep - 1, ColumnInput::Deselect);
+
+        // The acted-on selection pointed into the vanished subtree — drop what's gone.
+        self.selection.borrow_mut().retain(|p| p.exists());
+        self.update_action_bar();
+
+        // A collapse (not a navigation): leave the horizontal scroll where it is.
+        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+        self.preview.emit(PreviewMsg::Hide);
+        self.rebuild_breadcrumb(sender);
+        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        self.show_map_pane();
+    }
+
     /// Smoothly animate the split divider to `target` (eased ~200ms) — so the map
     /// area, and the seam bar (with its toggle) riding above it, slide rather than
     /// jump. `set_position` clamps each frame, so an over-target collapse settles at
@@ -2478,6 +2527,10 @@ impl SimpleComponent for App {
                 let proc = match launcher.spawn(&argv) {
                     Ok(proc) => proc,
                     Err(e) => {
+                        // A spawn failure (e.g. a vanished cwd) is output worth
+                        // seeing — reveal the log like any other error, rather than
+                        // appending silently into a closed panel.
+                        self.reveal_history();
                         self.console.append_output(&format!("error: {e}"));
                         return;
                     }
@@ -2541,6 +2594,13 @@ impl SimpleComponent for App {
             AppMsg::CommandDone { success, commit } => {
                 self.command_finished();
                 self.console.finish_output();
+                // If a command removed a directory we were inside (trash, `rm`, a
+                // move), drop the now-dangling columns and cwd (items the monitor
+                // can't fix on its own — `nav.path` has no monitor). Runs for typed
+                // commands too (they carry no `commit`), so `rm somedir` reconciles.
+                if success {
+                    self.prune_missing(&sender);
+                }
                 // A move-paste releases its held set only once the move succeeded.
                 if self.clear_clipboard_on_success.replace(false) && success {
                     self.clear_clipboard();
