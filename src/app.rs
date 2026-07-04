@@ -2341,6 +2341,16 @@ impl SimpleComponent for App {
                         },
                         &sender,
                     );
+                    // Keep the file selected across the rename. The `mv` removes the
+                    // old name and adds the new one (async, via the monitor); without
+                    // this the selection would drop and the row could scroll off. Point
+                    // the containing column's `desired` at the new name so the
+                    // monitor-driven re-apply re-selects and scrolls to it. Also retarget
+                    // the action selection so the bar keeps acting on the renamed file.
+                    if let Some(i) = self.nav.path.iter().position(|d| d == parent) {
+                        self.columns.send(i, ColumnInput::SelectChild(dest.clone()));
+                    }
+                    *self.selection.borrow_mut() = vec![dest];
                 }
             }
 

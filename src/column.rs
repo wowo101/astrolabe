@@ -1073,6 +1073,7 @@ impl FactoryComponent for Column {
             let desired = self.desired.clone();
             let cause = self.cause.clone();
             let selection = self.selection.clone();
+            let list_view = widgets.list_view.clone();
             let counts = Rc::new(Cell::new(seed));
             let pending = Rc::new(Cell::new(false));
             self.selection
@@ -1096,6 +1097,7 @@ impl FactoryComponent for Column {
                     let desired = desired.clone();
                     let cause = cause.clone();
                     let selection = selection.clone();
+                    let list_view = list_view.clone();
                     let pending = pending.clone();
                     gtk::glib::idle_add_local_once(move || {
                         pending.set(false);
@@ -1103,8 +1105,26 @@ impl FactoryComponent for Column {
                         // programmatic, not a user navigation — swallow its echo,
                         // then revert so the next real click emits.
                         cause.set(SelectionCause::Programmatic);
-                        apply_desired(&selection, &desired);
+                        let changed = apply_desired(&selection, &desired);
                         cause.set(SelectionCause::User);
+                        // If the re-apply actually (re)selected a row — e.g. a renamed
+                        // file reappearing under its new name after the `mv` — scroll
+                        // it back into view. A steady-state persistence re-apply
+                        // doesn't change the selection, so this won't fire (and won't
+                        // fight the user's scroll during an async load).
+                        if changed {
+                            let set = selection.selection();
+                            if set.size() > 0 {
+                                let pos = set.nth(0);
+                                if pos != gtk::INVALID_LIST_POSITION {
+                                    list_view.scroll_to(
+                                        pos,
+                                        gtk::ListScrollFlags::empty(),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
                     });
                 });
         }
@@ -1576,16 +1596,19 @@ fn begin_edit(row: &gtk::Box) {
 /// Re-select the desired path if the model no longer has it selected. The
 /// selection-changed handler decides whether that re-selection emits (user
 /// `desired`) or is swallowed (programmatic `desired`), based on `cause`.
-fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<PathBuf>>>) {
+/// Returns whether it *changed* the selection (selected a row that wasn't
+/// selected) — so a caller can scroll the newly-selected row into view without
+/// firing on a no-op steady-state re-apply.
+fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<PathBuf>>>) -> bool {
     // Don't clobber an active multi-selection on a live refresh.
     if selection.selection().size() > 1 {
-        return;
+        return false;
     }
     let Some(want) = desired.borrow().clone() else {
-        return;
+        return false;
     };
     if selected_path(selection).as_deref() == Some(want.as_path()) {
-        return;
+        return false;
     }
     for i in 0..selection.n_items() {
         let path = selection
@@ -1595,9 +1618,10 @@ fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<Pa
             .and_then(|file| file.path());
         if path.as_deref() == Some(want.as_path()) {
             selection.select_item(i, true);
-            return;
+            return true;
         }
     }
+    false
 }
 
 fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {

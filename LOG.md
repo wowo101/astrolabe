@@ -5,6 +5,25 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Rename keeps the file selected (and in view)
+
+Feedback: renaming a file **deselected it and could scroll it out of view**. A rename runs as
+`mv old new`, so the monitor removes the `old` row (clearing the selection) and adds `new` — but the
+column's `desired` still pointed at `old`, so nothing re-selected `new`, and its re-sorted row could
+land off-screen.
+
+Fix, reusing the existing selection-persistence machinery. On `ColumnRenamed` the app now points the
+containing column's `desired` at the *new* path (`SelectChild(dest)`), and retargets the action
+selection to it — so when `new` arrives via the monitor, the coalesced re-apply re-selects it. To also
+bring it back **into view**, `apply_desired` now returns whether it actually *changed* the selection,
+and the monitor-driven idle scrolls the row in only when it did. That's precisely the rename case (a
+newly-appeared name being selected); a steady-state persistence re-apply doesn't change the selection,
+so it neither scrolls nor fights the user's scroll during an async load. (The preview keeps showing the
+file — same content — though its metadata name/mtime refresh only on the next selection; out of scope
+here.) Clippy-clean on both configs; 31 tests pass.
+
+---
+
 ## 2026-07-04 — Defer the missed-event reconcile (kills the paste double + the move scroll-to-top)
 
 Two feedback symptoms with one root cause: **cut+paste showed the file twice in the target**, and

@@ -397,7 +397,9 @@ highlighting" pass, the 1px-hairline divider trim, kinetic-speedup tuning — is
 - [x] **Rename** via **inline edit** in the column: a **slow single click on an already-selected
       file**, or the context menu, flips the name to an entry (name stem pre-selected);
       Enter commits as `mv`, Esc / click-away cancels. The row keeps a stable structure (a `GtkStack`
-      swaps label↔entry) so the recycler isn't disturbed.
+      swaps label↔entry) so the recycler isn't disturbed. The renamed file **stays selected and
+      scrolls back into view** (the column's `desired` follows to the new name, so the monitor-driven
+      re-apply re-selects it) rather than dropping the selection.
 - [x] **Create folder**: a real `mkdir` of a free "untitled folder" name in the current directory,
       which drops straight into inline rename once its row appears (via the monitor) — so you create
       and name in one gesture.
