@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Renamed the project: space-explorer → **Astrolabe**
+
+Renamed the whole project to **Astrolabe** (an astrolabe is a navigation-and-sighting instrument — it
+fits the north star, *moving through the digital space*, far better than "explorer," and sidesteps the
+generic "file explorer" collision). Done consistently across the codebase in one pass:
+
+- **Cargo package + binary** `space-explorer` → `astrolabe` (so the crate, `target/release/astrolabe`,
+  and `RUST_LOG=astrolabe=…` all follow); **app-id** `dev.wopperer.SpaceExplorer` →
+  `dev.wopperer.Astrolabe`; **display name / window-title fallback** → "Astrolabe"; **favourites config
+  dir** `~/.config/space-explorer` → `~/.config/astrolabe` (old favourites reset to the Home+Trash
+  defaults — chosen over a migration).
+- **Packaging:** the three `dist/dev.wopperer.SpaceExplorer.*` assets `git mv`'d to
+  `…Astrolabe.*` (history preserved); `.desktop` `Name`/`Icon`/`StartupWMClass`, `install.sh`/
+  `uninstall.sh`, the release workflow's tarball + binary paths, and `mise.toml` all repointed.
+- **The `explore` launcher command was dropped** (`contrib/explore.fish` removed) — the binary is now
+  `astrolabe`, so `astrolabe [DIR]` from a terminal replaces it; README/dist docs updated.
+- **GitHub repo** renamed `wowo101/space-explorer` → `wowo101/astrolabe` (remote URL updated; GitHub
+  keeps a redirect). The **local checkout dir** and this session's **memory folder** were renamed to
+  match. The **icon** stays the 🔭 telescope for now (an astrolabe-style glyph is a later art task).
+
+Mechanically a bulk token replace (`SpaceExplorer`/`Space Explorer`/`space-explorer`/`space_explorer`)
+over every tracked non-SVG file, then surgical fixes (the dropped-command docs, the stale
+`main.rs` module doc). `astrolabe v0.1.3` builds clean on all four configs; 32 tests pass.
+
+---
+
 ## 2026-07-04 — Post-review cleanup: a `broadcast` helper for per-column sends
 
 Two independent reviews over the sort switch + collapse fix + the quick-look cleanup found **no
@@ -193,7 +219,7 @@ interactive clicking I can't drive here. So rather than ship a blind fix, this d
    closes the whole echo-swallow class whether or not it was the trigger.
 2. **Instrument the handoff.** `tracing::debug!` at the column's file-`Selected` emit (and the echo-swallow
    branch) and at the preview's `render` start + stale-discard — so a recurrence is diagnosable from
-   `RUST_LOG=space_explorer=debug` (the treemap-placement precedent) instead of guesswork. The other
+   `RUST_LOG=astrolabe=debug` (the treemap-placement precedent) instead of guesswork. The other
    live suspect is the PDF render-generation guard discarding the first render; the trace will show
    which (a swallowed `Selected` vs. a discarded render) if it recurs.
 
@@ -332,10 +358,10 @@ actions bumped to Node 24.
 ## 2026-06-26 — Window title: content only (shells add the app name)
 
 The title fix doubled up: shells like DMS already compose `app name · active content` (the app name from
-the app-id), so a title of "Space Explorer · <folder>" rendered as "Space Explorer · Space Explorer ·
+the app-id), so a title of "Astrolabe · <folder>" rendered as "Astrolabe · Astrolabe ·
 <folder>". Corrected to the GTK/Wayland convention — the window title is **just the active content**
 (the current folder; "/" at the root) and the app name is left to the shell. So DMS now shows
-"Space Explorer · <folder>" with one app name and one middle dot.
+"Astrolabe · <folder>" with one app name and one middle dot.
 
 ---
 
@@ -425,8 +451,8 @@ Three input/window fixes in `app.rs`:
   the rename entry (and any future text field under the columns) gets its keys untouched.
 - **Ctrl+Backspace → move to trash.** A deliberate two-key combo (so a stray Backspace can't delete),
   sending `ActionTrash`; skipped while a text field is focused (it's the same controller).
-- **Window title tracks the location.** Was a static "space-explorer"/"Space Explorer"; now
-  "Space Explorer · <current folder>" (just "Space Explorer" at `/`), updated wherever the breadcrumb
+- **Window title tracks the location.** Was a static "astrolabe"/"Astrolabe"; now
+  "Astrolabe · <current folder>" (just "Astrolabe" at `/`), updated wherever the breadcrumb
   rebuilds. The desktop bar shows *where you are* instead of a truncated app name. `App` keeps the
   toplevel `window` to retitle it.
 
@@ -465,7 +491,7 @@ spans the full bottom). One-line `cfg!` in the `MapArea` snapshot clip; both con
 Picked the 🔭 telescope from Microsoft Fluent Emoji (`Telescope/Color/telescope_color.svg`) for the app
 icon — colorful, reads clearly small, and evokes "exploring" for a file explorer. **MIT**, so no
 attribution obligation in use, but since the SVG is redistributed in-repo the license requires its
-notice be included: bundled as `dist/dev.wopperer.SpaceExplorer.svg` with `…svg.LICENSE` alongside.
+notice be included: bundled as `dist/dev.wopperer.Astrolabe.svg` with `…svg.LICENSE` alongside.
 `install.sh` already slots it into `hicolor/scalable/apps`; verified it installs and the `.desktop` still
 validates.
 
@@ -482,12 +508,12 @@ binary in `~/.local/bin`, and installs a `.desktop` + icon under `~/.local/share
 Decisions worth recording:
 - **Absolute `Exec` path, generated at install time** (`@EXEC@` substituted via `sed` from a
   `.desktop.in` template) — graphical launchers don't inherit the shell `PATH`, so a bare
-  `space-explorer` often fails to start from a menu. This was the main reason to template rather than
+  `astrolabe` often fails to start from a menu. This was the main reason to template rather than
   ship a static `.desktop`.
 - **Folder handler**: `MimeType=inode/directory` + `Categories=System;FileManager;FileTools;` (one main
   category — `desktop-file-validate` flags two), so it can be offered as the default folder opener.
-  `StartupWMClass=dev.wopperer.SpaceExplorer` matches the Wayland app-id for window↔launcher association.
-- **Icon is left to choose**: install slots `dist/dev.wopperer.SpaceExplorer.svg` if present, else a
+  `StartupWMClass=dev.wopperer.Astrolabe` matches the Wayland app-id for window↔launcher association.
+- **Icon is left to choose**: install slots `dist/dev.wopperer.Astrolabe.svg` if present, else a
   generic icon (app still fully installed). `dist/README.md` lists freely-licensed sources (Fluent Emoji
   MIT, Noto Apache-2.0, openclipart/SVG Repo CC0; Twemoji/OpenMoji need attribution).
 - Replaces the old `cargo install`-based `install` task; `contrib/explore.fish` + README now point at
@@ -496,11 +522,11 @@ Decisions worth recording:
 
 ---
 
-## 2026-06-25 — Window title → "Space Explorer"
+## 2026-06-25 — Window title → "Astrolabe"
 
-Cosmetic: the window title was the lowercase package name `space-explorer`. Set it to the proper
-display name `Space Explorer` (`adw::ApplicationWindow::set_title` in the `view!`). The app-id stays
-`dev.wopperer.SpaceExplorer` (reverse-DNS, unchanged).
+Cosmetic: the window title was the lowercase package name `astrolabe`. Set it to the proper
+display name `Astrolabe` (`adw::ApplicationWindow::set_title` in the `view!`). The app-id stays
+`dev.wopperer.Astrolabe` (reverse-DNS, unchanged).
 
 ---
 
@@ -635,14 +661,14 @@ All feature configs build; clippy clean; 30 tests pass.
 
 ## 2026-06-25 — An `explore` launcher command
 
-Requested: a CLI command (`explore`) to start Space Explorer in a directory, with that directory
+Requested: a CLI command (`explore`) to start Astrolabe in a directory, with that directory
 *selected, not root*. The **selection behaviour already holds** — `main.rs` takes the first arg as the
 start dir and `App::init` calls `go_to(start)`, which keeps the browser root at `/` and *navigates* to
 the target (highlighting it in its parent column). So nothing in the app changed; the deliverable was
 just the launcher.
 
 Added (a) a `mise run install` task — `cargo install --path . --features console,syntax,treemap,pdf`,
-putting `space-explorer` on `PATH` (~/.cargo/bin); and (b) `contrib/explore.fish`, a fish function
+putting `astrolabe` on `PATH` (~/.cargo/bin); and (b) `contrib/explore.fish`, a fish function
 `explore [DIR]` that runs the binary detached (`&` + `disown`), defaulting to the current directory.
 Shipped as a contrib file (symlink/stow into `~/.config/fish/functions/`) rather than edited into the
 user's dotfiles repo. README documents both steps. Kept out of the app binary itself — launching is an
@@ -2915,7 +2941,7 @@ Looking at the prototype reshaped the design (the loop again). Two corrections:
   context* with the current selection + its children highlighted within it — a nested zoom + preview
   so the frame is never lost. Captured in DESIGN P7.
 
-Verified the three panes co-visible (console + columns + map, breadcrumb "space-explorer › target",
+Verified the three panes co-visible (console + columns + map, breadcrumb "astrolabe › target",
 map showing target's `debug` at 3.2 GB). Next per plan: the powerline bar; then iterate the map's
 contextual framing + selection tie.
 
@@ -3356,8 +3382,8 @@ Testing surfaced that browse→terminal cd had regressed (reverse + highlight st
 
 Debugging note (cost me time): the app is a **single-instance GtkApplication**, so relaunches
 forwarded to a stale instance and exited — instrumented builds logged nothing and screenshots
-showed old/focus-contended windows. `pkill -f 'target/debug/space-explorer'` also matched its
-own shell (exit 144). Use `pkill -x space-explorer` + `setsid` for a clean instance. Screenshot
+showed old/focus-contended windows. `pkill -f 'target/debug/astrolabe'` also matched its
+own shell (exit 144). Use `pkill -x astrolabe` + `setsid` for a clean instance. Screenshot
 validation is unreliable here anyway (the conversation's own Ghostty grabs focus), so this fix's
 final check is interactive.
 

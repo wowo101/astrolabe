@@ -1,4 +1,4 @@
-# space-explorer — working conventions
+# astrolabe — working conventions
 
 ## How we work: experience → abstraction → experiment
 

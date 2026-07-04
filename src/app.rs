@@ -49,7 +49,7 @@ pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: Controller<Preview>,
     /// The toplevel window, kept so the title can track the current location
-    /// ("Space Explorer · <folder>").
+    /// ("Astrolabe · <folder>").
     window: adw::ApplicationWindow,
     nav: NavState,
     /// Powerline status bar (path + git + runtimes + clock) at the seam.
@@ -671,7 +671,7 @@ impl App {
     /// Set the window title to the **current folder name alone** — the "active
     /// content". By the GTK/Wayland convention the title is just the document/
     /// location; the *app name* comes from the app-id, and shells compose the two
-    /// (e.g. DMS shows "Space Explorer · <folder>"). Putting "Space Explorer" in the
+    /// (e.g. DMS shows "Astrolabe · <folder>"). Putting "Astrolabe" in the
     /// title too would double it. The filesystem root has no name, so show "/".
     fn update_window_title(&self) {
         let title = self
@@ -1236,7 +1236,7 @@ impl SimpleComponent for App {
 
     view! {
         adw::ApplicationWindow {
-            set_title: Some("Space Explorer"),
+            set_title: Some("Astrolabe"),
             set_default_width: 1100,
             set_default_height: 700,
 

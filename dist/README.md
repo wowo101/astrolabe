@@ -1,6 +1,6 @@
 # Standalone packaging
 
-Install Space Explorer as a real desktop app (launcher entry + icon + binary on
+Install Astrolabe as a real desktop app (launcher entry + icon + binary on
 `PATH`), so it runs without `mise run`:
 
 ```sh
@@ -9,19 +9,19 @@ mise run uninstall
 ```
 
 `install.sh` builds the release binary (`--features console,syntax,treemap,pdf`),
-copies it to `$PREFIX/bin/space-explorer`, and installs a `.desktop` entry whose
+copies it to `$PREFIX/bin/astrolabe`, and installs a `.desktop` entry whose
 `Exec` is the **absolute** binary path (graphical launchers don't inherit your
-shell `PATH`). It also makes Space Explorer offerable as a folder handler
-(`MimeType=inode/directory`). With `$PREFIX/bin` on your `PATH`, the
-[`explore`](../contrib/explore.fish) command and a terminal `space-explorer` work too.
+shell `PATH`). It also makes Astrolabe offerable as a folder handler
+(`MimeType=inode/directory`). With `$PREFIX/bin` on your `PATH`, launching `astrolabe [DIR]` from a
+terminal works too.
 
 ## App icon
 
-Ships with **`dev.wopperer.SpaceExplorer.svg`** — the 🔭 telescope from
+Ships with **`dev.wopperer.Astrolabe.svg`** — the 🔭 telescope from
 [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji)
 (`assets/Telescope/Color/telescope_color.svg`), **MIT licensed, © Microsoft
-Corporation** (see `dev.wopperer.SpaceExplorer.svg.LICENSE`). The `.desktop`
-references the icon name `dev.wopperer.SpaceExplorer`; `install.sh` puts the SVG in
+Corporation** (see `dev.wopperer.Astrolabe.svg.LICENSE`). The `.desktop`
+references the icon name `dev.wopperer.Astrolabe`; `install.sh` puts the SVG in
 `hicolor/scalable/apps`.
 
 To change it, replace that SVG (square viewBox) and re-run `mise run install`.

@@ -26,13 +26,13 @@ jobs:
       - name: Package tarball
         run: |
           version="${GITHUB_REF_NAME#v}"
-          pkg="space-explorer-${version}-x86_64-linux"
+          pkg="astrolabe-${version}-x86_64-linux"
           mkdir "$pkg"
-          install -m755 target/release/space-explorer "$pkg/space-explorer"
+          install -m755 target/release/astrolabe "$pkg/astrolabe"
           cp dist/install.sh dist/uninstall.sh \
-             dist/dev.wopperer.SpaceExplorer.desktop.in \
-             dist/dev.wopperer.SpaceExplorer.svg \
-             dist/dev.wopperer.SpaceExplorer.svg.LICENSE \
+             dist/dev.wopperer.Astrolabe.desktop.in \
+             dist/dev.wopperer.Astrolabe.svg \
+             dist/dev.wopperer.Astrolabe.svg.LICENSE \
              README.md "$pkg/"
           tar -czf "$pkg.tar.gz" "$pkg"
           sha256sum "$pkg.tar.gz" | tee "$pkg.tar.gz.sha256"
@@ -40,7 +40,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            space-explorer-*-x86_64-linux.tar.gz
-            space-explorer-*-x86_64-linux.tar.gz.sha256
+            astrolabe-*-x86_64-linux.tar.gz
+            astrolabe-*-x86_64-linux.tar.gz.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true

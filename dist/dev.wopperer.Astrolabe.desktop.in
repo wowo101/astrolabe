@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Space Explorer
+Name=Astrolabe
 GenericName=File Explorer
 Comment=Miller-column file explorer with a command surface and a disk-usage treemap
 Exec=@EXEC@ %f
-Icon=dev.wopperer.SpaceExplorer
+Icon=dev.wopperer.Astrolabe
 Terminal=false
 Categories=System;FileManager;FileTools;
 MimeType=inode/directory;
 Keywords=files;explorer;miller;columns;manager;
 StartupNotify=true
-StartupWMClass=dev.wopperer.SpaceExplorer
+StartupWMClass=dev.wopperer.Astrolabe

@@ -14,7 +14,7 @@ our habits — whichever restores coherence. Record the change here, and the rea
 
 ## North star
 
-space-explorer is **an explorer for the digital space that is your computer** — not a file
+astrolabe is **an explorer for the digital space that is your computer** — not a file
 manager. A file manager is for *operating on files*; an explorer is for *comprehending and
 moving through a space*. Three faculties, unified:
 

@@ -1,4 +1,4 @@
-# space-explorer
+# astrolabe
 
 A sleek & native-feeling **Miller-column file navigator** (macOS Finder "column view") for
 Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
@@ -118,7 +118,7 @@ default is required. (`mise exec -- cargo run` also works and skips the task run
 ### Standalone install (desktop app)
 
 **Prebuilt:** each tagged release ships a binary tarball (built on Arch, so it matches a rolling
-Arch/CachyOS system) on the [Releases](https://github.com/wowo101/space-explorer/releases) page —
+Arch/CachyOS system) on the [Releases](https://github.com/wowo101/astrolabe/releases) page —
 download, extract, and run `./install.sh`.
 
 Or build and install from source:
@@ -128,22 +128,16 @@ mise run install     # release build → ~/.local/bin + a .desktop entry & icon 
 mise run uninstall   # remove it
 ```
 
-This installs the release binary to `~/.local/bin/space-explorer` and a `.desktop` launcher with an
+This installs the release binary to `~/.local/bin/astrolabe` and a `.desktop` launcher with an
 **absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). It ships with a 🔭
-telescope icon (Microsoft Fluent Emoji, MIT) — replace `dist/dev.wopperer.SpaceExplorer.svg` to change
+telescope icon (Microsoft Fluent Emoji, MIT) — replace `dist/dev.wopperer.Astrolabe.svg` to change
 it; see [`dist/README.md`](./dist/README.md). Override the location with `PREFIX`
 (e.g. `PREFIX=/usr/local sudo dist/install.sh`).
 
-**The `explore` command.** With `~/.local/bin` on your `PATH` (from the install above), add the shell
-function to launch from a terminal:
-
-```sh
-ln -s "$PWD/contrib/explore.fish" ~/.config/fish/functions/explore.fish   # (or stow from dotfiles)
-```
-
-Then `explore [DIR]` opens Space Explorer in `DIR` (default: the current directory), detached from the
-shell. The directory opens **selected in its filesystem context** — the browser root stays `/` and the
-target is navigated to (highlighted in its parent column), not shown as a standalone root.
+**Launching from a terminal.** With `~/.local/bin` on your `PATH` (from the install above),
+`astrolabe [DIR]` opens the browser at `DIR` (default: the current directory); append `&` to detach it
+from the shell. The directory opens **selected in its filesystem context** — the browser root stays `/`
+and the target is navigated to (highlighted in its parent column), not shown as a standalone root.
 
 **Runtime deps:** image previews need **`glycin-loaders`** (GTK ≥ 4.20 decodes images via
 glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —

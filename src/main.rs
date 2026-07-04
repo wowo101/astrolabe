@@ -1,4 +1,4 @@
-//! space-explorer — Phase 0 spike.
+//! astrolabe — a Miller-column file navigator for Linux/Wayland.
 //!
 //! Goal of this spike: validate the GTK4 + relm4 stack for a Miller-column file
 //! navigator, and in particular confirm that **native kinetic scroll feel on
@@ -65,7 +65,7 @@ fn main() {
     // runs (you keep interacting with the stale process). A real footgun during
     // iterative development; defaulting to independent instances avoids it.
     let adw_app = adw::Application::builder()
-        .application_id("dev.wopperer.SpaceExplorer")
+        .application_id("dev.wopperer.Astrolabe")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let app = RelmApp::from_app(adw_app).with_args(vec![]);

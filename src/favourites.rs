@@ -47,7 +47,7 @@ pub fn label_for(path: &Path) -> String {
 
 fn config_path() -> PathBuf {
     glib::user_config_dir()
-        .join("space-explorer")
+        .join("astrolabe")
         .join("favourites")
 }
 

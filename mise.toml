@@ -20,7 +20,7 @@ description = "Run with the command surface + treemap insight view + PDF preview
 run = "cargo run --features console,syntax,treemap,pdf"
 
 [tasks.install]
-description = "Install Space Explorer standalone: release binary + .desktop + icon → ~/.local (see dist/)"
+description = "Install Astrolabe standalone: release binary + .desktop + icon → ~/.local (see dist/)"
 run = "dist/install.sh"
 
 [tasks.uninstall]
