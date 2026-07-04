@@ -223,7 +223,14 @@ exception:** a file monitor can occasionally drop an event (observed: a trashed 
 re-navigation). So after an action succeeds, each *visible* column whose directory the action wrote to
 runs a cheap reconcile — compare the on-disk entry count (one `read_dir`, no per-entry `stat`) to the
 model's, and re-enumerate only on a mismatch. It's a no-op (no flicker) when the monitor worked, so
-the monitor stays the primary mechanism and this just catches the rare miss.
+the monitor stays the primary mechanism and this just catches the rare miss. **The check is
+*deferred*, not immediate** — because a monitor event can arrive a beat *after* the command completes,
+an immediate check mistakes that in-flight gap for a drop and re-enumerates needlessly, which
+double-adds a just-moved file (the queued event then fires against the freshly-rebuilt model) and
+resets the scroll to top. Waiting a short beat lets the event land, so only a *genuine* miss survives
+to trigger a rebuild — and that rare rebuild preserves the vertical scroll (restored once the async
+reload settles) so it doesn't jump to top either. The distinction that makes this correct: a *dropped*
+event is a permanent gap; an *in-flight* one closes itself. Reconcile is for the former only.
 
 *The monitor reflects a directory's **contents**; it does not reflect **`nav.path` itself**.* A
 `GtkDirectoryList` monitors the folder a column shows, so removing an *entry* updates that column —

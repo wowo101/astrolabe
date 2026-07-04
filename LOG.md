@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Defer the missed-event reconcile (kills the paste double + the move scroll-to-top)
+
+Two feedback symptoms with one root cause: **cut+paste showed the file twice in the target**, and
+**a drag-drop move scrolled the source column to the top**. Both came from the belt-and-suspenders
+reconcile (`ReconcileIfStale`) firing when it shouldn't.
+
+The reconcile compares the on-disk entry count to the model's and, on a mismatch, re-enumerates
+(`set_file(None)`/`set_file(Some)`) to catch a *dropped* monitor event. But it ran *immediately* on
+`CommandDone`, and a monitor event routinely arrives a beat **after** the command's process exits — so
+the count is transiently short by one, the reconcile mistakes that in-flight gap for a drop, and
+re-enumerates. Then the still-queued monitor event fires against the freshly-rebuilt model:
+- **paste (an add into the target):** the moved file is added twice → the duplicate row.
+- **move (a remove from the source):** `set_file(None)` empties the model → the ListView jumps to
+  position 0 → "scrolls to top."
+
+The fix is to tell an *in-flight* event apart from a *dropped* one, and only a dropped event is a
+permanent gap. So the staleness check is now **deferred** (`RECONCILE_DELAY_MS` = 250ms, inotify
+delivers in a few ms): let the event land, then re-check — the count matches, so no re-enumeration.
+Only a genuine miss survives the delay, and that rare rebuild now **preserves the vertical scroll**
+(captured before, restored via a one-shot `loading` notify once the async reload settles) so it
+doesn't jump to top either. Per-column debounce (one pending check, coalesced).
+
+Deferral alone fixes both reported cases (the common path stops re-enumerating entirely); the
+scroll-preserve covers the rare true miss. DESIGN P8's reconcile note gained the deferred/in-flight
+distinction. Shipping + default configs clippy-clean.
+
+---
+
 ## 2026-07-04 — Prune the nav path when a directory in it is deleted (and reveal spawn errors)
 
 Two linked symptoms from the feedback: **(1)** trashing the folder you're inside left its contents

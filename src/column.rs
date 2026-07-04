@@ -31,6 +31,13 @@ const WIDTH: i32 = 240;
 const MIN_WIDTH: i32 = 140;
 const MAX_WIDTH: i32 = 900;
 
+/// How long `ReconcileIfStale` waits before deciding a count mismatch is a *dropped*
+/// monitor event rather than one still in flight. inotify delivery is typically a
+/// few ms; this leaves ample room so an in-flight add/remove lands first (and the
+/// eager re-enumeration that would double-add or scroll-to-top never fires).
+#[cfg(feature = "console")]
+const RECONCILE_DELAY_MS: u64 = 250;
+
 /// The width a column opens at on this display: roughly a quarter of a half-screen
 /// window (≈ the first monitor's width / 8), so a typical half-screen tile shows
 /// about four columns at a comfortable reading width. Computed once at startup and held —
@@ -120,6 +127,11 @@ pub struct Column {
     /// Pending "single-click on a selected file → rename" timer, cancelled if a
     /// double-click (open) arrives first.
     rename_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+    /// Debounce for `ReconcileIfStale`: the staleness re-check is deferred so an
+    /// in-flight monitor event can land before we treat a count gap as a dropped
+    /// one. One pending check per column (coalesced).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    reconcile_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
     /// Shared search hits — badges (matches inside a directory) + matched-file
     /// highlight; read in `bind` and on `RefreshSearch`.
     search: SharedSearch,
@@ -324,6 +336,7 @@ impl FactoryComponent for Column {
             clipboard_held: init.clipboard_held,
             search: init.search,
             rename_timer: Rc::new(RefCell::new(None)),
+            reconcile_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
             width: init.width,
         }
@@ -1175,21 +1188,63 @@ impl FactoryComponent for Column {
             ColumnInput::RefreshFilter => {
                 self.filter.changed(gtk::FilterChange::Different);
             }
-            // Belt-and-suspenders for a missed file-monitor event: if the entry count
-            // on disk differs from the model's, the monitor missed a change (add or
-            // remove) — force a re-read. Cheap: one `read_dir` (a `getdents`, no
-            // per-entry `stat`) vs the model's count. When they match (the monitor
-            // worked — the common case) it does nothing, so no flicker. The raw
-            // `directory_list` count is comparable to `read_dir` (both list all
-            // entries; the hidden-files *filter* sits above it).
+            // Belt-and-suspenders for a *missed* file-monitor event: if the entry
+            // count on disk differs from the model's, the monitor may have dropped a
+            // change (add or remove). But an event can also arrive a beat *after* the
+            // action completes — so checking immediately mistakes that in-flight gap
+            // for a drop and re-enumerates needlessly, which (a) double-adds a
+            // just-moved file (the queued monitor event then fires against the fresh
+            // model) and (b) resets the scroll to top. So *defer* the check: let the
+            // event land, and only a genuine miss survives the delay. Cheap: one
+            // `read_dir` (a `getdents`, no per-entry `stat`) vs the model's count,
+            // once per column (coalesced), and a no-op when the monitor worked (the
+            // common case). The raw `directory_list` count is comparable to
+            // `read_dir` (both list all entries; the hidden-files filter sits above).
             #[cfg(feature = "console")]
             ColumnInput::ReconcileIfStale => {
-                let on_disk = std::fs::read_dir(&self.dir).map(|it| it.count());
-                if on_disk.is_ok_and(|n| n != self.directory_list.n_items() as usize) {
-                    let file = gio::File::for_path(&self.dir);
-                    self.directory_list.set_file(None::<&gio::File>);
-                    self.directory_list.set_file(Some(&file));
+                if self.reconcile_timer.borrow().is_some() {
+                    return; // a check is already pending
                 }
+                let dir = self.dir.clone();
+                let list = self.directory_list.clone();
+                let vadj = self.list_view.as_ref().and_then(|lv| lv.vadjustment());
+                let timer = self.reconcile_timer.clone();
+                let id = gtk::glib::timeout_add_local_once(
+                    Duration::from_millis(RECONCILE_DELAY_MS),
+                    move || {
+                        timer.borrow_mut().take();
+                        let stale = std::fs::read_dir(&dir)
+                            .map(|it| it.count())
+                            .is_ok_and(|n| n != list.n_items() as usize);
+                        if !stale {
+                            return; // the monitor caught up — no genuine miss
+                        }
+                        // A genuine miss: re-enumerate. Preserve the vertical scroll
+                        // so this rare rebuild doesn't jump to top — restore it once
+                        // the async reload settles (a one-shot on `loading`).
+                        if let Some(vadj) = vadj {
+                            let keep = vadj.value();
+                            let handler = Rc::new(RefCell::new(None));
+                            let handler2 = handler.clone();
+                            let list2 = list.clone();
+                            let h = list.connect_loading_notify(move |l| {
+                                if l.is_loading() {
+                                    return;
+                                }
+                                let max = (vadj.upper() - vadj.page_size()).max(0.0);
+                                vadj.set_value(keep.min(max));
+                                if let Some(id) = handler2.borrow_mut().take() {
+                                    list2.disconnect(id);
+                                }
+                            });
+                            *handler.borrow_mut() = Some(h);
+                        }
+                        let file = gio::File::for_path(&dir);
+                        list.set_file(None::<&gio::File>);
+                        list.set_file(Some(&file));
+                    },
+                );
+                *self.reconcile_timer.borrow_mut() = Some(id);
             }
             ColumnInput::SelectChild(path) => {
                 *self.desired.borrow_mut() = Some(path);
