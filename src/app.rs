@@ -1380,7 +1380,10 @@ impl SimpleComponent for App {
             default_col_width: crate::column::default_width(),
             last_hover_col: Cell::new(None),
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
-            show_hidden: Rc::new(Cell::new(true)),
+            // Hidden files are off by default (the Finder/Nautilus norm); the eye
+            // toggle reveals them, and `reveal_hidden_in_path` still switches it on
+            // automatically when a navigation target lives under a dot-directory.
+            show_hidden: Rc::new(Cell::new(false)),
             show_hidden_toggle: None,
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "terminal")]
@@ -1506,7 +1509,7 @@ impl SimpleComponent for App {
             show_hidden.add_css_class("flat");
             show_hidden.set_cursor_from_name(Some("pointer"));
             show_hidden.set_tooltip_text(Some("Show hidden files"));
-            show_hidden.set_active(true);
+            show_hidden.set_active(false);
             {
                 let input = sender.input_sender().clone();
                 show_hidden.connect_toggled(move |b| {
@@ -1691,7 +1694,7 @@ impl SimpleComponent for App {
             toggle.set_icon_name("view-reveal-symbolic");
             toggle.set_cursor_from_name(Some("pointer"));
             toggle.set_tooltip_text(Some("Show hidden files"));
-            toggle.set_active(true);
+            toggle.set_active(false);
             let input = sender.input_sender().clone();
             toggle.connect_toggled(move |b| {
                 let _ = input.send(AppMsg::SetShowHidden(b.is_active()));

@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-04 — Hidden files off by default
+
+From a round of hands-on feedback. Hidden files defaulted to *shown*, which is the reverse of
+the Finder/Nautilus norm and buried real content under dotfiles. Flipped the default off: the
+shared `show_hidden` flag now starts `false` (`app.rs`), and both eye toggles (the console
+action-bar one and the non-console header one) start inactive to match. The reveal machinery is
+untouched — the eye toggle still shows them, and `reveal_hidden_in_path` still switches show-hidden
+*on* automatically when a navigation target passes through a dot-directory (so jumping to a
+favourite like Trash under `~/.local/…`, or a search hit in a hidden dir, still lands correctly).
+Three lines; both the shipping (`console,syntax,treemap,pdf`) and default configs check clean.
+
+First of a feedback batch; the rest (path-pruning on delete, reveal-on-error, the reconcile
+scroll/double races, rename selection, column-resize feel, and three features) follow as their
+own entries.
+
+---
+
 ## 2026-06-26 — Release v0.1.3
 
 Cut 0.1.3. Changes since v0.1.2: the window-title fix (content only — entry below) and the CI/release

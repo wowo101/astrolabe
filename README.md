@@ -191,8 +191,10 @@ logic only (path chains, config parsing, formatting), no display server needed.
       space deselects it and collapses the columns to its right.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
-- [x] Per-column header (folders / files / total size); hidden dotfiles dimmed, with a
-      header-bar switch to show/hide them (the future home for sorting options). Selection
+- [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
+      default** (revealed by the eye toggle, and automatically when you navigate into a
+      dot-directory), and **dimmed** when shown (the toggle is the future home for sorting
+      options). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
 - [x] **Symlinks** are marked: the name is **italic** with the target in a tooltip (`→ target`),
