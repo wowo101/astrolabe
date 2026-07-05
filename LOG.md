@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-05 — Post-review hardening: doc layout self-corrects from show_texture
+
+The independent review of the preview-fixes commit confirmed one altitude finding and two
+cleanups (and refuted three plausible-sounding regressions — the icon-in-short-pane and two
+pinch-anchor claims all turned out to be pre-existing or geometrically impossible, which is
+exactly what the verify pass is for).
+
+**The altitude finding (the one that mattered):** the first-PDF fix hardened the *heal* (the
+page-size notify now defers its relayout) but left the *source* untouched — `show_texture`
+still laid a doc out synchronously against a possibly-unallocated scroller (width 0 → 1px),
+so correctness hinged on exactly one notify firing. Now `show_texture` self-corrects: after
+the stack switch it schedules the same deferred relayout, which runs after the allocation the
+switch queued — idempotent when the width was already right, and no longer dependent on a
+single external signal.
+
+**The cleanups, folded into the same change:** the deferred relayout is now one shared
+`defer_doc_layout` (was about to become a fourth hand-rolled clone-then-idle block), and it
+coalesces bursts with the `pending`-flag idiom from column.rs — a pane-resize drag fires one
+page-size notify per allocation, and previously each queued its own idle. The zoom envelope
+got names (`DOC_ZOOM_MIN`/`ZOOM_MAX` beside `DOC_WIDTH_FRAC`) instead of bare literals in the
+gesture handler. Bundling the image page's five parallel handles (`picture`, scroller, zoom,
+aspect, pending flag) into a clonable `ImagePage` struct fell out of the signature pressure —
+`show_texture` had hit eight parameters — and shrank the PDF completion closure's captures to
+two.
+
+---
+
 ## 2026-07-05 — Preview: first-PDF 1px layout, doc zoom-out, centred icon
 
 Three fixes from one feedback round, all in `preview.rs`.

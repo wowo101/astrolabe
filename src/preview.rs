@@ -30,18 +30,28 @@ const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;
 
-pub struct Preview {
-    visible: bool,
-    stack: gtk::Stack,
+/// The zoomable image page's widgets + state, bundled so the layout helpers and
+/// the PDF worker's completion closure handle one clonable unit instead of five
+/// parallel clones.
+#[derive(Clone)]
+struct ImagePage {
     picture: gtk::Picture,
-    /// The "image" page's scroller (holds `picture`); re-laid-out on resize.
-    image_scroll: gtk::ScrolledWindow,
+    /// The page's scroller (holds `picture`); re-laid-out on resize.
+    scroll: gtk::ScrolledWindow,
     /// Current image zoom (1.0 = fit / a doc's 75%-width base). Reset on each new image.
     zoom: Rc<Cell<f64>>,
     /// `Some(height/width)` while a *rendered document* (PDF) is shown: it lays out
     /// at 75% of the pane width and scrolls, rather than fitting the viewport like a
     /// photo. `None` for images. Drives `layout_picture` (render, resize, zoom).
     doc_aspect: Rc<Cell<Option<f64>>>,
+    /// Coalesces deferred doc relayouts (see `defer_doc_layout`).
+    layout_pending: Rc<Cell<bool>>,
+}
+
+pub struct Preview {
+    visible: bool,
+    stack: gtk::Stack,
+    image_page: ImagePage,
     /// Bumped on every `render`; an off-thread render (PDF) checks it on completion
     /// and discards its result if the selection has since changed (so arrow-keying
     /// through a folder of PDFs never shows a stale page).
@@ -130,37 +140,24 @@ impl SimpleComponent for Preview {
         // `Some(aspect)` while a rendered document is shown (see `doc_aspect`).
         let zoom: Rc<Cell<f64>> = Rc::new(Cell::new(1.0));
         let doc_aspect: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
+        let doc_layout_pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
         // Re-lay-out the image page when the pane width changes (the doc width is a
         // fraction of it). Mirrors the inset's page-size hook; only docs need it
         // (an image fits the viewport via content-fit and tracks resize for free).
         {
-            let picture = picture.clone();
-            let zoom = zoom.clone();
-            let doc_aspect = doc_aspect.clone();
-            let scroll = image_scroll.clone();
+            let page = ImagePage {
+                picture: picture.clone(),
+                scroll: image_scroll.clone(),
+                zoom: zoom.clone(),
+                doc_aspect: doc_aspect.clone(),
+                layout_pending: doc_layout_pending.clone(),
+            };
             image_scroll
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
-                    if doc_aspect.get().is_some() {
-                        // Defer out of the allocation pass this notify fires within —
-                        // a set_size_request here is a queue_resize *during*
-                        // allocation, which GTK can drop. That drop is fatal exactly
-                        // once: the session's first preview being a PDF lays out
-                        // against a never-allocated scroller (width 0 → a 1px
-                        // sliver, "first click shows no preview"), and this notify —
-                        // fired by that first allocation — is its only heal.
-                        let (scroll, picture, zoom, doc_aspect) = (
-                            scroll.clone(),
-                            picture.clone(),
-                            zoom.clone(),
-                            doc_aspect.clone(),
-                        );
-                        gtk::glib::idle_add_local_once(move || {
-                            if doc_aspect.get().is_some() {
-                                layout_picture(&scroll, &picture, zoom.get(), doc_aspect.get());
-                            }
-                        });
+                    if page.doc_aspect.get().is_some() {
+                        defer_doc_layout(&page);
                     }
                 });
         }
@@ -182,11 +179,8 @@ impl SimpleComponent for Preview {
                 let scroll = image_scroll.clone();
                 let doc_aspect = doc_aspect.clone();
                 gesture.connect_scale_changed(move |g, scale| {
-                    // An image's base (1.0) already fits the viewport, so it only
-                    // zooms in; a doc's base is the 75%-width column, which can
-                    // usefully shrink further (overview of a large page).
-                    let min = if doc_aspect.get().is_some() { 0.25 } else { 1.0 };
-                    let z = (base.get() * scale).clamp(min, 8.0);
+                    let min = if doc_aspect.get().is_some() { DOC_ZOOM_MIN } else { 1.0 };
+                    let z = (base.get() * scale).clamp(min, ZOOM_MAX);
                     zoom.set(z);
                     let aspect = doc_aspect.get();
                     // An image fitted at z≈1 needs no pan-anchoring (it just fits).
@@ -371,10 +365,13 @@ impl SimpleComponent for Preview {
         let model = Preview {
             visible: false,
             stack,
-            picture,
-            image_scroll,
-            zoom,
-            doc_aspect,
+            image_page: ImagePage {
+                picture,
+                scroll: image_scroll,
+                zoom,
+                doc_aspect,
+                layout_pending: doc_layout_pending,
+            },
             render_gen: Rc::new(Cell::new(0)),
             icon,
             #[cfg(feature = "syntax")]
@@ -470,15 +467,8 @@ impl Preview {
         let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
         if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
             if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
-                show_texture(
-                    &self.picture,
-                    &self.image_scroll,
-                    &self.zoom,
-                    &self.doc_aspect,
-                    &self.stack,
-                    &texture,
-                    None, // a photo fits the viewport
-                );
+                // A photo fits the viewport (`None` aspect).
+                show_texture(&self.image_page, &self.stack, &texture, None);
                 return;
             }
         }
@@ -521,11 +511,8 @@ impl Preview {
                 self.stack.set_visible_child_name("loading");
                 let gen = self.render_gen.get();
                 let handle = gio::spawn_blocking(move || render_pdf_pixels(&path));
-                let picture = self.picture.clone();
-                let scroll = self.image_scroll.clone();
+                let page = self.image_page.clone();
                 let stack = self.stack.clone();
-                let zoom = self.zoom.clone();
-                let doc_aspect = self.doc_aspect.clone();
                 let icon = self.icon.clone();
                 let render_gen = self.render_gen.clone();
                 let gicon = info.as_ref().and_then(|i| i.icon());
@@ -540,15 +527,7 @@ impl Preview {
                         Some(px) => {
                             // A PDF is a rendered document → 75%-width, scrolling.
                             let aspect = px.height as f64 / px.width.max(1) as f64;
-                            show_texture(
-                                &picture,
-                                &scroll,
-                                &zoom,
-                                &doc_aspect,
-                                &stack,
-                                &pdf_texture(px),
-                                Some(aspect),
-                            );
+                            show_texture(&page, &stack, &pdf_texture(px), Some(aspect));
                         }
                         None => {
                             // Not a renderable PDF (encrypted, broken) → icon.
@@ -763,6 +742,11 @@ fn pdf_texture(px: PdfPixels) -> gtk::gdk::Texture {
 
 /// Fraction of the pane width a rendered document occupies at zoom 1.
 const DOC_WIDTH_FRAC: f64 = 0.75;
+/// The pinch-zoom envelope. An image's floor is 1.0 (its base already fits the
+/// viewport; shrinking further is useless letterboxing); a doc's base is the
+/// `DOC_WIDTH_FRAC` column, which usefully shrinks further to an overview.
+const DOC_ZOOM_MIN: f64 = 0.25;
+const ZOOM_MAX: f64 = 8.0;
 
 /// Size `picture` within its `scroll` for the current `zoom` and mode:
 /// - a **rendered document** (`Some(aspect)` = height/width) takes
@@ -791,34 +775,60 @@ fn layout_picture(
     }
 }
 
+/// Re-run the doc layout from an idle, coalescing bursts via `pending` (a
+/// pane-resize drag fires a page-size notify per allocation — one relayout per
+/// frame is enough). The deferral itself is load-bearing twice over: the notify
+/// fires *inside* the allocation pass, where a `set_size_request` is a
+/// `queue_resize` GTK can drop; and a doc shown before its scroller is allocated
+/// (the session's first preview being a PDF) can only lay out correctly after
+/// that allocation. `doc_aspect` is re-read at fire time, so a selection change
+/// mid-flight (doc → image) makes the idle a no-op.
+fn defer_doc_layout(page: &ImagePage) {
+    if page.layout_pending.replace(true) {
+        return;
+    }
+    let page = page.clone();
+    gtk::glib::idle_add_local_once(move || {
+        page.layout_pending.set(false);
+        if page.doc_aspect.get().is_some() {
+            layout_picture(&page.scroll, &page.picture, page.zoom.get(), page.doc_aspect.get());
+        }
+    });
+}
+
 /// Show `texture` on the zoomable image page. `aspect` is `Some(height/width)` for
 /// a rendered document (75%-width, scrolling) or `None` for an image (fit). Shared
 /// by the image and PDF paths; the latter calls it from its worker-completion
-/// closure, which holds widget clones rather than `&self`, so this takes the widgets.
+/// closure, which holds an `ImagePage` clone rather than `&self`.
 fn show_texture(
-    picture: &gtk::Picture,
-    scroll: &gtk::ScrolledWindow,
-    zoom: &Rc<Cell<f64>>,
-    doc_aspect: &Rc<Cell<Option<f64>>>,
+    page: &ImagePage,
     stack: &gtk::Stack,
     texture: &gtk::gdk::Texture,
     aspect: Option<f64>,
 ) {
-    picture.set_paintable(Some(texture));
-    zoom.set(1.0); // a new texture starts at its base (fit / 75%-width)
-    doc_aspect.set(aspect);
+    page.picture.set_paintable(Some(texture));
+    page.zoom.set(1.0); // a new texture starts at its base (fit / 75%-width)
+    page.doc_aspect.set(aspect);
     // A doc is a centred, top-anchored column; an image fills the viewport so
     // content-fit can letterbox it. (The alignment difference is why a doc must not
     // share the image's fill behaviour.)
     if aspect.is_some() {
-        picture.set_halign(gtk::Align::Center);
-        picture.set_valign(gtk::Align::Start);
+        page.picture.set_halign(gtk::Align::Center);
+        page.picture.set_valign(gtk::Align::Start);
     } else {
-        picture.set_halign(gtk::Align::Fill);
-        picture.set_valign(gtk::Align::Fill);
+        page.picture.set_halign(gtk::Align::Fill);
+        page.picture.set_valign(gtk::Align::Fill);
     }
-    layout_picture(scroll, picture, 1.0, aspect);
+    layout_picture(&page.scroll, &page.picture, 1.0, aspect);
     stack.set_visible_child_name("image");
+    // A doc laid out against a not-yet-allocated scroller (the session's first
+    // preview is a PDF) came out 1px wide above — self-correct by re-laying-out
+    // from an idle, which runs after the allocation the stack switch just queued.
+    // Idempotent when the width was already right; not left to the scroller's
+    // page-size notify alone, so correctness doesn't hinge on one signal.
+    if aspect.is_some() {
+        defer_doc_layout(page);
+    }
 }
 
 /// A file's lowercased extension, if any (`README.MD` → `md`).
