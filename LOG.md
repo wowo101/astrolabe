@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-05 — install.sh clears the legacy scalable colour SVG
+
+The new app icon didn't show up in the shell after the icon commits — the installed copy
+in `~/.local` simply predated them, but re-running `dist/install.sh` wasn't enough on its
+own: the *old* install had put a full-colour SVG at `scalable/apps/$APP_ID.svg`, and the
+new installer never touches that path (scalable/ now carries only the symbolic mark), so
+the stale telescope kept shadowing the fresh sized PNGs in icon lookup. `uninstall.sh`
+already knew about this legacy file; `install.sh` now removes it too, so upgrading over an
+old install self-heals instead of requiring a manual `rm`.
+
+---
+
 ## 2026-07-05 — Symbolic mark: a hand-drawn, size-adaptive astrolabe
 
 Added the monochrome companion to the colour app icon — two SVGs in `dist/`

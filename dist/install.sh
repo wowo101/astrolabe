@@ -46,6 +46,9 @@ sed "s|@EXEC@|$BIN_DIR/astrolabe|g" \
 # master PNG; downscale it into each hicolor bucket if ImageMagick is present (crisper at
 # menu sizes than a single file the theme downscales), else drop just the 512 in.
 master="$assets/$APP_ID.png"
+# Older installs put a full-colour SVG in scalable/; it would shadow the sized PNGs
+# in icon lookup (scalable/ only carries the symbolic mark now), so clear it out.
+rm -f "$ICON_HICOLOR/scalable/apps/$APP_ID.svg"
 if [ -f "$master" ]; then
     magick=""
     command -v magick  >/dev/null 2>&1 && magick="magick"
