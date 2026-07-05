@@ -80,9 +80,11 @@ point in it, shown as the chain from `/` down. The CLI start argument only choos
 browser opens, not a boundary.
 
 **Preview:** files show a preview column — text via `GtkSourceView`, images via
-`GdkTexture`/thumbnails. A **metadata panel floats over the top** (95% opaque); text and images fill
-the pane with the panel floating over *their* top, while the generic-file icon is inset just below it
-(the inset tracks the panel's height, re-measured after layout and on pane resize). Every page lives in
+`GdkTexture`/thumbnails. Images pinch-zoom in from their fit; PDFs render as a 75%-width page column
+that zooms both ways (0.25×–8×). A **metadata panel floats over the top** (95% opaque); text and
+images fill the pane with the panel floating over *their* top, while the generic-file icon is
+**centred in the space below it** (the panel inset tracks its height, re-measured after layout and on
+pane resize). Every page lives in
 a **minimum-height-0 scroller** (`External` vertical policy) so, in the treemap layout, collapsing the
 bottom pane slides it **flat to the bare seam** — no leftover metadata or preview sliver — whatever the
 file type.

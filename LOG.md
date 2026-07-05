@@ -5,6 +5,40 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-05 — Preview: first-PDF 1px layout, doc zoom-out, centred icon
+
+Three fixes from one feedback round, all in `preview.rs`.
+
+**First click on a PDF shows no preview — likely root cause found (deterministic).** The
+2026-07-04 investigation hardened the selection-echo path but couldn't confirm the cause.
+Re-reading the *PDF-specific* pipeline turned up a hole the selection theory missed: when the
+session's **first** preview is a PDF, the image page has never been allocated, so the render
+completion's `layout_picture` reads `scroll.width() == 0` and sizes the page to **1×1 px** — a
+blank pane that reads as "no preview". The intended heal (the image scroller's `page-size`
+notify, fired by that first allocation) called `layout_picture` **synchronously inside the
+allocation pass**, where the resulting `queue_resize` can be dropped by GTK — the neighbouring
+text-page handler already defers to idle for exactly this re-entrancy. This explains the
+symptom's shape precisely: PDF-only (images use content-fit with no size request, so width 0 is
+harmless), first-click-only (any later preview finds the scroller allocated), and intermittent
+(depends on whether the mid-allocation resize survives). Fix: defer that relayout to idle, like
+its text-page sibling. Honest status: strongly implicated by mechanism, but the intermittent
+repro means it still wants a hands-on confirmation (`RUST_LOG=astrolabe=debug` traces remain in
+place if it recurs).
+
+**PDFs couldn't zoom out.** The pinch clamp was `1.0..8.0` for everything — right for an image
+(base 1.0 = already fits the viewport; shrinking further is useless letterboxing) but wrong for
+a doc, whose base is the 75%-width column and which usefully shrinks to an overview. The
+minimum is now mode-dependent: 0.25 for docs, 1.0 for images. `layout_picture` already handled
+sub-1 doc zooms (it just scales the width fraction), so no layout change was needed.
+
+**Generic-file icon: centred and bigger.** Was 64 px, top-aligned under the panel with a fixed
+32 px margin — read as jammed into the corner. Now 96 px and vertically **centred in the space
+below the floating panel**: with `valign: Center`, GTK centres the widget-*plus-margins* box, so
+keeping `apply_content_inset`'s panel-height top margin shifts the centring region down by
+exactly the panel — no new geometry code, the existing inset does the job.
+
+---
+
 ## 2026-07-05 — install.sh clears the legacy scalable colour SVG
 
 The new app icon didn't show up in the shell after the icon commits — the installed copy

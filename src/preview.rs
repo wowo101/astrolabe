@@ -143,7 +143,24 @@ impl SimpleComponent for Preview {
                 .hadjustment()
                 .connect_notify_local(Some("page-size"), move |_, _| {
                     if doc_aspect.get().is_some() {
-                        layout_picture(&scroll, &picture, zoom.get(), doc_aspect.get());
+                        // Defer out of the allocation pass this notify fires within —
+                        // a set_size_request here is a queue_resize *during*
+                        // allocation, which GTK can drop. That drop is fatal exactly
+                        // once: the session's first preview being a PDF lays out
+                        // against a never-allocated scroller (width 0 → a 1px
+                        // sliver, "first click shows no preview"), and this notify —
+                        // fired by that first allocation — is its only heal.
+                        let (scroll, picture, zoom, doc_aspect) = (
+                            scroll.clone(),
+                            picture.clone(),
+                            zoom.clone(),
+                            doc_aspect.clone(),
+                        );
+                        gtk::glib::idle_add_local_once(move || {
+                            if doc_aspect.get().is_some() {
+                                layout_picture(&scroll, &picture, zoom.get(), doc_aspect.get());
+                            }
+                        });
                     }
                 });
         }
@@ -165,7 +182,11 @@ impl SimpleComponent for Preview {
                 let scroll = image_scroll.clone();
                 let doc_aspect = doc_aspect.clone();
                 gesture.connect_scale_changed(move |g, scale| {
-                    let z = (base.get() * scale).clamp(1.0, 8.0);
+                    // An image's base (1.0) already fits the viewport, so it only
+                    // zooms in; a doc's base is the 75%-width column, which can
+                    // usefully shrink further (overview of a large page).
+                    let min = if doc_aspect.get().is_some() { 0.25 } else { 1.0 };
+                    let z = (base.get() * scale).clamp(min, 8.0);
                     zoom.set(z);
                     let aspect = doc_aspect.get();
                     // An image fitted at z≈1 needs no pan-anchoring (it just fits).
@@ -251,12 +272,14 @@ impl SimpleComponent for Preview {
         };
 
         let icon = gtk::Image::new();
-        icon.set_pixel_size(64);
+        icon.set_pixel_size(96);
         icon.set_halign(gtk::Align::Center);
         icon.set_hexpand(true); // fill the scroller's width so halign centres the icon
-        // Sit below the metadata with breathing room, not jammed under it.
-        icon.set_valign(gtk::Align::Start);
-        icon.set_margin_top(32);
+        // Centre in the space *below* the floating panel: with valign Center, GTK
+        // centres the widget-plus-margins box, so the panel-height top margin
+        // (apply_content_inset) shifts the centre down by half the panel — i.e.
+        // the icon centres in the visible region under it.
+        icon.set_valign(gtk::Align::Center);
         icon.add_css_class("dim-label");
         // In a min-height-0 scroller so the icon's inset below the panel can't floor the
         // pane's collapse — this page slides flat to the seam. The vertical policy must be
@@ -644,8 +667,9 @@ impl Preview {
 /// bare seam. Only the two pages that would otherwise render *under* the panel are inset:
 /// - the **text** page scrolls under the panel, so the inset is the text view's own top
 ///   margin (first line below the panel, then slides behind it as you scroll);
-/// - the **icon** ("none") page sits below the panel, so the inset is the icon's top
-///   margin, inside its scroller.
+/// - the **icon** ("none") page centres below the panel: the inset is the icon's top
+///   margin (inside its scroller), which with `valign: Center` shifts the centring
+///   region down by the panel's height — the icon centres in the space under it.
 ///
 /// The **image** page fills the pane with the panel floating over its top (like the text
 /// page), and the transient **loading** spinner needs no inset.
