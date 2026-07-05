@@ -5,6 +5,43 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-05 — Symbolic mark: a hand-drawn, size-adaptive astrolabe
+
+Added the monochrome companion to the colour app icon — two SVGs in `dist/`
+(`…-symbolic.svg` + `…-symbolic-small.svg`), installed size-adaptively into the icon theme.
+
+**Why hand-drawn, not traced.** The source render's mono glyphs were ~90-px fuzz; auto-tracing
+that yields messy paths that fall apart at 16 px. Symbolic icons are drawn on a 16-px grid for
+exactly that reason, so we drew one — using the AI glyphs (and the colour hero) only as muse.
+
+**The loop, in the small.** This was `experience → abstraction → experiment` at high frequency,
+and the previews drove it: a self-contained HTML page (`~/Downloads/astro-icon-preview.html`)
+rendering each candidate as inline `currentColor` SVG across a 128→16 px ladder on light and
+dark. (The user can't see images in the terminal, and native-Wayland windows won't screenshot
+under Niri, so a browser page was the shared canvas.) Several passes: minimal → +cardinal ticks
+→ +hub star → an inner "rete" circle → three cardinal spokes → a stepped stroke hierarchy.
+
+**Two principles fell out:**
+- **A single mark can't serve 16 px and 128 px.** Enclosing detail (inner circle, spokes,
+  alidade) that reads at 128 muds into a blob at 16. Resolved with **two forms from one design**:
+  the full mark (≥32 px) and a stripped one (≤24 px, spokes + diagonal dropped) — and the icon
+  theme's size buckets pick the legible form automatically (small → `16x16`/`24x24`, full →
+  `32x32`/`scalable`). So "size-adaptive" is a *packaging* answer, not a compromise on either end.
+- **Line weight is hierarchy.** Equal ascending steps — spokes `0.8` · diagonal `0.97` · inner
+  `1.13` · outer `1.3` — make the eye read frame → structure → detail in order, which is what
+  kept the busy full form legible rather than flat.
+
+**A geometric aside worth keeping:** the user asked to grow the inner circle from a centre high
+in the limb until it swallowed the central hub. That's over-constrained — a circle centred that
+high can't be both small *and* reach the low hub without nearly becoming the limb (an "eclipse"
+look). Surfacing the conflict with rendered options beat guessing; we kept it inscribed (centre
+drifts down as it grows) rather than overflow the limb.
+
+**Honest scope note:** nothing in-app requests a symbolic icon yet — it's installed for theme
+completeness and reuse (brand mark, a future headerbar/systray glyph). `currentColor` (not a
+GNOME `-symbolic` fill class) because the primary use is portable brand/web; GTK4 recolours
+`currentColor` fine if an in-app consumer ever appears.
+
 ## 2026-07-05 — The seam bar as the subject header (+ open-at-half by default)
 
 Two reports after the collapse fix: the bottom bar looked "completely gone when collapsed," and the

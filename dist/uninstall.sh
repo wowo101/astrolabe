@@ -15,6 +15,11 @@ for s in 512 256 128 64 48; do
 done
 rm -fv "$HICOLOR/scalable/apps/$APP_ID.svg"
 
+# Symbolic mark across its size buckets.
+for d in 16x16 24x24 32x32 scalable; do
+    rm -fv "$HICOLOR/$d/apps/$APP_ID-symbolic.svg"
+done
+
 command -v update-desktop-database >/dev/null 2>&1 && \
     update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 

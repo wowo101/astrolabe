@@ -47,3 +47,24 @@ sources if you want a drawn glyph instead — prefer a **no-attribution** licens
   <https://openclipart.org> · <https://www.svgrepo.com>
 - Attribution-required (credit in About/README): **Twemoji** (CC-BY 4.0),
   **OpenMoji** (CC-BY-SA 4.0 — also share-alike on edits).
+
+## Symbolic mark
+
+The monochrome companion to the colour icon: a line-drawn astrolabe (suspension ring,
+limb, an inner rete circle, the alidade, and three cardinal spokes) as a hand-drawn
+16-px-grid SVG. Single-colour via `currentColor`, so it renders black on its own (favicon,
+README, docs) and **recolours with the theme**. Its stroke weights step thin → thick —
+spokes `0.8` · diagonal `0.97` · inner `1.13` · outer `1.3` — for a clear hierarchy.
+
+**Two size-adaptive forms:**
+
+- **`dev.wopperer.Astrolabe-symbolic.svg`** — the full mark, for **≥ 32 px**.
+- **`dev.wopperer.Astrolabe-symbolic-small.svg`** — the spokes and diagonal dropped so the
+  centre stays legible, for **≤ 24 px**.
+
+`install.sh` puts the small form in `hicolor/{16x16,24x24}/apps/` and the full form in
+`hicolor/{32x32,scalable}/apps/`, both named `dev.wopperer.Astrolabe-symbolic.svg`, so the
+icon theme serves the legible form for whatever size is requested. Nothing in the app
+requests it yet — it's installed for theme completeness and reuse (brand mark, a future
+headerbar/systray glyph). Edit the two SVGs to change it; render a preview with
+`rsvg-convert -w 128 dev.wopperer.Astrolabe-symbolic.svg -o out.png`.

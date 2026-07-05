@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Astrolabe symbolic mark (small, ≤24 px) — the full mark with the spokes and diagonal
+     dropped, so the centre stays legible at menu sizes. Same weights as the full mark.
+     See dev.wopperer.Astrolabe-symbolic.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Astrolabe</title>
+  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke-width="1.3">
+      <circle cx="8" cy="2.2" r="1.2"/>
+      <path d="M8 3.4 V4.15"/>
+      <circle cx="8" cy="9.4" r="5.3"/>
+    </g>
+    <circle cx="8" cy="7.8" r="3.7" stroke-width="1.13"/>
+  </g>
+  <circle cx="8" cy="9.4" r="1.05" fill="currentColor"/>
+</svg>

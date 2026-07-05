@@ -65,6 +65,24 @@ if [ -f "$master" ]; then
     fi
 fi
 
+# Symbolic mark (monochrome; recolours with the theme). Size-adaptive: the small variant
+# (spokes + diagonal dropped) goes in the small buckets, the full mark in the larger ones,
+# so the icon theme picks the legible form per requested size. Nothing in-app requests it
+# yet — it's here for theme completeness and reuse (brand mark, future headerbar/systray).
+sym="$assets/$APP_ID-symbolic.svg"
+sym_small="$assets/$APP_ID-symbolic-small.svg"
+if [ -f "$sym" ] && [ -f "$sym_small" ]; then
+    for d in 16x16 24x24; do
+        dir="$ICON_HICOLOR/$d/apps"; mkdir -p "$dir"
+        install -m644 "$sym_small" "$dir/$APP_ID-symbolic.svg"
+    done
+    for d in 32x32 scalable; do
+        dir="$ICON_HICOLOR/$d/apps"; mkdir -p "$dir"
+        install -m644 "$sym" "$dir/$APP_ID-symbolic.svg"
+    done
+    echo "Installed symbolic mark (small ≤24, full 32+/scalable) → $ICON_HICOLOR"
+fi
+
 # Refresh the desktop/icon caches (best-effort; harmless if the tools are absent).
 command -v update-desktop-database >/dev/null 2>&1 && \
     update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
