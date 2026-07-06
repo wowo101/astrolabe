@@ -141,6 +141,12 @@ line astrolabe, `currentColor`, with a size-adaptive small form) — replace the
 change them; see [`dist/README.md`](./dist/README.md). Override the location with `PREFIX`
 (e.g. `PREFIX=/usr/local sudo dist/install.sh`).
 
+> **After changing the code, re-run `mise run install` to update the installed app.**
+> `~/.local/bin/astrolabe` is a *copy* from a release build — `git commit`, `cargo build`, and
+> `mise run run` never touch it, and your launcher (app menu, DMS, `.desktop`) runs that installed
+> copy, not `target/`. So a rebuild-in-place won't reach the launcher until you reinstall. Close any
+> open Astrolabe window first: it keeps executing the old binary until relaunched.
+
 **Launching from a terminal.** With `~/.local/bin` on your `PATH` (from the install above),
 `astrolabe [DIR]` opens the browser at `DIR` (default: the current directory); append `&` to detach it
 from the shell. The directory opens **selected in its filesystem context** — the browser root stays `/`
@@ -153,6 +159,26 @@ Acting on **non-writable** locations elevates via **`pkexec`** (polkit, normally
 a polkit **authentication agent** running in the session to show its prompt. **Space** quick-look needs
 **`sushi`** (GNOME's previewer — `sudo pacman -S sushi`); without it, Space is a no-op. Richer **file
 icons** use **`papirus-icon-theme`** if installed (else the base theme's generic icons); optional.
+
+### Cutting a release
+
+Releases are **git tags** (`vX.Y.Z`); the version lives in `Cargo.toml`. To cut one:
+
+```sh
+# 1. bump `version` in Cargo.toml (and refresh Cargo.lock)
+cargo build                                   # updates the astrolabe entry in Cargo.lock
+git add Cargo.toml Cargo.lock && git commit -m "release: X.Y.Z"
+# 2. tag it (annotated) and push the tag
+git tag -a vX.Y.Z -m "Astrolabe X.Y.Z"
+git push && git push origin vX.Y.Z
+```
+
+Pushing the **tag** is what cuts the release: `.github/workflows/release.yml` builds
+`--features console,syntax,treemap,pdf` **inside an Arch container** (so the binary links against
+the same library sonames as a rolling Arch/CachyOS system — an Ubuntu build mismatches, poppler
+especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and publishes them to the
+[Releases](https://github.com/wowo101/astrolabe/releases) page with generated notes. Pushing to
+`main` alone only runs CI (`ci.yml`), not a release.
 
 ## Project layout
 

@@ -5,6 +5,19 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Document the reinstall-after-change step and the release process
+
+Two process gaps closed after a "will the app I launch from DMS be the new version?" question exposed
+them. (1) `~/.local/bin/astrolabe` is a *copy* from a release build, so `git commit`, `cargo build`,
+and `mise run run` never touch what the launcher (app menu, DMS, `.desktop`) actually runs — you must
+re-run `mise run install` after a change. Nothing said so; the README install section now does. (2)
+The release process — bump `Cargo.toml`, commit `release: X.Y.Z`, annotated `vX.Y.Z` tag, push the tag
+→ `release.yml` builds in an Arch container and publishes the tarball — lived only as a one-line
+comment in the workflow; the README now has a "Cutting a release" section. We *do* already tag
+(annotated `v0.1.0`–`v0.1.3`), but the version had drifted 27 commits behind — caught up next.
+
+---
+
 ## 2026-07-06 — Delete/prune: symlink-aware vanish check + self-diagnosing log
 
 Hardening for the still-unreproduced "deleting a directory under a hidden path made **all** columns
