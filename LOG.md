@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Fix the release workflow's stale asset list
+
+The v0.2.0 tag push built fine but **failed at "Package tarball"**: `release.yml` `cp`'d
+`dist/dev.wopperer.Astrolabe.svg` (+ its `.LICENSE`), which the icon rework had replaced with the
+`.png` master and the two `-symbolic` SVGs — v0.2.0 was the first release since that rename, so the
+first to hit the stale list. Fixed by globbing `dist/dev.wopperer.Astrolabe*` (the whole branded
+asset set), so a future icon rename can't silently break the release the same way. Re-pointed the
+(never-published) v0.2.0 tag at the fix and re-pushed.
+
+---
+
 ## 2026-07-06 — Release v0.2.0
 
 A **minor** bump, not a patch (0.1.4): the 27 commits since v0.1.3 are a real step, so 0.2 marks the
