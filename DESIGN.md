@@ -103,6 +103,14 @@ Disk-usage as a treemap isn't a separate mode; it's a **spatial projection of th
 location + selection state** (P2). Size becomes area, so you *see* where the weight is — the
 "insight" faculty made visual.
 
+**Insight must be true.** A disk-usage view exists to answer "where's the weight", so a *wrong*
+size is worse than a slow one: an area that lies defeats the whole faculty. So sizes are walked
+**all the way down** — no time budget that truncates a big tree into a too-small (and zoom-
+dependent) figure. Responsiveness is preserved not by capping the walk but by **progressive
+refinement**: show what's known immediately, mark it approximate (`~`, a "Computing…" badge), and
+let the map climb to the exact total as each subtree lands — cancelling the instant you navigate
+away. Accuracy is the invariant; latency is smoothed around it, not bought by sacrificing it.
+
 - A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
   becomes spatial: "these three, against everything else."
 - The treemap can also *drive* selection (rubber-band a region → select those files) and

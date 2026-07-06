@@ -29,7 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use relm4::adw;
 use relm4::adw::prelude::AnimationExt;
@@ -38,19 +39,6 @@ use relm4::gtk::{self, cairo, gdk, gio, glib, graphene, gsk, prelude::*};
 
 /// Zoom duration — a deliberate but quick reshape. Tune here.
 const ZOOM_MS: u32 = 200;
-
-/// Total wall-clock budget for sizing a directory's children (off-thread). Sizing
-/// is recursive disk usage, so framing `/` would otherwise walk the whole disk and
-/// "Computing…" never settles. The budget is split fairly across the children (see
-/// [`Treemap::show_computing`]) so each gets a turn — a fully-walked subtree is
-/// exact (and cached); one that runs out of time is shown at its partial size
-/// (approximate, not cached, so a revisit refines it). Tune here.
-const WALK_BUDGET: Duration = Duration::from_millis(2500);
-/// Per-child floor and ceiling for that fair split, so a directory with very many
-/// children still gives each a usable turn, and one with few doesn't burn the whole
-/// budget on the first.
-const WALK_PER_CHILD: (Duration, Duration) =
-    (Duration::from_millis(120), Duration::from_millis(700));
 
 #[derive(Clone)]
 struct Node {
@@ -117,8 +105,10 @@ mod imp {
         pub(super) selection: RefCell<HashSet<PathBuf>>,
         /// Overlay label (e.g. "3 items · 12 MB") shown when a selection is active.
         pub(super) overlay: RefCell<Option<String>>,
-        /// A whole-pane message (e.g. "Computing…") shown instead of cells.
-        pub(super) message: RefCell<Option<String>>,
+        /// A sizing walk is in flight: overlay a "Computing…" badge **on top of** the
+        /// (progressively refining) cells until it settles. Unlike a whole-pane
+        /// message this doesn't replace the map — the cells keep growing beneath it.
+        pub(super) computing: Cell<bool>,
         /// Radius of the map's bottom corners (matches the window's rounding).
         pub(super) corner_radius: Cell<f64>,
         /// Cached squarified layout for the current nodes at a given size — shared
@@ -172,10 +162,9 @@ mod imp {
                 snapshot.push_rounded_clip(&rrect);
             }
 
+            let computing = self.computing.get();
             if let Some(a) = self.anim.borrow().as_ref() {
                 render_transition(snapshot, a);
-            } else if let Some(msg) = self.message.borrow().as_deref() {
-                render_message(snapshot, msg, w, h);
             } else {
                 let nodes = self.nodes.borrow();
                 let layout = obj.layout(w, h);
@@ -207,6 +196,16 @@ mod imp {
                     snapshot.append_node(base);
                 }
 
+                // Empty directory → the "Empty" placeholder — but not while a walk is
+                // still filling the map in (the "Computing…" badge says so instead;
+                // "Empty" would misread). Drawn here, not in the cached base, so the
+                // badge/placeholder swap needn't rebuild the cell layer.
+                if nodes.is_empty() && !computing {
+                    let cr =
+                        snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+                    centered_dim_text(&cr, "Empty", w, h);
+                }
+
                 // The hovered cell is looked up by its cached node index (resolved
                 // when the hover/nodes changed), so this is a cheap index compare
                 // per frame rather than an O(n) path compare.
@@ -219,6 +218,12 @@ mod imp {
                         }
                     }
                 }
+            }
+
+            // The "Computing…" badge rides on top of the cells (and the zoom), so the
+            // map keeps refining visibly beneath it until the walk settles.
+            if computing {
+                render_computing_badge(snapshot, w, h);
             }
 
             if clipped {
@@ -248,7 +253,6 @@ impl MapArea {
 
     fn set_nodes(&self, nodes: Vec<Node>) {
         *self.imp().nodes.borrow_mut() = nodes;
-        *self.imp().message.borrow_mut() = None; // cells supersede any message
         *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
         self.invalidate_base();
         self.resolve_hover_index(); // the hovered path may map to a new index (or none)
@@ -294,11 +298,13 @@ impl MapArea {
             .map(|(i, _)| *i)
     }
 
-    /// Show a whole-pane message (e.g. "Computing…") instead of cells.
-    fn set_message(&self, msg: Option<String>) {
-        *self.imp().message.borrow_mut() = msg;
-        self.invalidate_base();
-        self.queue_draw();
+    /// Toggle the "Computing…" badge (drawn over the cells while a sizing walk runs).
+    /// The badge and the `computing`-gated "Empty" placeholder live outside the cached
+    /// base layer (like hover), so a redraw suffices — no base rebuild.
+    fn set_computing(&self, on: bool) {
+        if self.imp().computing.replace(on) != on {
+            self.queue_draw();
+        }
     }
 
     fn set_corner_radius(&self, radius: f64) {
@@ -364,11 +370,15 @@ pub struct Treemap {
     /// Populated lazily in [`fill_counts`].
     counts: Rc<RefCell<HashMap<PathBuf, (usize, usize)>>>,
     /// Bumped on every `show`; a background sizing job whose generation no longer
-    /// matches has been superseded and its result is discarded.
-    generation: Rc<Cell<u64>>,
-    /// The directory currently being sized off-thread — so a re-entrant `show`
-    /// for the same dir doesn't spawn a second walk of the whole subtree.
-    computing: Rc<RefCell<Option<PathBuf>>>,
+    /// matches has been superseded — its result is discarded and its (now unbounded)
+    /// walk is cancelled mid-flight. An atomic so the worker thread can see the bump.
+    generation: Arc<AtomicU64>,
+    /// The directory currently being sized off-thread — so a re-entrant `show` for the
+    /// same dir doesn't spawn a second walk. Distinct from the widget's `computing`
+    /// badge flag (`MapArea::set_computing`): this is *which dir*, that is *show the
+    /// badge*; they're set and cleared together but named apart so they can't be
+    /// confused at a call site.
+    sizing: Rc<RefCell<Option<PathBuf>>>,
     /// The seam header is **pinned** to a file/selection subject (name + size/count)
     /// rather than the framed directory — set when a file or multi-selection is the
     /// current subject, so the dir-tracking writes (`frame_label`, `show`, and the
@@ -516,8 +526,8 @@ impl Treemap {
             animation,
             sizes: Rc::new(RefCell::new(HashMap::new())),
             counts: Rc::new(RefCell::new(HashMap::new())),
-            generation: Rc::new(Cell::new(0)),
-            computing: Rc::new(RefCell::new(None)),
+            generation: Arc::new(AtomicU64::new(0)),
+            sizing: Rc::new(RefCell::new(None)),
             pinned: Rc::new(Cell::new(false)),
         }
     }
@@ -555,11 +565,21 @@ impl Treemap {
     /// the area — used while the map is collapsed, so the chrome still tracks the
     /// current directory.
     pub fn frame_label(&self, dir: &Path) {
-        let total = build_children(dir, &self.sizes.borrow(), None)
-            .ok()
-            .map(|c| c.iter().map(|n| n.size as u64).sum());
+        // Framing a *different* directory (a collapsed-map navigation) supersedes any
+        // in-flight walk — its refine loop would otherwise keep overwriting this seam
+        // header with the old dir's name/size for the whole (now unbounded) walk.
+        // Collapsing *on the same dir* leaves the walk running (re-expanding wants it).
+        if self.current.borrow().as_deref() != Some(dir) {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            *self.sizing.borrow_mut() = None;
+            self.area.set_computing(false);
+        }
+        let (children, missing) = build_children(dir, &self.sizes.borrow());
+        let total: u64 = children.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
-            write_header(&self.header, dir, total, false);
+            // Collapsed header: sum the cached children — a lower bound (`~`) while any
+            // are unsized, "…" when nothing is known yet.
+            write_running_header(&self.header, dir, total, !missing.is_empty());
         }
         *self.current.borrow_mut() = Some(dir.to_path_buf());
     }
@@ -586,28 +606,29 @@ impl Treemap {
     /// **off the main thread**, rendering once they arrive.
     pub fn show(&self, dir: &Path) {
         // Already walking exactly this dir: a re-entrant `show` (a single drill
-        // fires several) would otherwise bump the generation and re-walk the whole
-        // subtree. Let the in-flight job finish and render.
-        if self.computing.borrow().as_deref() == Some(dir) {
+        // fires several) would otherwise bump the generation and restart the walk.
+        // Let the in-flight job keep refining.
+        if self.sizing.borrow().as_deref() == Some(dir) {
             return;
         }
-        // Invalidate any in-flight sizing job (we're showing something new).
-        self.generation.set(self.generation.get() + 1);
+        // Supersede any in-flight sizing job (we're showing something new): its
+        // worker sees the bump and cancels its walk, and its refine loop stops.
+        self.generation.fetch_add(1, Ordering::Relaxed);
 
-        let built = build_children(dir, &self.sizes.borrow(), None);
-        match built {
-            Ok(mut children) => {
-                fill_counts(&mut children, &self.counts);
-                self.show_ready(dir, children);
-            }
-            Err(missing) => self.show_computing(dir, missing),
+        let (mut children, missing) = build_children(dir, &self.sizes.borrow());
+        if missing.is_empty() {
+            fill_counts(&mut children, &self.counts);
+            self.show_ready(dir, children);
+        } else {
+            self.show_computing(dir, children, missing);
         }
     }
 
     /// Render `dir` with its (fully-sized) `children`, animating a single-level
     /// parent/child move from the previously-framed dir.
     fn show_ready(&self, dir: &Path, children: Vec<Node>) {
-        *self.computing.borrow_mut() = None; // settled render, nothing in flight here
+        *self.sizing.borrow_mut() = None; // settled render, nothing in flight here
+        self.area.set_computing(false); // a fully-cached frame carries no badge
         let old_dir = self.current.borrow().clone();
         let old_nodes = self.area.nodes_snapshot();
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
@@ -654,75 +675,95 @@ impl Treemap {
         }
     }
 
-    /// Frame `dir` but its child-directory sizes aren't cached yet: show
-    /// "Computing…" and walk `missing` (recursively, caching every descendant)
-    /// off the main thread, then render once the result for *this* `show` arrives.
-    fn show_computing(&self, dir: &Path, missing: Vec<PathBuf>) {
-        let gen = self.generation.get();
+    /// Frame `dir` but some child-directory sizes aren't cached yet: show what's
+    /// already known immediately with a "Computing…" badge over it, then walk each
+    /// remaining child's subtree **fully** (no time budget) off the main thread,
+    /// **refining the map as each one lands** until every child is exact. `initial`
+    /// is the already-cached children (rendered now); `missing` is what to walk.
+    fn show_computing(&self, dir: &Path, mut initial: Vec<Node>, missing: Vec<PathBuf>) {
+        let gen = self.generation.load(Ordering::Relaxed);
         let dir = dir.to_path_buf();
         *self.current.borrow_mut() = Some(dir.clone());
-        *self.computing.borrow_mut() = Some(dir.clone());
+        *self.sizing.borrow_mut() = Some(dir.clone());
+
+        // Render whatever is already cached right away (maybe nothing), badge on top.
+        fill_counts(&mut initial, &self.counts);
+        let seed_total: u64 = initial.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
-            write_header(&self.header, &dir, None, false);
+            write_running_header(&self.header, &dir, seed_total, true);
         }
         self.area.clear_anim();
-        self.area.set_message(Some("Computing…".into()));
-
-        let handle = gio::spawn_blocking(move || {
-            // Split the budget fairly across the children so each gets a turn (a
-            // single huge child can't starve the rest), clamped per child. `out`
-            // collects authoritative (fully-walked) subtree sizes; `partial` holds
-            // every child's total — exact if it finished, approximate if it timed
-            // out — so none vanishes from the map.
-            let per_child = (WALK_BUDGET / missing.len().max(1) as u32)
-                .clamp(WALK_PER_CHILD.0, WALK_PER_CHILD.1);
-            let mut out = HashMap::new();
-            let mut partial = HashMap::new();
-            let mut complete = true;
-            for d in &missing {
-                let (size, done) = walk_sizes(d, &mut out, Instant::now() + per_child);
-                partial.insert(d.clone(), size);
-                complete &= done;
-            }
-            (out, partial, complete)
-        });
+        self.area.set_nodes(initial);
+        self.area.set_computing(true);
 
         let sizes = self.sizes.clone();
         let counts = self.counts.clone();
         let area = self.area.clone();
         let header = self.header.clone();
         let generation = self.generation.clone();
-        let computing = self.computing.clone();
+        let sizing = self.sizing.clone();
         let pinned = self.pinned.clone();
         glib::spawn_future_local(async move {
-            let (out, partial, complete) = handle.await.unwrap_or_default();
-            // Populate the cache even if we've been superseded (idempotent, and it
-            // spares the next visit a re-walk).
-            sizes.borrow_mut().extend(out);
-            // A newer `show` now owns the computing flag and the render.
-            if generation.get() != gen {
-                return;
+            let n = missing.len();
+            for (i, child) in missing.into_iter().enumerate() {
+                // A newer frame took over → stop refining and let its walk run.
+                if generation.load(Ordering::Relaxed) != gen {
+                    return;
+                }
+                let gen_worker = generation.clone();
+                let child_walk = child.clone();
+                // Walk this child's whole subtree off-thread (unbounded), but bail the
+                // moment a newer `show` supersedes us — an unbounded walk of a huge
+                // tree must not pin a worker thread after we've navigated away.
+                let (sub, done) = gio::spawn_blocking(move || {
+                    let mut sub = HashMap::new();
+                    let (_, done) = walk_sizes(&child_walk, &mut sub, &|| {
+                        gen_worker.load(Ordering::Relaxed) != gen
+                    });
+                    (sub, done)
+                })
+                .await
+                .unwrap_or((HashMap::new(), false));
+
+                // A fully-walked subtree is worth caching even if we've been superseded
+                // since (spares the next visit a re-walk). walk_sizes only records
+                // *complete* subtrees, so this never caches a partial total.
+                sizes.borrow_mut().extend(sub);
+                if generation.load(Ordering::Relaxed) != gen {
+                    return; // superseded — a newer frame owns the badge/render
+                }
+                if !done {
+                    // Not superseded yet the walk didn't finish → the worker failed
+                    // (a `spawn_blocking` join error). We still own this frame, so clear
+                    // the badge rather than leave it stuck; the dir stays re-walkable.
+                    *sizing.borrow_mut() = None;
+                    area.set_computing(false);
+                    return;
+                }
+
+                // Refine: rebuild the cells from the cache — the just-finished child is
+                // now in `sizes`, so it appears; children not yet walked are simply
+                // omitted until their turn. The last child completes it → exact, no badge.
+                let last = i + 1 == n;
+                let (mut children, _) = build_children(&dir, &sizes.borrow());
+                fill_counts(&mut children, &counts);
+                let total: u64 = children.iter().map(|node| node.size as u64).sum();
+                if !pinned.get() {
+                    write_running_header(&header, &dir, total, !last);
+                }
+                area.set_nodes(children);
+                if last {
+                    *sizing.borrow_mut() = None;
+                    area.set_computing(false);
+                }
             }
-            *computing.borrow_mut() = None;
-            // Fast path: every child fully sized → render straight from the cache.
-            // Otherwise overlay the approximate child totals (without cloning the
-            // cache) so a budget-truncated directory still shows at its partial
-            // size, and mark the header `~`.
-            let overlay = (!complete).then_some(&partial);
-            let mut children = build_children(&dir, &sizes.borrow(), overlay).unwrap_or_default();
-            fill_counts(&mut children, &counts);
-            let total: u64 = children.iter().map(|n| n.size as u64).sum();
-            if !pinned.get() {
-                write_header(&header, &dir, Some(total), !complete);
-            }
-            area.set_nodes(children); // clears the "Computing…" message
         });
     }
 }
 
 /// Name in full shade; size (or "…" while computing) in the toned-down cell shade.
-/// `partial` prefixes the size with `~` when the walk was budget-truncated, so an
-/// approximate root-level total reads as approximate rather than exact.
+/// `partial` prefixes the size with `~` when the total is still a lower bound (a walk
+/// in flight), so an approximate root-level total reads as approximate rather than exact.
 fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bool) {
     let size = match total {
         Some(t) => {
@@ -732,6 +773,16 @@ fn write_header(header: &gtk::Label, dir: &Path, total: Option<u64>, partial: bo
         None => "…".to_string(),
     };
     set_header_markup(header, &name_of(dir), &size);
+}
+
+/// Write the seam header for a **running total** while a walk refines the map: the
+/// summed cells so far, marked `~` when `approx` (children still pending). The single
+/// place the "nothing counted yet" rule lives — an approximate zero shows "…", not a
+/// bogus "~0 B", so the three refine call sites (`frame_label`, the seed render, each
+/// refine step) can't drift on that edge.
+fn write_running_header(header: &gtk::Label, dir: &Path, total: u64, approx: bool) {
+    let shown = (total > 0 || !approx).then_some(total);
+    write_header(header, dir, shown, approx);
 }
 
 /// Paint the seam header: `name` in full shade, `detail` (a size or count) toned down.
@@ -853,14 +904,13 @@ fn render_static(
     w: f64,
     h: f64,
 ) {
-    let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
-
-    // Nothing to map: an empty directory (or one whose content is all zero-byte).
+    // Nothing to map: an empty directory. The "Empty" placeholder is drawn by the
+    // caller (so it can be suppressed while a walk is still filling the map in).
     if nodes.is_empty() {
-        centered_dim_text(&cr, "Empty", w, h);
         return;
     }
 
+    let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
     set_cell_font(&cr);
     let has_selection = !selection.is_empty();
     for (i, r) in layout {
@@ -896,30 +946,50 @@ fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, r: Rect) {
     draw_cell(&cr, node, r, CellState::Hovered);
 }
 
-/// A small dark pill with `text`, centred near the bottom of the map.
-fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
+/// A small dark pill with `text`, horizontally centred and anchored near the top edge
+/// (`Anchor::Top`, a status badge) or the bottom (`Anchor::Bottom`, the selection
+/// overlay). A no-op when the pane is too small to hold the pill, so it never overflows.
+fn draw_pill(cr: &cairo::Context, text: &str, font_size: f64, w: f64, h: f64, anchor: Anchor) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-    cr.set_font_size(13.0);
+    cr.set_font_size(font_size);
     let Ok(ext) = cr.text_extents(text) else {
         return;
     };
     let pad = 8.0;
     let bw = ext.width() + 2.0 * pad;
     let bh = ext.height() + 2.0 * pad;
+    if w < bw || h < bh {
+        return; // pane too small for the pill — skip rather than overflow it
+    }
     let bx = (w - bw) / 2.0;
-    let by = h - bh - 10.0;
+    let by = match anchor {
+        Anchor::Top => 12.0_f64.min(h - bh),
+        Anchor::Bottom => h - bh - 10.0,
+    };
     cr.rectangle(bx, by, bw, bh);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.6);
     let _ = cr.fill();
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+    cr.set_source_rgba(0.95, 0.95, 0.95, 0.95);
     cr.move_to(bx + pad - ext.x_bearing(), by + pad - ext.y_bearing());
     let _ = cr.show_text(text);
 }
 
-/// A dim, centred whole-pane message (e.g. "Computing…").
-fn render_message(snapshot: &gtk::Snapshot, msg: &str, w: f64, h: f64) {
+#[derive(Clone, Copy)]
+enum Anchor {
+    Top,
+    Bottom,
+}
+
+/// The selection-summary pill ("N items · size"), near the bottom of the map.
+fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
+    draw_pill(cr, text, 13.0, w, h, Anchor::Bottom);
+}
+
+/// The "Computing…" badge near the top-centre, drawn over the (refining) map so the
+/// walk's progress stays visible beneath it (parked at the top to clear the cells).
+fn render_computing_badge(snapshot: &gtk::Snapshot, w: f64, h: f64) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
-    centered_dim_text(&cr, msg, w, h);
+    draw_pill(&cr, "Computing…", 12.0, w, h, Anchor::Top);
 }
 
 /// Dim text centred in the pane — the "Empty" / "Computing…" placeholder look.
@@ -1022,20 +1092,17 @@ fn window_corner_radius() -> f64 {
 }
 
 /// Build the child cells for `dir` from **already-cached** directory sizes
-/// (read-only). Files are sized cheaply from metadata. Returns `Err(missing)`
-/// listing the child directories whose recursive size isn't cached yet — the
-/// caller walks those off-thread. An unreadable `dir` is simply empty.
-///
-/// `overlay` is consulted after `sizes` for a directory's size — used to render a
-/// budget-truncated walk from the worker's *approximate* child totals without
-/// cloning the whole authoritative cache (the partials must not be cached).
+/// (read-only). Files are sized cheaply from metadata. Returns `(nodes, missing)`:
+/// the cells it could build now, and the child directories whose recursive size
+/// isn't cached yet — the caller renders `nodes` immediately and walks `missing`
+/// off-thread, refining as each lands (each walked child lands in `sizes`, so the
+/// next rebuild picks it up). An unreadable `dir` yields both empty.
 fn build_children(
     dir: &Path,
     sizes: &HashMap<PathBuf, u64>,
-    overlay: Option<&HashMap<PathBuf, u64>>,
-) -> Result<Vec<Node>, Vec<PathBuf>> {
+) -> (Vec<Node>, Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(Vec::new());
+        return (Vec::new(), Vec::new());
     };
     let mut nodes = Vec::new();
     let mut missing = Vec::new();
@@ -1046,7 +1113,7 @@ fn build_children(
         let is_dir = file_type.is_dir();
         let path = entry.path();
         let size = if is_dir {
-            match sizes.get(&path).or_else(|| overlay.and_then(|o| o.get(&path))) {
+            match sizes.get(&path) {
                 Some(&cached) => cached,
                 None => {
                     missing.push(path);
@@ -1067,11 +1134,7 @@ fn build_children(
             entry_counts: None, // filled in by `fill_counts` for the rendered level
         });
     }
-    if missing.is_empty() {
-        Ok(nodes)
-    } else {
-        Err(missing)
-    }
+    (nodes, missing)
 }
 
 /// The standard Linux pseudo-filesystem mount points — never real storage, slow to
@@ -1082,16 +1145,17 @@ fn is_pseudo_fs(path: &Path) -> bool {
     matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run"))
 }
 
-/// Recursive disk usage of `root` up to `deadline`, recording **every** directory's
-/// total in `out` (so one walk populates the whole subtree cache), skipping symlinks
-/// (loop-safe). Returns `(total, complete)`: `complete` is false if the deadline cut
-/// the walk short. Pure + `Send` — runs on a worker thread.
+/// Recursive disk usage of `root`, **walked all the way down** (no time budget),
+/// recording **every** directory's total in `out` so one walk populates the whole
+/// subtree cache; skips symlinks (loop-safe). Returns `(total, complete)`: `complete`
+/// is false only if `cancelled()` cut the walk short — a newer frame superseded it.
+/// Pure + `Send` — runs on a worker thread; the caller supplies a cheap `cancelled`
+/// (an atomic generation compare) so an unbounded walk can abandon a subtree the
+/// instant the user navigates away rather than pinning the thread to completion.
 ///
 /// A directory's size is cached in `out` **only when its subtree fully completed**,
-/// so a budget-truncated (approximate) total never poisons the cache — a later visit
-/// re-walks and refines it, and any descendant subtree that *did* finish in time
-/// stays cached. The caller renders a truncated child at its partial total so it
-/// still appears on the map.
+/// so a cancelled (partial) total never poisons the cache — a later visit re-walks
+/// it, and any descendant subtree that *did* finish stays cached.
 ///
 /// Reflects **real storage**, two corrections:
 /// - **Allocated size, not apparent.** We sum `blocks * 512` (what each file
@@ -1100,7 +1164,11 @@ fn is_pseudo_fs(path: &Path) -> bool {
 ///   nothing) otherwise swamp the map with space that doesn't exist.
 /// - **Skip pseudo-filesystems** (see `is_pseudo_fs`) — virtual, not storage, and
 ///   the slow part of a root-level walk.
-fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>, deadline: Instant) -> (u64, bool) {
+fn walk_sizes(
+    root: &Path,
+    out: &mut HashMap<PathBuf, u64>,
+    cancelled: &dyn Fn() -> bool,
+) -> (u64, bool) {
     if is_pseudo_fs(root) {
         out.insert(root.to_path_buf(), 0);
         return (0, true);
@@ -1109,7 +1177,7 @@ fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>, deadline: Instant) -
     let mut complete = true;
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
-            if Instant::now() >= deadline {
+            if cancelled() {
                 complete = false;
                 break;
             }
@@ -1120,7 +1188,7 @@ fn walk_sizes(root: &Path, out: &mut HashMap<PathBuf, u64>, deadline: Instant) -
                 continue;
             }
             if file_type.is_dir() {
-                let (sub, sub_complete) = walk_sizes(&entry.path(), out, deadline);
+                let (sub, sub_complete) = walk_sizes(&entry.path(), out, cancelled);
                 total += sub;
                 complete &= sub_complete;
             } else if let Ok(meta) = entry.metadata() {

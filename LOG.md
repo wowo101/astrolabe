@@ -5,6 +5,79 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Treemap sizes: the time budget lied; walk fully, refine progressively
+
+**Symptom (from testing):** the home directory previewed at **29.5 GB** as a cell but showed
+**159 GB** when opened — the same directory, two wildly different sizes. Neither was right.
+
+**Root cause.** `du` sizing was **time-budgeted**: `WALK_BUDGET` (2500 ms) split fairly across the
+framed dir's children, clamped 120–700 ms each, and `walk_sizes` returned a *partial* total when the
+deadline cut it short. So the figure depended on how much of the budget reached a subtree — which
+changes with zoom. Home as a cell got one ~700 ms slice → the walk only reached ~29.5 GB; home
+framed spread 2500 ms across its ~20 children → reached ~159 GB. I confirmed empirically that even
+`~/.local/share` alone (33.75 GB) needs 739 ms just to walk warm, so it can *never* finish inside a
+700 ms slice — large subtrees were always undercounted. (After the fix, home walks in full to
+**200.8 GB** — the old "opened" 159 GB was itself a truncation.)
+
+**Which layer gave.** This is a P7 (insight faculty) call between two goods: **responsiveness** (the
+budget existed so framing `/` doesn't hang on "Computing…") and **accuracy**. The *design* gave —
+the hard time budget is gone — because the *principle* underneath it was wrong-headed: a disk-usage
+map's whole job is to tell the truth about size, so an area that lies is worse than one that's slow.
+DESIGN P7 now states this explicitly ("insight must be true"). Responsiveness is bought back a
+different way: **progressive refinement** instead of truncation.
+
+**The design now.** `walk_sizes` walks **all the way down** (no deadline) and takes a cheap
+`cancelled: &dyn Fn() -> bool` instead. `show_computing` renders the already-cached children
+immediately, overlays a **"Computing…" badge** on top of the (still-refining) map, then walks each
+missing child in its own `gio::spawn_blocking`, `await`s it, and **re-renders between children** —
+so cells pop to their true size and the header total climbs (marked `~`) until the last child lands,
+at which point it's exact and the badge clears. Every fully-walked subtree is cached, so a directory
+now reads the **same** size as a cell and framed, and drilling in is instant.
+
+**Robustness for the unbounded walk.** Because a walk can now run for a long time, it must abandon
+promptly when superseded. `generation` moved from `Rc<Cell<u64>>` to `Arc<AtomicU64>` so the worker
+thread can see a bump; the walk checks it per directory entry and bails (leaving completed
+sub-subtrees cached), and the refine loop stops between children. Navigating away mid-walk cancels
+it rather than pinning a thread to completion.
+
+**Rendering.** The old whole-pane "Computing…" *message* (which replaced the cells) is gone; the
+badge is drawn over the cells like the hover highlight — outside the cached base layer, so toggling
+it needn't rebuild the cell layer. `build_children` now returns `(nodes, missing)` instead of
+`Result` so the caller can render the partial cells *and* know what's left to walk. The "Empty"
+placeholder moved to the caller too, suppressed while computing (an empty-looking map mid-walk would
+misread). Verified live on Broadway: badge shows, map refines child-by-child, header climbs from
+`~3.0 GB` to an exact `200.8 GB`, badge clears.
+
+**Post-review hardening** (independent multi-agent review of the above). Three real bugs the first
+cut missed, now fixed:
+- *Wrong-directory header while collapsed.* `frame_label` (the collapsed-map nav path) didn't
+  supersede an in-flight walk, so a walk started while expanded kept overwriting the seam header with
+  the *old* dir's name for the whole (now unbounded) walk. Fix: `frame_label` bumps the generation
+  (and clears the badge) when it frames a *different* dir — collapsing on the *same* dir leaves the
+  walk running, so re-expanding doesn't restart it.
+- *Stuck badge on worker failure.* A `gio::spawn_blocking` join failure returned `done=false` with
+  the generation unchanged, so the loop's `!done` early-return left the badge on and `sizing` set —
+  and `show`'s re-entrancy guard then refused to ever re-walk that dir. Fix: split the check —
+  superseded (generation moved) leaves state for the new owner; not-superseded-but-not-done means our
+  own walk failed, so clear the badge and `sizing` to keep the dir re-walkable.
+- *"~0 B" flash.* A refine step whose running total was still 0 showed "~0 B"; unified all three
+  running-total header sites behind `write_running_header` (shows "…" for an approximate zero).
+
+Also from review: deleted the vestigial `partial`/`overlay` path (each walked child lands in `sizes`
+*before* the rebuild's lookup, so the overlay fallback was dead — `build_children` lost its `overlay`
+parameter); renamed the `Treemap` field `computing` → `sizing` to stop it colliding with the widget's
+`computing` badge flag; and folded the badge and the selection-overlay pill into one `draw_pill`
+(+ an `Anchor`), which also added a too-small-pane guard so the badge can't overflow.
+
+**Known cost, deferred (flagged to the user).** Removing the budget means framing a huge tree — worst
+case `/` — walks the whole disk and caches *every* descendant directory into the session-lifetime
+`sizes` map (never evicted). On this machine `/` settles in a few seconds warm (223.7 GB) and doesn't
+crash, but on a cold cache or a much larger disk it would run longer and hold more. This is the
+accepted face of "insight must be true"; if the memory/`/` case bites, the fix is to bound the
+*cache* (LRU), not to reinstate a size-truncating budget.
+
+---
+
 ## 2026-07-05 — Post-review hardening: doc layout self-corrects from show_texture
 
 The independent review of the preview-fixes commit confirmed one altitude finding and two
