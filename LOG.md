@@ -5,14 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
-## 2026-07-06 — Release v0.1.4
+## 2026-07-06 — Release v0.2.0
 
-Caught the version up to the 27 commits since v0.1.3 — the **first release as Astrolabe** (v0.1.3 was
-still "Space Explorer", renamed just after). Highlights: the space-explorer→Astrolabe rename; the app
-**icon** + monochrome symbolic mark; **spring-loaded folders**; four-way **sort** switch;
-**content-type file icons**; **Quick Look** (Space); `locate`/`plocate` index search; preview-pane
-collapse/PDF/doc fixes; and the treemap's **progressive, accurate `du` sizing** (walk fully, refine
-under a badge, LRU-bounded cache) plus the delete-**prune** hardening (ENOENT-only, self-diagnosing).
+A **minor** bump, not a patch (0.1.4): the 27 commits since v0.1.3 are a real step, so 0.2 marks the
+scope. It's also the **first release as Astrolabe** — v0.1.3's tag still said "Space Explorer", renamed
+just after. (A `release: 0.1.4` commit landed on `main` first, then this superseded it once we sized
+the jump right; no 0.1.4 tag was ever pushed, so no 0.1.4 release exists.) Highlights: the
+space-explorer→Astrolabe rename; the app **icon** + monochrome symbolic mark; **spring-loaded
+folders**; four-way **sort** switch; **content-type file icons**; **Quick Look** (Space);
+`locate`/`plocate` index search; preview-pane collapse/PDF/doc fixes; and the treemap's
+**progressive, accurate `du` sizing** (walk fully, refine under a badge, LRU-bounded cache) plus the
+delete-**prune** hardening (ENOENT-only, self-diagnosing).
 
 ---
 
