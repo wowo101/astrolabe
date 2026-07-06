@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Delete/prune: symlink-aware vanish check + self-diagnosing log
+
+Hardening for the still-unreproduced "deleting a directory under a hidden path made **all** columns
+disappear, and neither breadcrumbs nor favourites brought them back" report. `prune_missing` decides
+how far to collapse the column stack by finding the first `nav.path` member that no longer exists —
+and it used `Path::exists()`, which **follows symlinks** and returns `false` on *any* stat error
+(EACCES, EIO, ELOOP), not just ENOENT. Either could make a *shallow* ancestor read as "gone" and
+collapse the whole path to root — exactly the reported symptom.
+
+Fix: a `path_vanished` helper using `symlink_metadata` (lstat) that treats a member as gone **only on
+`NotFound`** — a present entry (including a dangling symlink whose target was deleted) counts as
+existing, and a transient permission/IO failure is treated as "still there" rather than a reason to
+nuke the stack. The same check now guards the selection retain.
+
+Because I still can't reproduce the original, I added the **self-diagnosis** the report needs: when
+`prune_missing` collapses, it logs which member vanished, the depth, and the lstat error `kind`. An
+ordinary sub-tree prune logs at `debug`; a collapse to the **root** (a shallow member reported gone —
+the pathological case) logs at `warn` with the full path, so it's captured at the default log level
+if it recurs. Verified live: trashing a mid-path dir logs
+`prune_missing collapsing a vanished subtree … reason=Some(NotFound)` and collapses to the parent, as
+expected.
+
+---
+
 ## 2026-07-06 — Treemap cache: LRU bound (the deferred memory cost, collected)
 
 The progressive-walk entry below flagged one deferred cost: with the time budget gone, framing a

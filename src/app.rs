@@ -419,6 +419,20 @@ fn quick_look(path: &Path) {
     );
 }
 
+/// Whether `p` has genuinely vanished from the filesystem — its entry is gone — as
+/// opposed to merely unreadable. Uses `symlink_metadata` (lstat), so a *present* entry
+/// (including a dangling symlink whose target was deleted) counts as existing; only
+/// `NotFound` says it's gone. Any other error (permission, I/O, too many symlinks) is
+/// treated as "still there", so a transient stat failure on a path member can't
+/// collapse the whole navigation to root (the `prune_missing` over-collapse hazard).
+#[cfg(feature = "console")]
+fn path_vanished(p: &Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => false,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// The chain of directories from `root` down to `target` (or just `[target]`
 /// if it's outside the root). Pure, so it's unit-testable.
 fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
@@ -588,18 +602,38 @@ impl App {
     /// `exists()` checks (bounded by path depth), run on every successful command.
     #[cfg(feature = "console")]
     fn prune_missing(&mut self, sender: &ComponentSender<Self>) {
-        // First path member that no longer exists → everything from there down is
-        // invalid (a child of a deleted directory can't exist). Root (`/`) always
-        // exists, so `keep` is at least 1.
+        // First path member that has genuinely vanished → everything from there down is
+        // invalid (a child of a deleted directory can't exist). `path_vanished` treats
+        // only ENOENT as gone (see its doc), so a permission/IO blip on a shallow
+        // ancestor can't collapse us to root. Root (`/`) never vanishes, so `keep` ≥ 1.
         let keep = self
             .nav
             .path
             .iter()
-            .position(|d| !d.exists())
+            .position(|d| path_vanished(d))
             .unwrap_or(self.nav.path.len())
             .max(1);
         if keep >= self.nav.path.len() {
             return; // nothing vanished
+        }
+
+        // Diagnostic (self-diagnosing the "all columns disappeared" report): record what
+        // triggered the collapse and why. Collapsing to the root (keep == 1) while the
+        // path was deeper means a *shallow* ancestor reported gone — the symptom to
+        // catch — so surface that at `warn` (visible at the default log level) with the
+        // lstat error kind; ordinary sub-tree prunes stay at `debug`.
+        let vanished = self.nav.path[keep].clone();
+        let reason = std::fs::symlink_metadata(&vanished).err().map(|e| e.kind());
+        if keep <= 1 {
+            tracing::warn!(
+                ?vanished, keep, depth = self.nav.path.len(), ?reason, path = ?self.nav.path,
+                "prune_missing collapsed to root — a shallow path member reported vanished",
+            );
+        } else {
+            tracing::debug!(
+                ?vanished, keep, depth = self.nav.path.len(), ?reason,
+                "prune_missing collapsing a vanished subtree",
+            );
         }
 
         // The deepest surviving column had the vanished child selected — clear its
@@ -607,7 +641,7 @@ impl App {
         // before the collapse drops the columns beyond `keep`, so it still exists).
         self.columns.send(keep - 1, ColumnInput::Deselect);
         // The acted-on selection pointed into the vanished subtree — drop what's gone.
-        self.selection.borrow_mut().retain(|p| p.exists());
+        self.selection.borrow_mut().retain(|p| !path_vanished(p));
         self.update_action_bar();
 
         self.collapse_to(keep, sender);
