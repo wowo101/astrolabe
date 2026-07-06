@@ -1392,6 +1392,17 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         draw_empty_hatch(cr, r);
     }
 
+    // Label ink. A sized cell is a mid-tone, so near-white text reads well; an empty
+    // cell's pale wash washes near-white out (every channel ≥ 0.62), so the name/size
+    // would be illegible. Pick the ink by the cell's *actual* luminance instead — dark
+    // grey on the pale wash, flipping back to light if a dimmed selection darkens it.
+    let ink = if empty {
+        let lum = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        if lum > 0.6 { (0.15, 0.15, 0.15) } else { (0.97, 0.97, 0.97) }
+    } else {
+        (0.97, 0.97, 0.97)
+    };
+
     // Directory marker: a "›" in the top-right corner (drillable — same affordance
     // as the browser rows). Files get nothing; the absence is the signal. Shown
     // even on cells too small for a name.
@@ -1399,7 +1410,7 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         cr.save().ok();
         cr.rectangle(r.x, r.y, r.w, r.h);
         cr.clip();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
+        cr.set_source_rgba(ink.0, ink.1, ink.2, 0.9);
         if let Ok(ext) = cr.text_extents("›") {
             cr.move_to(r.x + r.w - ext.width() - 5.0, r.y + 12.0);
             let _ = cr.show_text("›");
@@ -1414,11 +1425,11 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         let text_w = if node.is_dir { (r.w - 16.0).max(0.0) } else { r.w };
         cr.rectangle(r.x, r.y, text_w, r.h);
         cr.clip();
-        cr.set_source_rgb(0.97, 0.97, 0.97);
+        cr.set_source_rgb(ink.0, ink.1, ink.2);
         cr.move_to(r.x + 5.0, r.y + 12.0);
         let _ = cr.show_text(&node.name);
         if r.h > 32.0 {
-            cr.set_source_rgba(0.95, 0.95, 0.95, 0.6);
+            cr.set_source_rgba(ink.0, ink.1, ink.2, 0.6);
             cr.move_to(r.x + 5.0, r.y + 26.0);
             // Size, then the folder's direct contents — files and subdirs (dirs only;
             // files have no contents to show). Each non-zero count is appended, so a

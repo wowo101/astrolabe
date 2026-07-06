@@ -40,6 +40,12 @@ pane as equal pale-hatched cells, each named + drillable (a nested-empty child e
 "0 B · 1 folder"). Unit tests cover the equal-area layout and that a truly-empty level still yields
 no cells.
 
+*Follow-up (same day):* the wash was too light for the cells' near-white label text — every wash
+channel is ≥ 0.62, so name/size washed out and turned illegible. Kept the pale look (it *is* the
+"empty" signal) and instead picked the **label ink by the cell's luminance**: dark grey on the pale
+wash, flipping back to light if a dimmed multi-selection ever darkens it. So contrast is correct in
+every cell state without darkening the empty look.
+
 ---
 
 ## 2026-07-06 — Fix the release workflow's stale asset list
