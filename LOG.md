@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Release v0.1.4
+
+Caught the version up to the 27 commits since v0.1.3 — the **first release as Astrolabe** (v0.1.3 was
+still "Space Explorer", renamed just after). Highlights: the space-explorer→Astrolabe rename; the app
+**icon** + monochrome symbolic mark; **spring-loaded folders**; four-way **sort** switch;
+**content-type file icons**; **Quick Look** (Space); `locate`/`plocate` index search; preview-pane
+collapse/PDF/doc fixes; and the treemap's **progressive, accurate `du` sizing** (walk fully, refine
+under a badge, LRU-bounded cache) plus the delete-**prune** hardening (ENOENT-only, self-diagnosing).
+
+---
+
 ## 2026-07-06 — Document the reinstall-after-change step and the release process
 
 Two process gaps closed after a "will the app I launch from DMS be the new version?" question exposed
