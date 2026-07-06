@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-07 — Release v0.2.1
+
+Cut **v0.2.1** — the first release since v0.2.0. It carries the treemap's **empty-folder honesty
+fix**: a directory of only empty subfolders / zero-byte files now renders equal-area, pale-washed,
+hatched placeholder cells (with luminance-picked dark label ink so the names stay readable) instead
+of a misleading "Empty". A patch bump — one self-contained map-view improvement, no API or layout
+change elsewhere. Same pipeline as before: annotated `vX.Y.Z` tag → `release.yml` builds the full
+`console,syntax,treemap,pdf` feature set in an Arch container and publishes the tarball.
+
+---
+
 ## 2026-07-06 — The map stops lying about "empty" folders-of-folders
 
 **Experience.** Entering a directory that contains only empty subdirectories, the map pane read
