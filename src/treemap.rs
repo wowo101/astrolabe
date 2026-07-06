@@ -206,14 +206,17 @@ mod imp {
                     snapshot.append_node(base);
                 }
 
-                // Empty directory → the "Empty" placeholder — but not while a walk is
-                // still filling the map in (the "Computing…" badge says so instead;
-                // "Empty" would misread). Drawn here, not in the cached base, so the
-                // badge/placeholder swap needn't rebuild the cell layer.
+                // Genuinely empty directory (no entries at all) → the placeholder text
+                // — but not while a walk is still filling the map in (the "Computing…"
+                // badge says so instead; "Empty" would misread). A directory that holds
+                // only empty subfolders / zero-byte files is *not* here: it renders
+                // hatched placeholder cells (see `empty_placeholder_nodes`), so this is
+                // the one case where "empty" is literally true. Drawn here, not in the
+                // cached base, so the badge/placeholder swap needn't rebuild the cells.
                 if nodes.is_empty() && !computing {
                     let cr =
                         snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
-                    centered_dim_text(&cr, "Empty", w, h);
+                    centered_dim_text(&cr, "Empty folder", w, h);
                 }
 
                 // The hovered cell is looked up by its cached node index (resolved
@@ -633,6 +636,11 @@ impl Treemap {
 
         let (mut children, missing) = build_children(dir, &mut self.sizes.borrow_mut());
         if missing.is_empty() {
+            // Every size known; if none carries any bytes, show the (equal-area,
+            // hatched) structure rather than a misleading "Empty".
+            if children.is_empty() {
+                children = empty_placeholder_nodes(dir);
+            }
             fill_counts(&mut children, &self.counts);
             self.show_ready(dir, children);
         } else {
@@ -781,6 +789,13 @@ impl Treemap {
                     nodes.push(node);
                 }
                 let last = i + 1 == n;
+                if last && nodes.is_empty() {
+                    // The whole directory settled with no disk usage — only empty
+                    // folders / zero-byte files. Show that structure (equal-area,
+                    // hatched) rather than "Empty".
+                    nodes = empty_placeholder_nodes(&dir);
+                    fill_counts(&mut nodes, &counts);
+                }
                 let total: u64 = nodes.iter().map(|node| node.size as u64).sum();
                 if !pinned.get() {
                     write_running_header(&header, &dir, total, !last);
@@ -906,7 +921,10 @@ fn cells_texture(
     // a dark base rect per cell with the fill inset 1px gives the cell border.
     let border = gdk::RGBA::new(0.0, 0.0, 0.0, 0.5);
     for (i, r) in layout {
-        let (red, green, blue) = color_for(&nodes[*i]);
+        // Match the settled cell's colour (empties wash pale) so a zoom doesn't
+        // colour-pop on settle; the hatch is text-like detail we skip in the texture.
+        let base = color_for(&nodes[*i]);
+        let (red, green, blue) = if is_empty_cell(&nodes[*i]) { empty_wash(base) } else { base };
         snapshot.append_color(&border, &graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32));
         if r.w > 2.0 && r.h > 2.0 {
             let fill = gdk::RGBA::new(red as f32, green as f32, blue as f32, 1.0);
@@ -1171,6 +1189,34 @@ fn build_children(
     (nodes, missing)
 }
 
+/// One placeholder cell per entry for a directory whose children carry **no** disk
+/// usage — it holds only empty subfolders and/or zero-byte files. `build_children`
+/// drops every zero-size entry, so such a directory yields an *empty* node list and
+/// would otherwise render the bare "Empty" text — misreading a folder-of-folders as
+/// nothing. These cells (size 0) let the map show the *structure* it can't size:
+/// laid out equal-area (see [`node_layout`]) and hatched (see [`draw_cell`]). Returns
+/// empty for a **genuinely** empty (or unreadable) directory — the one case where the
+/// "Empty" placeholder is true.
+fn empty_placeholder_nodes(dir: &Path) -> Vec<Node> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut nodes = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        nodes.push(Node {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path: entry.path(),
+            is_dir: file_type.is_dir(),
+            size: 0.0,
+            entry_counts: None,
+        });
+    }
+    nodes
+}
+
 /// The standard Linux pseudo-filesystem mount points — never real storage, slow to
 /// walk (`/proc`, `/sys` are huge), and `/proc` reports fake sizes. Excluded from
 /// the disk-usage walk. (Real mounts like a separate `/home` are *not* here, so
@@ -1263,10 +1309,51 @@ enum CellState {
     Dimmed,
 }
 
+/// A placeholder cell for an entry with **no disk usage** — an empty folder or a
+/// zero-byte file. These exist only when a whole directory carries no size (see
+/// [`empty_placeholder_nodes`] and [`node_layout`]'s equal-area fallback); a sized
+/// map never contains a zero-size cell, so a zero size unambiguously marks the cell
+/// as one to draw with the "empty" convention (pale wash + hatch).
+fn is_empty_cell(node: &Node) -> bool {
+    node.size == 0.0
+}
+
+/// The base colour for an empty cell: a pale wash of its hue, distinctly lighter than
+/// any sized cell — so the equal-area empty layout reads as "nothing to size" before
+/// the hatch even registers. Keeps a little hue so adjacent empty folders still differ.
+fn empty_wash((r, g, b): (f64, f64, f64)) -> (f64, f64, f64) {
+    let wash = |c: f64| c * 0.35 + 0.62;
+    (wash(r), wash(g), wash(b))
+}
+
+/// Faint 45° hatching clipped to a cell — the "empty" texture (cf. the blank-swatch
+/// diagonal in vector editors). Subtle by design: it should whisper "no contents",
+/// not fight the pale wash it sits on.
+fn draw_empty_hatch(cr: &cairo::Context, r: Rect) {
+    cr.save().ok();
+    cr.rectangle(r.x, r.y, r.w, r.h);
+    cr.clip();
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.12); // faint darker stripes over the pale wash
+    // Lines of slope +1 (x − y = k), stepped so they evenly cover the cell.
+    let gap = 9.0;
+    let mut k = r.x - (r.y + r.h);
+    let kmax = r.x + r.w - r.y;
+    while k <= kmax {
+        cr.move_to(k + r.y, r.y);
+        cr.line_to(k + r.y + r.h, r.y + r.h);
+        k += gap;
+    }
+    cr.stroke().ok();
+    cr.restore().ok();
+}
+
 /// Draw one cell (fill + border + name/size label) into `r`. Used for the static
 /// (settled) map; animation layers are built from GSK color nodes (text-free).
 fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
-    let (mut red, mut green, mut blue) = color_for(node);
+    let empty = is_empty_cell(node);
+    let (mut red, mut green, mut blue) =
+        if empty { empty_wash(color_for(node)) } else { color_for(node) };
     match state {
         CellState::Dimmed => {
             red *= 0.4;
@@ -1298,6 +1385,12 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
         }
     }
     let _ = cr.stroke();
+
+    // Empty cells (no disk usage) get the 45° hatch over the pale wash — the map's
+    // "no contents" texture, so an equal-area cell reads as empty rather than sized.
+    if empty {
+        draw_empty_hatch(cr, r);
+    }
 
     // Directory marker: a "›" in the top-right corner (drillable — same affordance
     // as the browser rows). Files get nothing; the absence is the signal. Shown
@@ -1346,20 +1439,32 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
 }
 
 /// Squarified layout (Bruls/Huizing/van Wijk) of `nodes` (by size) into `rect`.
+///
+/// **Equal-area fallback:** when the level carries no disk usage at all (a directory
+/// of only empty folders / zero-byte files) the cells are laid out *equally* instead
+/// of collapsing to nothing — so the map still shows the structure it can't size.
+/// Those cells are drawn with the "empty" hatch (see [`draw_cell`]) so equal areas
+/// read as "nothing to size", not "same size".
 fn node_layout(nodes: &[Node], rect: Rect) -> Vec<(usize, Rect)> {
-    let total: f64 = nodes.iter().map(|n| n.size).sum();
-    if total <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+    if nodes.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
         return Vec::new();
     }
+    let total: f64 = nodes.iter().map(|n| n.size).sum();
+    let equal = total <= 0.0;
     let mut order: Vec<usize> = (0..nodes.len()).collect();
-    order.sort_by(|&a, &b| {
-        nodes[b]
-            .size
-            .partial_cmp(&nodes[a].size)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let scale = (rect.w * rect.h) / total;
-    let areas: Vec<f64> = order.iter().map(|&i| nodes[i].size * scale).collect();
+    if !equal {
+        // Size order matters for squarification; equal cells keep read_dir order.
+        order.sort_by(|&a, &b| {
+            nodes[b]
+                .size
+                .partial_cmp(&nodes[a].size)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    let denom = if equal { nodes.len() as f64 } else { total };
+    let scale = (rect.w * rect.h) / denom;
+    let areas: Vec<f64> =
+        order.iter().map(|&i| if equal { scale } else { nodes[i].size * scale }).collect();
     let rects = squarify(&areas, rect);
     order.into_iter().zip(rects).collect()
 }
@@ -1477,5 +1582,39 @@ mod tests {
             assert!(r.x >= -1e-9 && r.y >= -1e-9);
             assert!(r.x + r.w <= 10.0 + 1e-6 && r.y + r.h <= 10.0 + 1e-6);
         }
+    }
+
+    fn node(name: &str, size: f64) -> Node {
+        Node {
+            name: name.into(),
+            path: PathBuf::from(name),
+            is_dir: true,
+            size,
+            entry_counts: None,
+        }
+    }
+
+    #[test]
+    fn node_layout_lays_out_zero_size_children_equally() {
+        // A directory of only empty subfolders: every child sizes to 0. The layout
+        // must *not* collapse to nothing (that renders the misleading "Empty") — it
+        // falls back to equal cells that tile the whole rect, one per child.
+        let nodes = [node("a", 0.0), node("b", 0.0), node("c", 0.0)];
+        let rect = Rect { x: 0.0, y: 0.0, w: 12.0, h: 8.0 };
+        let layout = node_layout(&nodes, rect);
+        assert_eq!(layout.len(), 3, "one cell per empty child");
+        let covered: f64 = layout.iter().map(|(_, r)| r.w * r.h).sum();
+        assert!((covered - 96.0).abs() < 1e-6, "covered = {covered}");
+        // Equal weights → equal areas.
+        let area = |i: usize| layout.iter().find(|(j, _)| *j == i).map(|(_, r)| r.w * r.h).unwrap();
+        assert!((area(0) - area(1)).abs() < 1e-6 && (area(1) - area(2)).abs() < 1e-6);
+        assert!(nodes.iter().all(is_empty_cell), "zero-size cells read as empty");
+    }
+
+    #[test]
+    fn node_layout_empty_input_is_empty() {
+        // A genuinely empty directory (no entries) still yields no cells — the caller
+        // draws the "Empty folder" text for that, the one case where it's true.
+        assert!(node_layout(&[], Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }).is_empty());
     }
 }

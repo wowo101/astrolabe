@@ -331,7 +331,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **The bottom pane shows the map for a directory, the file preview (+metadata) for a file** —
       same pane, two views of "what's in the selection"; this also frees the columns of file-preview
       chrome (`DESIGN.md` P7).
-- [x] An empty directory (no mappable content) shows an **"Empty"** message in the map.
+- [x] **A directory with no disk usage is shown truthfully, not just "Empty".** A folder that
+      holds only **empty subfolders / zero-byte files** has no area to draw, but it isn't empty — so
+      the map falls back from *area ∝ size* to **one equal-area cell per child** (pale wash + subtle
+      45° hatch, the vector-editor "blank" mark), each still named and drillable. The literal
+      **"Empty folder"** text is reserved for a directory with **no entries at all** (`DESIGN.md` P7).
 - [x] **Directory cells carry a "›"** (top-right) — the browser's drill affordance, so you can tell
       a folder from a file in the map without glancing at the columns; files are unmarked.
 - [x] **File interaction in the map**: clicking a file cell shows its preview in the bottom pane and

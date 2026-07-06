@@ -111,6 +111,16 @@ refinement**: show what's known immediately, mark it approximate (`~`, a "Comput
 let the map climb to the exact total as each subtree lands — cancelling the instant you navigate
 away. Accuracy is the invariant; latency is smoothed around it, not bought by sacrificing it.
 
+**No size is not no contents.** The same honesty forbids the map from *claiming an emptiness it can't
+verify*: a directory of only empty subfolders (or zero-byte files) has no area to draw, but it is not
+empty — reporting it as "Empty" is exactly the kind of lie the faculty exists to avoid. When a level
+carries no disk usage, the map falls back from *area ∝ size* to showing the **structure it can't
+size**: one **equal-area cell per child**, drawn with a pale wash and 45° hatch (the vector-editor
+"blank" convention) so equal areas read as *"nothing to weigh"*, not *"all the same size"*. The
+literal **"Empty folder"** text is then reserved for the one case where it's true — a directory with
+no entries at all. Where the size view can't speak, the map still shows *what's there* rather than
+asserting there's nothing.
+
 - A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
   becomes spatial: "these three, against everything else."
 - The treemap can also *drive* selection (rubber-band a region → select those files) and

@@ -5,6 +5,43 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — The map stops lying about "empty" folders-of-folders
+
+**Experience.** Entering a directory that contains only empty subdirectories, the map pane read
+**"Empty"** — false: it holds folders, they just carry no bytes. `build_children` drops every
+zero-size entry, so such a directory yields an empty node list and trips the same
+`nodes.is_empty()` branch as a genuinely empty one.
+
+**Which layer gave: a principle sharpened.** This isn't a stray bug; it's P7's "insight must be
+true" not carried far enough. The faculty's whole job is to not *lie about size* — and "Empty" is a
+lie of the same kind ("no size" reported as "no contents"). So DESIGN.md P7 gains a corollary —
+**"No size is not no contents"**: where the size view can't speak, the map must still show *what's
+there*, not assert there's nothing.
+
+**Design — options weighed** (the user opened the fork):
+- *Reword "Empty" → "No files".* More honest, but still a passive shrug that shows no structure and
+  can't tell a truly-empty folder from a folder-of-empties. Rejected — leaves the value on the table.
+- *List the child names as text.* Redundant: the Miller columns already list the names to the left;
+  re-listing them abandons what the map uniquely offers (the spatial view). Rejected.
+- *Equal-area fallback (chosen).* When a level sums to zero size, lay the children out as **equal
+  cells** — the map's own visual language — so it shows the structure it can't weight. Reuses the
+  squarified layout and cell drawing; naturally covers empty subfolders, zero-byte files, and the
+  mix. The literal **"Empty folder"** text is kept for the one true case: no entries at all.
+
+**Making "equal" read as "no size", not "same size".** Equal cells could misread as "these are all
+the same size", so empties are drawn with a distinct convention (the user's steer): a **pale wash**
+of the cell's hue — distinctly lighter than any sized cell — plus **subtle 45° hatching**, echoing
+the blank-swatch diagonal in vector editors. A zero size unambiguously marks an empty cell (a sized
+map never contains one), so no new node field was needed; the zoom-texture path washes the same way
+so a zoom into an all-empty dir doesn't colour-pop on settle.
+
+**Verified** on a fixture of only-empty subdirs: header reads "· 0 B", the five children tile the
+pane as equal pale-hatched cells, each named + drillable (a nested-empty child even reads
+"0 B · 1 folder"). Unit tests cover the equal-area layout and that a truly-empty level still yields
+no cells.
+
+---
+
 ## 2026-07-06 — Fix the release workflow's stale asset list
 
 The v0.2.0 tag push built fine but **failed at "Package tarball"**: `release.yml` `cp`'d
