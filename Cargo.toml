@@ -18,8 +18,9 @@ syntax = ["dep:sourceview5"]
 # of `terminal`, not alongside it.
 console = []
 # Treemap "insight" view (disk usage as area). No extra system deps — cairo via
-# gtk4. Best with `console,syntax`; not wired into the `terminal` layout.
-treemap = []
+# gtk4. Best with `console,syntax`; not wired into the `terminal` layout. Pulls in
+# `lru` to bound the directory-size cache.
+treemap = ["dep:lru"]
 # PDF document preview (first page rendered to a texture). Requires the
 # `poppler-glib` system library (Arch: `pacman -S poppler-glib`).
 pdf = ["dep:poppler"]
@@ -41,3 +42,6 @@ serde_json = "1"
 vte4 = { version = "0.8", optional = true }
 sourceview5 = { version = "0.9", optional = true }
 poppler = { version = "0.6", features = ["render"], optional = true }
+# Bounds the treemap's directory-size cache (LRU) so an unbounded walk of a huge
+# tree — worst case `/` — can't cache every directory on disk for the session.
+lru = { version = "0.12", optional = true }

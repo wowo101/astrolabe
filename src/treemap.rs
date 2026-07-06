@@ -26,12 +26,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use lru::LruCache;
 use relm4::adw;
 use relm4::adw::prelude::AnimationExt;
 use relm4::gtk::subclass::prelude::*;
@@ -39,6 +41,14 @@ use relm4::gtk::{self, cairo, gdk, gio, glib, graphene, gsk, prelude::*};
 
 /// Zoom duration — a deliberate but quick reshape. Tune here.
 const ZOOM_MS: u32 = 200;
+
+/// Upper bound on the directory-size cache, in entries. The walk records **every**
+/// descendant directory (so drilling in is instant), so an unbounded walk of a huge
+/// tree — worst case `/` — would cache every directory on the disk for the whole
+/// session. LRU-evicting past this caps that at a few tens of MB; an evicted directory
+/// is simply re-walked on revisit (the live render never reads the cache — see
+/// `show_computing` — so eviction can't drop a cell mid-walk). ~2^18 ≈ 260k dirs.
+const SIZE_CACHE_CAP: usize = 1 << 18;
 
 #[derive(Clone)]
 struct Node {
@@ -364,7 +374,11 @@ pub struct Treemap {
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Reusable driver for the zoom (replayed per transition).
     animation: adw::TimedAnimation,
-    sizes: Rc<RefCell<HashMap<PathBuf, u64>>>,
+    /// Recursive size per directory, **LRU-bounded** (`SIZE_CACHE_CAP`) so an unbounded
+    /// walk of a huge tree can't grow it without limit. Reads (rendering a level) and
+    /// writes (a completed subtree) both refresh recency, so the directories around
+    /// where you're navigating stay cached.
+    sizes: Rc<RefCell<LruCache<PathBuf, u64>>>,
     /// Per-directory **direct `(files, subdirs)` count** (the cell's "N files · M
     /// folders" label), memoised so repeated shows / revisits don't re-scan.
     /// Populated lazily in [`fill_counts`].
@@ -524,7 +538,9 @@ impl Treemap {
             header,
             current,
             animation,
-            sizes: Rc::new(RefCell::new(HashMap::new())),
+            sizes: Rc::new(RefCell::new(LruCache::new(
+                NonZeroUsize::new(SIZE_CACHE_CAP).expect("cap is non-zero"),
+            ))),
             counts: Rc::new(RefCell::new(HashMap::new())),
             generation: Arc::new(AtomicU64::new(0)),
             sizing: Rc::new(RefCell::new(None)),
@@ -574,7 +590,7 @@ impl Treemap {
             *self.sizing.borrow_mut() = None;
             self.area.set_computing(false);
         }
-        let (children, missing) = build_children(dir, &self.sizes.borrow());
+        let (children, missing) = build_children(dir, &mut self.sizes.borrow_mut());
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
             // Collapsed header: sum the cached children — a lower bound (`~`) while any
@@ -615,7 +631,7 @@ impl Treemap {
         // worker sees the bump and cancels its walk, and its refine loop stops.
         self.generation.fetch_add(1, Ordering::Relaxed);
 
-        let (mut children, missing) = build_children(dir, &self.sizes.borrow());
+        let (mut children, missing) = build_children(dir, &mut self.sizes.borrow_mut());
         if missing.is_empty() {
             fill_counts(&mut children, &self.counts);
             self.show_ready(dir, children);
@@ -687,15 +703,19 @@ impl Treemap {
         *self.sizing.borrow_mut() = Some(dir.clone());
 
         // Render whatever is already cached right away (maybe nothing), badge on top.
+        // `nodes` is the growing render list — the refine loop appends each walked child
+        // to it directly rather than re-deriving from the cache, so the live map never
+        // depends on a cache entry surviving (LRU eviction only costs a future re-walk).
         fill_counts(&mut initial, &self.counts);
         let seed_total: u64 = initial.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
             write_running_header(&self.header, &dir, seed_total, true);
         }
         self.area.clear_anim();
-        self.area.set_nodes(initial);
+        self.area.set_nodes(initial.clone());
         self.area.set_computing(true);
 
+        let mut nodes = initial;
         let sizes = self.sizes.clone();
         let counts = self.counts.clone();
         let area = self.area.clone();
@@ -715,20 +735,25 @@ impl Treemap {
                 // Walk this child's whole subtree off-thread (unbounded), but bail the
                 // moment a newer `show` supersedes us — an unbounded walk of a huge
                 // tree must not pin a worker thread after we've navigated away.
-                let (sub, done) = gio::spawn_blocking(move || {
+                let (size, sub, done) = gio::spawn_blocking(move || {
                     let mut sub = HashMap::new();
-                    let (_, done) = walk_sizes(&child_walk, &mut sub, &|| {
+                    let (size, done) = walk_sizes(&child_walk, &mut sub, &|| {
                         gen_worker.load(Ordering::Relaxed) != gen
                     });
-                    (sub, done)
+                    (size, sub, done)
                 })
                 .await
-                .unwrap_or((HashMap::new(), false));
+                .unwrap_or((0, HashMap::new(), false));
 
-                // A fully-walked subtree is worth caching even if we've been superseded
-                // since (spares the next visit a re-walk). walk_sizes only records
-                // *complete* subtrees, so this never caches a partial total.
-                sizes.borrow_mut().extend(sub);
+                // Cache the fully-walked subtree (LRU-bounded) even if we've been
+                // superseded since — it spares the next visit a re-walk. walk_sizes only
+                // records *complete* subtrees, so this never caches a partial total.
+                {
+                    let mut cache = sizes.borrow_mut();
+                    for (path, total) in sub {
+                        cache.put(path, total);
+                    }
+                }
                 if generation.load(Ordering::Relaxed) != gen {
                     return; // superseded — a newer frame owns the badge/render
                 }
@@ -741,17 +766,26 @@ impl Treemap {
                     return;
                 }
 
-                // Refine: rebuild the cells from the cache — the just-finished child is
-                // now in `sizes`, so it appears; children not yet walked are simply
-                // omitted until their turn. The last child completes it → exact, no badge.
+                // Refine: append the just-finished child (a zero-byte subtree is dropped,
+                // matching `build_children`) and re-render from our own node list. The
+                // last child completes the walk → exact total, badge off.
+                if size > 0 {
+                    let mut node = Node {
+                        name: name_of(&child),
+                        path: child,
+                        is_dir: true,
+                        size: size as f64,
+                        entry_counts: None,
+                    };
+                    fill_counts(std::slice::from_mut(&mut node), &counts);
+                    nodes.push(node);
+                }
                 let last = i + 1 == n;
-                let (mut children, _) = build_children(&dir, &sizes.borrow());
-                fill_counts(&mut children, &counts);
-                let total: u64 = children.iter().map(|node| node.size as u64).sum();
+                let total: u64 = nodes.iter().map(|node| node.size as u64).sum();
                 if !pinned.get() {
                     write_running_header(&header, &dir, total, !last);
                 }
-                area.set_nodes(children);
+                area.set_nodes(nodes.clone());
                 if last {
                     *sizing.borrow_mut() = None;
                     area.set_computing(false);
@@ -1091,15 +1125,15 @@ fn window_corner_radius() -> f64 {
         .unwrap_or(FALLBACK)
 }
 
-/// Build the child cells for `dir` from **already-cached** directory sizes
-/// (read-only). Files are sized cheaply from metadata. Returns `(nodes, missing)`:
-/// the cells it could build now, and the child directories whose recursive size
-/// isn't cached yet — the caller renders `nodes` immediately and walks `missing`
-/// off-thread, refining as each lands (each walked child lands in `sizes`, so the
-/// next rebuild picks it up). An unreadable `dir` yields both empty.
+/// Build the child cells for `dir` from **already-cached** directory sizes. Files are
+/// sized cheaply from metadata. Returns `(nodes, missing)`: the cells it could build
+/// now, and the child directories whose recursive size isn't cached yet — the caller
+/// renders `nodes` immediately and walks `missing` off-thread. Takes `&mut` because a
+/// cache hit refreshes the entry's LRU recency (rendering a level keeps its children
+/// hot). An unreadable `dir` yields both empty.
 fn build_children(
     dir: &Path,
-    sizes: &HashMap<PathBuf, u64>,
+    sizes: &mut LruCache<PathBuf, u64>,
 ) -> (Vec<Node>, Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (Vec::new(), Vec::new());

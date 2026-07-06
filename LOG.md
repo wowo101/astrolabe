@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-07-06 — Treemap cache: LRU bound (the deferred memory cost, collected)
+
+The progressive-walk entry below flagged one deferred cost: with the time budget gone, framing a
+huge tree (worst case `/`) walks the whole disk and caches **every** descendant directory into a
+session-lifetime map that's never evicted. Collected now — the cache is an **`lru::LruCache`** capped
+at `SIZE_CACHE_CAP` (2^18 ≈ 260k directories, a few tens of MB). Past that, the least-recently-used
+directory is evicted; both a render (`build_children`, which now takes `&mut` to refresh recency on a
+hit) and a completed walk keep the directories around where you're navigating hot. Eviction only ever
+costs a **re-walk on revisit** — never correctness. Chose the `lru` crate (optional, gated on the
+`treemap` feature) over a hand-rolled bound: it's the honest access-ordered LRU, ~200 lines, and
+clearer than an intrusive-list roll-your-own.
+
+**The precondition that made it safe.** A bounded cache is only sound if the *live render* never
+depends on a cache entry surviving — otherwise LRU eviction during a walk could drop a just-sized
+cell. So the refine loop no longer rebuilds each frame from the cache; it **maintains the node list
+incrementally**, appending each finished child (with the size the walk already returned) to a `Vec`
+it owns and re-rendering from that. The cache is now purely a cross-visit optimisation. This also
+retired the per-refine `build_children` — which re-ran `read_dir(dir)` and re-`stat`ed every file
+child on *every* child completion (an O(N·M) churn the review had flagged) — and drops `fill_counts`
+to only the newly-landed child instead of re-counting the whole level each time.
+
+Verified live (Broadway): home still refines to an exact 202.8 GB, `/` to 223.7 GB, no regression;
+the map, seam header, and badge all render from the incremental list. (A false alarm along the way:
+the map "disappeared" until I noticed the running binary was a stale `cargo build` with **default**
+features — no `treemap`, no `console` — not a regression; rebuilding with the features restored it.)
+
+---
+
 ## 2026-07-06 — Treemap sizes: the time budget lied; walk fully, refine progressively
 
 **Symptom (from testing):** the home directory previewed at **29.5 GB** as a cell but showed

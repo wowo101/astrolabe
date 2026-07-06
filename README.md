@@ -319,12 +319,15 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       while a worker thread walks the remaining children **all the way down** — no time budget — so the
       figures are **accurate**, not truncated. As each child's subtree finishes it lands on the map and
       the header total climbs (reading `~…` while children are still pending); when the last one settles
-      the total is **exact** and the badge clears. Every fully-walked subtree is **cached**, so revisits
-      and drilling in are instant and a directory reads the **same size** whether it's a cell or the
-      framed subject (the old fair-share **time budget** made a big tree read too small, and differently
-      at different zooms — home might show 29 GB as a cell but 159 GB framed; both were undercounts).
-      An unbounded walk is **cancelled the instant you navigate away** (an atomic generation compare), so
-      a huge subtree can't pin a worker after you've moved on. Sizes are **real (allocated) storage** —
+      the total is **exact** and the badge clears. Every fully-walked subtree is **cached** (in an
+      **LRU-bounded** map, so an unbounded walk of a huge tree — worst case `/` — can't cache every
+      directory on the disk for the session; an evicted directory is just re-walked on revisit), so
+      revisits and drilling in are instant and a directory reads the **same size** whether it's a cell or
+      the framed subject (the old fair-share **time budget** made a big tree read too small, and
+      differently at different zooms — home might show 29 GB as a cell but 159 GB framed; both were
+      undercounts). An unbounded walk is **cancelled the instant you navigate away** (an atomic generation
+      compare), so a huge subtree can't pin a worker after you've moved on. Sizes are **real (allocated)
+      storage** —
       `blocks × 512`, not the apparent `st_size` — so a sparse or pseudo file (`/proc/kcore` *reports*
       ~128 TB but allocates nothing) doesn't swamp the map; and the **pseudo-filesystems** `/proc`,
       `/sys`, `/dev`, `/run` are skipped (virtual, not storage, and the slow part of a root walk — real
