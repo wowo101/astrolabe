@@ -244,19 +244,30 @@ move. Same surface (a command log), orthogonal axes (space vs. time).
 `GtkDirectoryList` file monitors, a command (typed *or* action-issued) that changes the filesystem
 updates the view on its own — no manual refresh, no action↔UI sync layer to keep correct. This is
 why "go via real commands" is safe rather than a sync hazard: the view follows the filesystem, not
-the command. (Trash is reversible, so it asks for no confirmation.) **One belt-and-suspenders
-exception:** a file monitor can occasionally drop an event (observed: a trashed folder lingered until
-re-navigation). So after an action succeeds, each *visible* column whose directory the action wrote to
-runs a cheap reconcile — compare the on-disk entry count (one `read_dir`, no per-entry `stat`) to the
-model's, and re-enumerate only on a mismatch. It's a no-op (no flicker) when the monitor worked, so
-the monitor stays the primary mechanism and this just catches the rare miss. **The check is
-*deferred*, not immediate** — because a monitor event can arrive a beat *after* the command completes,
+the command. (Trash is reversible, so it asks for no confirmation.)
+
+**But the built-in monitor is necessary, not sufficient — so each column also owns a reconcile.**
+`GtkDirectoryList`'s monitor is the fast path, but it does not deliver *every* change. Two gaps: it
+can occasionally drop an event (observed: a trashed folder lingered until re-navigation); and, more
+systematically, it **loses files written by the create-then-rename "atomic write" pattern** — a
+temp file created and renamed onto the final name within one monitor cycle coalesces, and the new
+name never enters the model. That pattern is not exotic: it's how sync clients (Syncthing, `rsync`)
+and most editors write, and those writes come from *outside* astrolabe. So "live updates for free"
+can't be assumed to come *with* the widget — we own the invariant explicitly. The mechanism is a
+cheap **reconcile**: compare the on-disk entry count (one `read_dir`, no per-entry `stat`) to the
+model's, and re-enumerate only on a mismatch. It fires from two sources — (1) each column's **own
+`gio::FileMonitor`**, on *any* change, catching external writes the built-in monitor coalesced away;
+and (2) after an astrolabe action succeeds, on each visible column the action wrote to. Count-based,
+so it's agnostic to *which* events fired or were dropped; a no-op (no flicker) when the built-in
+monitor already updated, so that monitor stays the primary path and this just closes the gaps. **The
+check is *deferred*, not immediate** — because a monitor event can arrive a beat *after* the change,
 an immediate check mistakes that in-flight gap for a drop and re-enumerates needlessly, which
 double-adds a just-moved file (the queued event then fires against the freshly-rebuilt model) and
 resets the scroll to top. Waiting a short beat lets the event land, so only a *genuine* miss survives
-to trigger a rebuild — and that rare rebuild preserves the vertical scroll (restored once the async
-reload settles) so it doesn't jump to top either. The distinction that makes this correct: a *dropped*
-event is a permanent gap; an *in-flight* one closes itself. Reconcile is for the former only.
+to trigger a rebuild — and that rebuild preserves the vertical scroll (restored once the async
+reload settles) so it doesn't jump to top either. The distinction that makes this correct: a
+*dropped* (or coalesced) event is a permanent gap; an *in-flight* one closes itself. Reconcile is
+for the former only.
 
 *The monitor reflects a directory's **contents**; it does not reflect **`nav.path` itself**.* A
 `GtkDirectoryList` monitors the folder a column shows, so removing an *entry* updates that column —

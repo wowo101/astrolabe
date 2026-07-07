@@ -5,7 +5,41 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
-## 2026-07-07 — Release v0.2.1
+## 2026-07-07 — Columns didn't live-update for synced files (Syncthing's atomic writes)
+
+**Experience.** Files syncing from a Mac into `~/Downloads/DT-Migration` (a Syncthing folder) didn't
+appear in the open column until you switched away and back. Not "sometimes" — *reliably* invisible.
+
+**Diagnosis (empirical).** Ruled out the usual suspects first: the directory is local btrfs (not a
+network mount), inotify limits are nowhere near exhausted, astrolabe holds a correct watch on the
+directory with `IN_CREATE`/`IN_MOVED_TO` in its mask, and `gio monitor` (same `GFileMonitor` backend)
+caught *all 30 000* files of a fast local burst — no overflow, no drops. So the filesystem and the
+event layer were fine. The discriminator was **how the writer writes.** Syncthing never writes a file
+in place: it writes `.syncthing.<name>.tmp`, then **renames** it onto the final name. Reproduced
+headlessly against the real GTK 4.22 stack, the difference was stark: a plain create (`touch`)
+appears live; a **create-then-rename in the same monitor cycle** is *dropped entirely* —
+`GtkDirectoryList`'s raw model never even changes. Insert a delay between create and rename and it
+appears again. So `GtkDirectoryList` coalesces the create with the rename and loses the file. The
+tiny DEVONthink JSONs (≈600–800 B, written instantly) hit the fast path every time.
+
+**Which layer gave: a principle was wrong, not just under-applied.** DESIGN.md called the browser
+"monitor-backed, so mutations reflect themselves," and treated the reconcile as a *belt-and-suspenders
+exception* for the **rare** dropped event, fired only **after astrolabe's own actions**. Both halves
+were too optimistic. `GtkDirectoryList`'s built-in monitor is **necessary but not sufficient** (the
+CLAUDE.md invariant, again — "live updates for free" was assumed to come *with* the widget, but the
+widget doesn't actually deliver it for atomic writes); and the misses aren't rare — they're the
+*normal* behaviour of every tool that writes atomically (sync clients, `rsync`, most editors), and
+those writes come from *outside* astrolabe, where nothing was firing the reconcile.
+
+**Experiment.** Keep the built-in monitor as the fast path, but stop trusting it to be complete. Give
+each column its **own** `gio::FileMonitor` whose only job is to *trigger* the existing
+`ReconcileIfStale` on any change — its on-disk-vs-model count check then re-enumerates whatever the
+built-in monitor coalesced away. The reconcile logic already existed and was already correct
+(deferred, count-based, scroll-preserving); it was just gated behind `console` and only wired to
+astrolabe's own mutations. Un-gated it (live updates must hold in *every* build) and added the
+external trigger. Verified the fixed logic headlessly on the real stack: the Syncthing-pattern file
+now surfaces live. No new deps; ~one monitor per open column (glib shares the underlying inotify
+watch with the built-in one).
 
 Cut **v0.2.1** — the first release since v0.2.0. It carries the treemap's **empty-folder honesty
 fix**: a directory of only empty subfolders / zero-byte files now renders equal-area, pale-washed,

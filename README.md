@@ -42,8 +42,10 @@ porting Pantheon's Vala/GTK3.
 **Columns (the core):**
 - Miller columns = a **horizontal stack of `GtkListView`s**, one per directory level.
   (Note: `GtkColumnView` is a *table* widget — wrong tool here.)
-- Each list is backed by **`GtkDirectoryList`** → async enumeration + live updates via file
-  monitor, for free. `GtkListView` virtualizes rows; big directories (thousands of files) load
+- Each list is backed by **`GtkDirectoryList`** → async enumeration + live updates via its file
+  monitor, backed by a per-column reconcile that catches the changes the built-in monitor coalesces
+  away (notably sync tools' and editors' create-then-rename "atomic writes" — see `DESIGN.md`).
+  `GtkListView` virtualizes rows; big directories (thousands of files) load
   and scroll smoothly because we enumerate only cheap attributes (`fast-content-type`, not
   `icon`/`content-type`, which sniff every file), coalesce the async load's per-burst work to
   avoid an O(n²), and suppress the cross-modal hover sync while scrolling (a still pointer with

@@ -15,7 +15,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-#[cfg(feature = "console")]
 use std::time::Duration;
 
 use relm4::factory::{DynamicIndex, FactoryComponent, FactorySender};
@@ -35,7 +34,6 @@ const MAX_WIDTH: i32 = 900;
 /// monitor event rather than one still in flight. inotify delivery is typically a
 /// few ms; this leaves ample room so an in-flight add/remove lands first (and the
 /// eager re-enumeration that would double-add or scroll-to-top never fires).
-#[cfg(feature = "console")]
 const RECONCILE_DELAY_MS: u64 = 250;
 
 /// Spring-loaded folders: how long a drag must hover a directory row before it opens
@@ -132,10 +130,18 @@ pub struct Column {
     /// The backing directory model (under the filter/sort/selection chain), kept so
     /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
     /// change (see `ReconcileIfStale`).
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     directory_list: gtk::DirectoryList,
-    /// This column's directory (drop target when a drag lands on empty space).
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    /// This column's own directory monitor, kept alive for the column's lifetime.
+    /// `GtkDirectoryList` has a built-in monitor, but it silently drops files written
+    /// via the create-then-rename ("atomic write") pattern that sync tools (Syncthing,
+    /// rsync) and many editors use: the create and the rename coalesce within one
+    /// monitor cycle and the new name never lands in the model. This monitor is only a
+    /// *trigger* — on any change it schedules a `ReconcileIfStale`, whose on-disk-vs-
+    /// model count check re-enumerates whatever the built-in monitor missed. `None` if
+    /// the directory couldn't be monitored (a no-op, as before).
+    _dir_monitor: Option<gio::FileMonitor>,
+    /// This column's directory (drop target when a drag lands on empty space; also
+    /// the path the stale-reconcile re-enumerates).
     dir: PathBuf,
     index: DynamicIndex,
     list_view: Option<gtk::ListView>,
@@ -163,7 +169,6 @@ pub struct Column {
     /// Debounce for `ReconcileIfStale`: the staleness re-check is deferred so an
     /// in-flight monitor event can land before we treat a count gap as a dropped
     /// one. One pending check per column (coalesced).
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     reconcile_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
     /// Pending spring-load timer: a drag hovering a directory row arms it, and on fire
     /// the folder opens as the next column. Cancelled when the drag leaves the row or a
@@ -197,10 +202,11 @@ pub enum ColumnInput {
     /// Re-sort the column (the shared `SortMode` changed). The switch is console-only.
     #[cfg(feature = "console")]
     Resort,
-    /// After a mutating action, re-enumerate *if* the model still shows a file that
-    /// no longer exists on disk — i.e. a file monitor missed the change. A no-op
-    /// (no flicker) when the monitor already updated. Console-only (actions are).
-    #[cfg(feature = "console")]
+    /// Re-enumerate *if* the on-disk entry count no longer matches the model — i.e. a
+    /// file monitor missed a change (a mutating action, or an external write the
+    /// built-in monitor coalesced away, e.g. a sync tool's create-then-rename). A
+    /// no-op (no flicker) when the monitor already updated. Fired by the column's own
+    /// `_dir_monitor` on any change, and by the app after its own actions.
     ReconcileIfStale,
     /// Highlight the row for this child path *without* emitting (used when
     /// navigation is driven from outside the column — terminal `cd` or a
@@ -344,9 +350,28 @@ impl FactoryComponent for Column {
         }
     }
 
-    fn init_model(init: Self::Init, index: &DynamicIndex, _sender: FactorySender<Self>) -> Self {
+    fn init_model(init: Self::Init, index: &DynamicIndex, sender: FactorySender<Self>) -> Self {
         let directory_list =
             gtk::DirectoryList::new(Some(crate::util::DIR_ATTRS), Some(&init.dir));
+
+        // Our own directory monitor, purely as a staleness *trigger*. `GtkDirectoryList`
+        // already has a built-in monitor, but it drops files written via create-then-
+        // rename (the atomic-write pattern Syncthing/rsync/editors use): the create and
+        // rename coalesce within one monitor cycle and the new name never enters the
+        // model. On any change we schedule a `ReconcileIfStale`, whose on-disk-vs-model
+        // count check re-enumerates whatever the built-in monitor missed. WATCH_MOVES so
+        // a rename-into-place fires too. Best-effort — `None` if monitoring fails (then
+        // we simply behave as before, relying on the built-in monitor).
+        let dir_monitor = init
+            .dir
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+            .ok();
+        if let Some(monitor) = &dir_monitor {
+            let sender = sender.clone();
+            monitor.connect_changed(move |_, _, _, _| {
+                sender.input(ColumnInput::ReconcileIfStale);
+            });
+        }
 
         let show_hidden = init.show_hidden.clone();
         let filter = gtk::CustomFilter::new(move |obj| {
@@ -367,6 +392,7 @@ impl FactoryComponent for Column {
             filter,
             sorter,
             directory_list,
+            _dir_monitor: dir_monitor,
             dir: init.dir.path().unwrap_or_default(),
             index: index.clone(),
             list_view: None,
@@ -1339,7 +1365,6 @@ impl FactoryComponent for Column {
             // once per column (coalesced), and a no-op when the monitor worked (the
             // common case). The raw `directory_list` count is comparable to
             // `read_dir` (both list all entries; the hidden-files filter sits above).
-            #[cfg(feature = "console")]
             ColumnInput::ReconcileIfStale => {
                 if self.reconcile_timer.borrow().is_some() {
                     return; // a check is already pending
