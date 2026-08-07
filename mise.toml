@@ -1,7 +1,9 @@
 [tools]
 rust = "1.96.0"
 # Required by the `mise run` task runner (task arg parsing / completions).
-usage = "3.5.2"
+# Major-pinned: the exact 3.5.2 pin was never installed here and only produced a
+# `mise WARN missing:` on every cd, while the task runner works fine on 4.x.
+usage = "4"
 
 [tasks.run]
 description = "Run the navigator (no terminal pane)"
