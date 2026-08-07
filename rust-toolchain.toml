@@ -1,0 +1,14 @@
+# Rust toolchain for this repo. rustup reads this file automatically on any cargo or
+# rustc call made inside the repo, so local builds match CI without a second version
+# manager on PATH.
+#
+# Deliberately NOT pinned in mise.toml: rustup owns Rust on this machine
+# (/usr/bin/cargo is rustup's, and ~/.rustup/toolchains holds the pinned toolchains).
+# A mise `rust` pin puts a second copy of the toolchain ahead of rustup's shims, and
+# when it isn't installed mise stays silent while builds quietly use rustup's default
+# instead — which is how local drifted to 1.97.1 against CI's 1.96.0.
+#
+# Keep `channel` in step with .github/workflows/ci.yml (dtolnay/rust-toolchain@<ver>).
+[toolchain]
+channel = "1.96.0"
+components = ["clippy", "rustfmt"]

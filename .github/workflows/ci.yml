@@ -15,7 +15,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libpoppler-glib-dev
-      # Match the toolchain mise pins for the project (mise.toml: rust 1.96.0).
+      # Keep this ref in step with rust-toolchain.toml's `channel` (currently 1.96.0).
+      # That file is the source of truth and is what rustup uses locally.
       - uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: clippy

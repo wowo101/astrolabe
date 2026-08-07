@@ -1,5 +1,6 @@
 [tools]
-rust = "1.96.0"
+# No `rust` here: the toolchain is pinned in rust-toolchain.toml, which rustup reads
+# natively (see that file for why). mise owns only the task runner below.
 # Required by the `mise run` task runner (task arg parsing / completions).
 # Major-pinned: the exact 3.5.2 pin was never installed here and only produced a
 # `mise WARN missing:` on every cd, while the task runner works fine on 4.x.
