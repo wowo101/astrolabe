@@ -397,8 +397,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
       each mutating action is a reversible pair of commands, so undo runs its **inverse as a normal
-      command** (P8) — trash → restore from trash, move/rename → move back, copy → trash the copies,
-      new-folder → `rmdir`, compress → trash the archive. **Neither direction overwrites silently:**
+      command** (P8) — trash → restore **exactly the trash entries that action made** (an older
+      same-named item in the trash is left alone; if the entry is gone, undo says so and stays put),
+      move/rename → move back, copy → trash the copies, new-folder → `rmdir`, compress → trash the
+      archive. **Neither direction overwrites silently:**
       a move/rename **re-decides** on both redo *and* undo (its inverse is an `mv` back), re-checking
       the current filesystem and asking Replace/Cancel on a collision that appeared since; the
       copy/trash/mkdir inverses can't clobber, so they skip it. The entry
@@ -406,13 +408,14 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       or polkit-cancelled step changes neither stack); a fresh action clears the redo branch. Both
       stacks are **global, not per-directory** (undo means "reverse my last action, wherever I am" —
       a temporal axis, unlike the per-directory transcript), and undo/redo elevate via `pkexec` like
-      any action. (Can't resurrect a file an overwriting copy/move clobbered — see the overwrite
-      confirmation below; and a known limit of command-based undo without snapshots.)
+      any action. A confirmation dialog acts only on the entry it asked about, even if another action
+      finished meanwhile.
 - [x] **Overwrite confirmation**: a copy or move (paste **or** drag-drop) into a directory that
       already holds a same-named entry first raises a modal **Replace / Cancel** dialog
-      (`adw::AlertDialog`) naming the collisions — so overwriting is never silent. Replace proceeds;
-      Cancel aborts (and a cancelled move keeps its held set). This is the front-end answer to the
-      one thing undo can't reverse — a clobbered original isn't in the trash.
+      (`adw::AlertDialog`) naming the collisions — so overwriting is never silent. **Replace moves the
+      existing items to the trash first** (a folder is swapped whole, never merged into), so undo
+      restores them; Cancel aborts (and a cancelled move keeps its held set). Each item lands on its
+      exact target (`cp -r -T` / `mv -T`), so an existing folder at the target is never descended into.
 - [x] **Trash** (the first core action; **Ctrl+Backspace** in the browser): moves the selection to the
       trash via a real `gio trash` command routed through the normal execution path — so it streams, is
       recorded in the directory's history, and honours its context (P3). No confirmation (trash is
@@ -425,14 +428,22 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       command runs in can't point at a folder that's gone.
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
-      the held set; a copy keeps it (paste into several places). **Cut dims the held rows** until
+      the held set once it succeeds; a copy keeps it (paste into several places). **Pasting a copy
+      into its own folder duplicates** it as "name (copy).ext"; an item is never copied into itself. **Cut dims the held rows** until
       paste or **Esc** (cancel).
+- [x] **Each command owns its output block**, placed under its own `❯` line: output from a
+      command still running lands there even after you navigate elsewhere, and concurrent commands
+      don't mix. A running command shows a **stop** button. A block keeps the last 256 KiB (older
+      output is dropped with a marker) and redraws at most every 80 ms, so `yes` or a huge `cat`
+      can't stall the app; multibyte characters split across reads are kept whole.
 - [x] **The log opens only on output** (not on the act of running): a command — typed or action —
       that prints nothing leaves the log as it was; one that prints (often an error) gently slides it
       in (350ms). So a silent success never pops the panel; the browser shows the result via monitors.
 - [x] **Rename** via **inline edit** in the column: a **slow single click on an already-selected
       file**, or the context menu, flips the name to an entry (name stem pre-selected);
-      Enter commits as `mv`, Esc / click-away cancels. The row keeps a stable structure (a `GtkStack`
+      Enter commits as `mv -T`, Esc / click-away cancels. A name with `/`, or `.`/`..`, is refused,
+      and so is a name already taken in the folder (pick another, as in Files) — a rename never
+      replaces anything. The row keeps a stable structure (a `GtkStack`
       swaps label↔entry) so the recycler isn't disturbed. The renamed file **stays selected and
       scrolls back into view** (the column's `desired` follows to the new name, so the monitor-driven
       re-apply re-selects it) rather than dropping the selection.
@@ -476,10 +487,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       *model* is capped at the first **5000** rows (with an `N of M results` note), the **parse** stops
       storing past that cap, and the **upstream stdout read is byte-capped** (8 MiB → the pipe is
       closed, the producer gets `EPIPE`, and the title flags the output as truncated) — so a
-      match-everything search (`grep . /`) can't OOM at any stage of ingestion. **stdout** becomes
-      the list (empty on no matches);
-      **stderr** (errors) goes to the transcript,
-      not the list, and the pane stays closed. The command + a `N results` summary are recorded in the
+      match-everything search (`grep . /`) can't OOM at any stage of ingestion. stdout and stderr are
+      read **at the same time**, so a search with lots of errors (`find /` as a user) can't stall on a
+      full pipe. **stdout** becomes the list (empty on no matches), even when some paths errored;
+      **stderr** (errors) goes to the transcript; a search that printed only errors leaves the pane
+      closed. Concurrent searches each keep their own query and base directory. The command + a `N results` summary are recorded in the
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
       command runs. **Selecting a row steers the browser** to that file (directory + selection +
       preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.

@@ -63,9 +63,12 @@ pub struct App {
     /// so the pane is resizable; `None` until laid out.
     #[cfg(feature = "console")]
     results_split: Option<gtk::Paned>,
-    /// The in-flight search, if any (its output routes to the results pane).
+    /// Commands still running, by run id — so a stop button can kill one.
     #[cfg(feature = "console")]
-    search: Option<Search>,
+    running: RefCell<std::collections::HashMap<u64, gio::Subprocess>>,
+    /// The next run id handed out by `RunCommand`.
+    #[cfg(feature = "console")]
+    next_run: Cell<u64>,
     /// Number of commands currently running — drives the console busy spinner.
     #[cfg(feature = "console")]
     commands_running: std::cell::Cell<u32>,
@@ -91,10 +94,6 @@ pub struct App {
     clipboard: RefCell<Vec<PathBuf>>,
     #[cfg(feature = "console")]
     clip_mode: Cell<ClipMode>,
-    /// Set when a *move*-paste is dispatched: the held set is cleared only when
-    /// that command finishes successfully (a failed move keeps it).
-    #[cfg(feature = "console")]
-    clear_clipboard_on_success: Cell<bool>,
     /// Reversible actions performed this session (newest last); `ActionUndo` pops the
     /// top, runs its inverse, and moves it to `redo_stack`. Global, not per-directory:
     /// undo is "reverse my last action, wherever I am" (a *temporal* axis), unlike the
@@ -133,6 +132,9 @@ pub struct App {
     /// be sent to just the owning column (and the previous one cleared) instead of
     /// broadcast to every column.
     last_hover_col: Cell<Option<usize>>,
+    /// The path the powerline last showed, so a selection that doesn't change the
+    /// location (arrowing through files) skips its rebuild and git probes.
+    last_crumb: RefCell<Vec<PathBuf>>,
     /// Shared with every column: search hits routed into the browser (directory
     /// badges + matched-file highlight). Filled while the results pane is open,
     /// cleared when it closes. Empty in builds without the console/search.
@@ -192,14 +194,6 @@ struct ActionButtons {
     paste: Option<gtk::Button>,
     /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
     clip_label: Option<gtk::Label>,
-}
-
-/// An in-flight search: the typed query (for the pane title) and the directory it
-/// runs in (results resolve relative to it).
-#[cfg(feature = "console")]
-struct Search {
-    query: String,
-    base: PathBuf,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -285,12 +279,18 @@ pub enum AppMsg {
     /// actions pass `false` so they don't barge the history open — it reveals
     /// itself only if the command produces output (see `CommandOutput`). `commit`, if
     /// set, records the command on the undo/redo stacks once it succeeds.
+    /// `release_clipboard` clears the held copy/move set once the command succeeds
+    /// (a move-paste; a failed move keeps the set).
     #[cfg(feature = "console")]
     RunCommand {
         cmd: String,
         reveal: bool,
         commit: Option<UndoCommit>,
+        release_clipboard: bool,
     },
+    /// Stop running command `run` (its stop button in the transcript).
+    #[cfg(feature = "console")]
+    StopCommand(u64),
     /// Undo the last reversible action (action bar / Ctrl+Z in the browser): pop the
     /// undo stack and run its inverse.
     #[cfg(feature = "console")]
@@ -311,12 +311,14 @@ pub enum AppMsg {
         dest: PathBuf,
         copy: bool,
     },
-    /// Undo after the user confirmed overwriting — pop the undo stack and run it.
+    /// Undo after the user confirmed overwriting — run the undo stack's top if it is
+    /// still entry `id` (the one the dialog asked about).
     #[cfg(feature = "console")]
-    UndoConfirmed,
-    /// Redo after the user confirmed overwriting — pop the redo stack and run it.
+    UndoConfirmed(u64),
+    /// Redo after the user confirmed overwriting — run the redo stack's top if it is
+    /// still entry `id`.
     #[cfg(feature = "console")]
-    RedoConfirmed,
+    RedoConfirmed(u64),
     /// Add `dir` to the favourites rail — opens the icon picker first.
     #[cfg(feature = "console")]
     AddFavourite(PathBuf),
@@ -334,22 +336,28 @@ pub enum AppMsg {
     ClipboardCancel,
     /// A column's empty space was clicked — deselect it and collapse its children.
     ColumnDeselected { index: usize },
-    /// A chunk of the running command's output (streamed live).
+    /// A chunk of run `run`'s output (streamed live).
     #[cfg(feature = "console")]
-    CommandOutput { output: String },
-    /// The running command finished; `success` is its exit status (0 = ok).
-    /// `commit`, if set, records the result on the undo/redo stacks.
+    CommandOutput { run: u64, output: String },
+    /// Run `run` finished; `success` is its exit status (0 = ok). `commit`, if
+    /// set, records the result on the undo/redo stacks.
     #[cfg(feature = "console")]
     CommandDone {
+        run: u64,
         success: bool,
         commit: Option<UndoCommit>,
+        release_clipboard: bool,
     },
-    /// A search command finished. `stdout` is parsed into the results pane;
-    /// `stderr` (errors) goes to the transcript, leaving the list to real hits.
-    /// `truncated` is set when stdout hit the byte cap (`MAX_SEARCH_BYTES`) — the
-    /// read stopped and closed the pipe, so the results are a prefix of the matches.
+    /// Search run `run` finished. `stdout` is parsed into the results pane (titled
+    /// `query`, paths resolved against `base`); `stderr` (errors) goes to the
+    /// transcript. `truncated` is set when stdout hit the byte cap
+    /// (`MAX_SEARCH_BYTES`) — the read stopped and closed the pipe, so the results
+    /// are a prefix of the matches.
     #[cfg(feature = "console")]
     SearchDone {
+        run: u64,
+        query: String,
+        base: PathBuf,
         stdout: String,
         stderr: String,
         truncated: bool,
@@ -421,6 +429,23 @@ fn path_vanished(p: &Path) -> bool {
     }
 }
 
+/// Take the longest valid UTF-8 prefix out of `buf` as text, leaving an incomplete
+/// trailing character for the next chunk (so a multibyte character split across
+/// two reads isn't turned into two replacement characters). Invalid bytes in the
+/// middle are replaced.
+#[cfg(feature = "console")]
+fn take_utf8(buf: &mut Vec<u8>) -> String {
+    let keep = match std::str::from_utf8(buf) {
+        Ok(_) => 0,
+        Err(e) if e.error_len().is_none() => buf.len() - e.valid_up_to(),
+        Err(_) => 0,
+    };
+    let tail = buf.split_off(buf.len() - keep);
+    let text = String::from_utf8_lossy(buf).into_owned();
+    *buf = tail;
+    text
+}
+
 /// The chain of directories from `root` down to `target` (or just `[target]`
 /// if it's outside the root). Pure, so it's unit-testable.
 fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
@@ -468,7 +493,7 @@ impl App {
     /// what's already shown — shared left columns stay put (no flicker) — refresh the
     /// breadcrumb, and scroll the **deepest** column into view (the place you
     /// navigated to, with its near-context filling leftward).
-    fn go_to(&mut self, target: &Path, sender: &ComponentSender<Self>) {
+    fn go_to(&mut self, target: &Path) {
         // Show hidden ancestors first, so a hidden dir in the path can be selected
         // in its parent column (built below) rather than filtered out.
         self.reveal_hidden_in_path(target);
@@ -481,23 +506,9 @@ impl App {
             .take_while(|(a, b)| a == b)
             .count();
 
-        {
-            let mut guard = self.columns.guard();
-            while guard.len() > common {
-                guard.pop_back();
-            }
-            self.nav.path.truncate(common);
-            for dir in &chain[common..] {
-                guard.push_back(ColumnInit {
-                    dir: gio::File::for_path(dir),
-                    show_hidden: self.show_hidden.clone(),
-                    clipboard_held: self.clipboard_held.clone(),
-                    search: self.search_hits.clone(),
-                    sort_mode: self.sort_mode.clone(),
-                    width: self.default_col_width,
-                });
-                self.nav.path.push(dir.clone());
-            }
+        self.truncate_to(common);
+        for dir in &chain[common..] {
+            self.push_column(dir);
         }
 
         self.nav.focused = self.nav.path.len().saturating_sub(1);
@@ -520,11 +531,78 @@ impl App {
         #[cfg(feature = "console")]
         self.selection.borrow_mut().clear();
 
-        self.rebuild_breadcrumb(sender);
+        self.rebuild_breadcrumb(false);
 
         // Navigation always lands on a directory → show the map.
         #[cfg(feature = "treemap")]
         self.show_map_pane();
+    }
+
+    /// Drop every column past `depth` and truncate `nav.path` with them, keeping the
+    /// P2 invariant `columns.len() == nav.path.len()`. The single truncation path,
+    /// so the hover bookkeeping can't point at a column that no longer exists.
+    fn truncate_to(&mut self, depth: usize) {
+        {
+            let mut guard = self.columns.guard();
+            while guard.len() > depth {
+                guard.pop_back();
+            }
+        }
+        self.nav.path.truncate(depth);
+        if self.last_hover_col.get().is_some_and(|c| c >= depth) {
+            self.last_hover_col.set(None);
+        }
+    }
+
+    /// Append a column for `dir` (and its `nav.path` entry).
+    fn push_column(&mut self, dir: &Path) {
+        self.columns.guard().push_back(ColumnInit {
+            dir: gio::File::for_path(dir),
+            show_hidden: self.show_hidden.clone(),
+            clipboard_held: self.clipboard_held.clone(),
+            search: self.search_hits.clone(),
+            sort_mode: self.sort_mode.clone(),
+            width: self.default_col_width,
+        });
+        self.nav.path.push(dir.to_path_buf());
+    }
+
+    /// Show `path` (a file in column `col`) as the selection: the action target,
+    /// the bottom pane's preview (scrolled to `line` for a grep hit) and the seam
+    /// header. The one "select a file" path, shared by column clicks, search
+    /// results and map clicks, so all three leave the same state behind.
+    fn show_file(&mut self, path: &Path, col: usize, line: Option<u32>, size: Option<u64>) {
+        self.nav.focused = col.min(self.nav.path.len().saturating_sub(1));
+        #[cfg(feature = "console")]
+        {
+            *self.selection.borrow_mut() = vec![path.to_path_buf()];
+            self.update_action_bar();
+        }
+        // Show the preview pane *before* rendering, so the view is on screen when
+        // it scrolls to a line.
+        #[cfg(feature = "treemap")]
+        {
+            self.show_preview_pane();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let size = size.unwrap_or_else(|| {
+                std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+            });
+            self.treemap.set_header_file(&name, size);
+        }
+        #[cfg(not(feature = "treemap"))]
+        let _ = size;
+        let file = gio::File::for_path(path);
+        #[cfg(feature = "console")]
+        if let Some(n) = line {
+            self.preview.emit(PreviewMsg::ShowAt { file, line: n });
+            return;
+        }
+        #[cfg(not(feature = "console"))]
+        let _ = line;
+        self.preview.emit(PreviewMsg::Show(file));
     }
 
     /// Explicitly scroll the columns so the deepest (rightmost) column is visible —
@@ -564,19 +642,13 @@ impl App {
     /// breadcrumb. A *collapse*, not a navigation — the horizontal scroll is left where
     /// the user had it. Callers do their own selection bookkeeping around this. Shared
     /// by the empty-space deselect and the delete-prune.
-    fn collapse_to(&mut self, keep: usize, sender: &ComponentSender<Self>) {
-        {
-            let mut guard = self.columns.guard();
-            while guard.len() > keep {
-                guard.pop_back();
-            }
-        }
-        self.nav.path.truncate(keep);
+    fn collapse_to(&mut self, keep: usize) {
+        self.truncate_to(keep);
         self.nav.focused = keep.saturating_sub(1);
 
         #[cfg(not(feature = "treemap"))]
         self.preview.emit(PreviewMsg::Hide);
-        self.rebuild_breadcrumb(sender);
+        self.rebuild_breadcrumb(false);
         #[cfg(feature = "treemap")]
         self.show_map_pane();
     }
@@ -589,7 +661,7 @@ impl App {
     /// (`nav.deepest()`), which fail with "doesn't exist". Cheap: a handful of
     /// `exists()` checks (bounded by path depth), run on every successful command.
     #[cfg(feature = "console")]
-    fn prune_missing(&mut self, sender: &ComponentSender<Self>) {
+    fn prune_missing(&mut self) {
         // First path member that has genuinely vanished → everything from there down is
         // invalid (a child of a deleted directory can't exist). `path_vanished` treats
         // only ENOENT as gone (see its doc), so a permission/IO blip on a shallow
@@ -632,7 +704,7 @@ impl App {
         self.selection.borrow_mut().retain(|p| !path_vanished(p));
         self.update_action_bar();
 
-        self.collapse_to(keep, sender);
+        self.collapse_to(keep);
     }
 
     /// Smoothly animate the split divider to `target` (eased ~200ms) — so the map
@@ -712,17 +784,26 @@ impl App {
         self.window.set_title(Some(&title));
     }
 
-    /// Refresh the powerline (path + git + runtimes + clock) from `nav.path`.
-    /// Path-segment clicks are wired to `NavigateTo` at construction.
-    fn rebuild_breadcrumb(&self, _sender: &ComponentSender<Self>) {
-        self.powerline.update(&self.nav.path);
+    /// Refresh everything that tracks the location after `nav.path` changed: the
+    /// powerline (path + git + runtimes + clock; skipped when the path is unchanged,
+    /// as when arrowing through files), the window title, the console's
+    /// per-directory transcript, and the back/forward history. `stepping` says the
+    /// move came from stepping through a column (arrow keys / clicks), which
+    /// coalesces sibling visits in the history.
+    fn rebuild_breadcrumb(&self, stepping: bool) {
+        #[cfg(not(feature = "console"))]
+        let _ = stepping;
+        if *self.last_crumb.borrow() != self.nav.path {
+            self.powerline.update(&self.nav.path);
+            *self.last_crumb.borrow_mut() = self.nav.path.clone();
+        }
         self.update_window_title();
         // The console shows the current directory's history — navigating switches
         // contexts (per-directory transcript).
         #[cfg(feature = "console")]
         if let Some(dir) = self.nav.deepest() {
             self.console.set_dir(&dir);
-            self.record_nav(&dir);
+            self.record_nav(&dir, stepping);
             self.update_action_bar();
         }
         // Light up the favourite that contains the current location.
@@ -732,19 +813,32 @@ impl App {
 
     /// Record a visit to `dir` in the back/forward history, unless we're moving
     /// within it (a back/forward step) or already sitting on it. A new visit
-    /// truncates any forward entries (the classic browser model).
+    /// truncates any forward entries (the classic browser model). While `stepping`
+    /// through a column, a visit to a *sibling* of the current entry replaces it, so
+    /// arrowing down a list of folders doesn't make Back replay every one. The
+    /// history keeps the newest `MAX_NAV_HISTORY` entries.
     #[cfg(feature = "console")]
-    fn record_nav(&self, dir: &Path) {
+    fn record_nav(&self, dir: &Path, stepping: bool) {
+        const MAX_NAV_HISTORY: usize = 500;
         if self.nav_history_lock.get() {
             return;
         }
         let mut history = self.nav_history.borrow_mut();
         let cursor = self.nav_cursor.get();
-        if history.get(cursor).map(PathBuf::as_path) == Some(dir) {
+        let current = history.get(cursor).cloned();
+        if current.as_deref() == Some(dir) {
             return; // already here
         }
         history.truncate(cursor + 1);
+        let sibling = current.is_some_and(|c| c.parent().is_some() && c.parent() == dir.parent());
+        if stepping && sibling && !history.is_empty() {
+            history.pop();
+        }
         history.push(dir.to_path_buf());
+        if history.len() > MAX_NAV_HISTORY {
+            let excess = history.len() - MAX_NAV_HISTORY;
+            history.drain(..excess);
+        }
         self.nav_cursor.set(history.len() - 1);
     }
 
@@ -766,19 +860,10 @@ impl App {
         if let Some(b) = &self.buttons.redo {
             b.set_sensitive(!self.redo_stack.borrow().is_empty());
         }
-        let selection_len = self.selection.borrow().len();
-        let has_selection = selection_len > 0;
-        if let Some(b) = &self.buttons.trash {
-            b.set_sensitive(has_selection);
-        }
-        if let Some(b) = &self.buttons.compress {
-            b.set_sensitive(has_selection);
-        }
-        if let Some(b) = &self.buttons.copy {
-            b.set_sensitive(has_selection);
-        }
-        if let Some(b) = &self.buttons.cut {
-            b.set_sensitive(has_selection);
+        let has_selection = !self.selection.borrow().is_empty();
+        let b = &self.buttons;
+        for button in [&b.trash, &b.compress, &b.copy, &b.cut].into_iter().flatten() {
+            button.set_sensitive(has_selection);
         }
         let held = self.clipboard.borrow().len();
         self.clipboard_held.set(held > 0); // gates the context menu's Paste item
@@ -827,17 +912,13 @@ impl App {
 
     /// Build the routed-into-the-browser search index from the hits: the matched
     /// files, and a count of matches under each ancestor directory (so a column can
-    /// badge directories that lead to hits). Skipped past a sane size — beyond that
-    /// the badges aren't useful guidance and the ancestor walk isn't worth it.
+    /// badge directories that lead to hits). `rows` is already capped at
+    /// `results::MAX_ROWS`, which bounds the ancestor walk.
     #[cfg(feature = "console")]
     fn build_search_index(&self, rows: &[crate::results::ResultRow]) {
-        const MAX_INDEX: usize = 200_000;
         let mut hits = self.search_hits.borrow_mut();
         hits.matches.clear();
         hits.subtree.clear();
-        if rows.len() > MAX_INDEX {
-            return;
-        }
         for r in rows {
             hits.matches.insert(r.path.clone());
             let mut anc = r.path.parent();
@@ -982,6 +1063,8 @@ impl App {
                     }
                 });
                 pop.set_child(Some(&item));
+                // Unparent on close, or each right-click leaves a popover behind.
+                pop.connect_closed(|p| p.unparent());
                 if let Some(b) = btn_weak.upgrade() {
                     pop.set_parent(&b);
                     pop.popup();
@@ -1058,54 +1141,86 @@ impl App {
             grid.append(&b);
         }
         pop.set_child(Some(&grid));
+        pop.connect_closed(|p| p.unparent());
         pop.set_parent(bar);
         pop.popup();
     }
 
     /// Pop the top of the undo stack and run its inverse (elevated if needed). On
     /// success it moves to the redo stack; on failure, back to undo (handled in
-    /// `CommandDone`). Callers do any overwrite re-check first.
+    /// `CommandDone`). With `only`, act only if the top is still that entry (a
+    /// confirmation dialog's answer must not apply to a different action). An
+    /// inverse that can't be resolved (its trashed items are gone) stays put and
+    /// says why in the log. Callers do any overwrite re-check first.
     #[cfg(feature = "console")]
-    fn undo_top(&self, sender: &ComponentSender<Self>) {
-        let entry = self.undo_stack.borrow_mut().pop();
-        if let Some(r) = entry {
-            let cmd = elevate_if_needed(r.inverse.clone(), &r.write_dirs);
-            sender.input(AppMsg::RunCommand {
-                cmd,
-                reveal: false,
-                commit: Some(UndoCommit::Undo(r)),
-            });
+    fn undo_top(&self, only: Option<u64>, sender: &ComponentSender<Self>) {
+        let mut stack = self.undo_stack.borrow_mut();
+        if only.is_some_and(|id| stack.last().map(|r| r.id) != Some(id)) {
+            return;
+        }
+        let Some(r) = stack.pop() else { return };
+        match r.inverse.resolve() {
+            Ok(inverse) => {
+                drop(stack);
+                let cmd = elevate_if_needed(inverse, &r.write_dirs);
+                sender.input(AppMsg::RunCommand {
+                    cmd,
+                    reveal: false,
+                    commit: Some(UndoCommit::Undo(r)),
+                    release_clipboard: false,
+                });
+            }
+            Err(why) => {
+                stack.push(r);
+                drop(stack);
+                self.reveal_history();
+                self.console.append_output(&why);
+            }
         }
         self.update_action_bar();
     }
 
     /// Pop the top of the redo stack and re-run its forward command (elevated if
     /// needed). On success it returns to the undo stack; on failure, back to redo
-    /// (handled in `CommandDone`). Callers do any overwrite re-check first.
+    /// (handled in `CommandDone`). `only` as for `undo_top`.
     #[cfg(feature = "console")]
-    fn redo_top(&self, sender: &ComponentSender<Self>) {
-        let entry = self.redo_stack.borrow_mut().pop();
-        if let Some(r) = entry {
-            let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
-            sender.input(AppMsg::RunCommand {
-                cmd,
-                reveal: false,
-                commit: Some(UndoCommit::Redo(r)),
-            });
+    fn redo_top(&self, only: Option<u64>, sender: &ComponentSender<Self>) {
+        let mut stack = self.redo_stack.borrow_mut();
+        if only.is_some_and(|id| stack.last().map(|r| r.id) != Some(id)) {
+            return;
         }
+        let Some(mut r) = stack.pop() else { return };
+        drop(stack);
+        r.before_forward();
+        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        sender.input(AppMsg::RunCommand {
+            cmd,
+            reveal: false,
+            commit: Some(UndoCommit::Redo(r)),
+            release_clipboard: false,
+        });
         self.update_action_bar();
     }
 
     /// Run a reversible action: execute its forward command (elevated if its write
     /// target isn't user-writable) and, on success, record it as undoable.
     #[cfg(feature = "console")]
-    fn run_reversible(&self, r: Reversible, sender: &ComponentSender<Self>) {
+    fn run_reversible(&self, mut r: Reversible, release_clipboard: bool, sender: &ComponentSender<Self>) {
+        r.before_forward();
         let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
         sender.input(AppMsg::RunCommand {
             cmd,
             reveal: false,
             commit: Some(UndoCommit::Action(r)),
+            release_clipboard,
         });
+    }
+
+    /// Show a refusal (an invalid rename, a name already taken) in the log.
+    #[cfg(feature = "console")]
+    fn refuse(&self, why: &str) {
+        self.reveal_history();
+        self.console.append_output(why);
     }
 
     /// `mkdir` a free folder name in `dir`, then enter inline rename on it once its
@@ -1116,16 +1231,17 @@ impl App {
         let quoted = shell_quote(&new_path.to_string_lossy());
         // Forward: mkdir; inverse: rmdir (safe — fails rather than recursing if the
         // user has since put something in it). Both write the parent, `dir`.
+        // mkdir errors (doesn't clobber) if the name exists; rmdir only removes an
+        // empty dir. Neither overwrites.
         self.run_reversible(
-            Reversible {
-                forward: format!("mkdir -- {quoted}"),
-                inverse: format!("rmdir -- {quoted}"),
-                write_dirs: vec![dir.to_path_buf()],
-                // mkdir errors (doesn't clobber) if the name exists; rmdir only
-                // removes an empty dir. Neither overwrites.
-                redo_check: OverwriteCheck::Skip,
-                undo_check: OverwriteCheck::Skip,
-            },
+            Reversible::new(
+                format!("mkdir -- {quoted}"),
+                Inverse::cmd(format!("rmdir -- {quoted}")),
+                vec![dir.to_path_buf()],
+                OverwriteCheck::Skip,
+                OverwriteCheck::Skip,
+            ),
+            false,
             sender,
         );
         let col = self
@@ -1139,116 +1255,48 @@ impl App {
         }
     }
 
-    /// Paste the held set into `dest` as a real `cp -r`/`mv` (P8). A move clears the
-    /// clipboard only on success (deferred to `CommandDone`). Unless `confirmed`,
-    /// pasting over existing items first asks Replace/Cancel.
+    /// Copy or move `srcs` into `dest` as real `cp -r`/`mv` commands (P8) — the one
+    /// path behind paste and drag-and-drop. Unless `confirmed`, landing on existing
+    /// items first asks Replace/Cancel (`proceed` is the message that re-runs this
+    /// with `confirmed`); Replace trashes the existing items first, so undo can bring
+    /// them back. A move-paste (`proceed` is `PasteConfirmed`) clears the held set
+    /// once it succeeds; a copy keeps it, so it can be pasted into several places.
+    #[cfg(feature = "console")]
+    fn transfer(
+        &self,
+        srcs: &[PathBuf],
+        dest: &Path,
+        mode: ClipMode,
+        confirmed: bool,
+        proceed: AppMsg,
+        sender: &ComponentSender<Self>,
+    ) {
+        let release_clipboard =
+            mode == ClipMode::Move && matches!(proceed, AppMsg::PasteConfirmed(_));
+        let plan = plan_transfer(srcs, dest, mode);
+        if !confirmed && !plan.conflicts.is_empty() {
+            self.confirm_overwrite(&plan.conflicts, proceed, sender);
+            return;
+        }
+        if let Some(r) = plan.reversible(mode, dest, confirmed) {
+            self.run_reversible(r, release_clipboard, sender);
+        }
+    }
+
+    /// Paste the held set into `dest`.
     #[cfg(feature = "console")]
     fn paste_into(&self, dest: &Path, confirmed: bool, sender: &ComponentSender<Self>) {
         let held = self.clipboard.borrow().clone();
         if held.is_empty() {
             return;
         }
-        if !confirmed {
-            let conflicts = overwrite_conflicts(&held, dest);
-            if !conflicts.is_empty() {
-                self.confirm_overwrite(
-                    &conflicts,
-                    AppMsg::PasteConfirmed(dest.to_path_buf()),
-                    sender,
-                );
-                return;
-            }
-        }
         let mode = self.clip_mode.get();
-        let verb = if mode == ClipMode::Move { "mv" } else { "cp -r" };
-        // `--` so a held path that starts with `-` is an operand, not an option.
-        let forward = format!(
-            "{verb} -- {} {}",
-            quote_paths(&held),
-            shell_quote(&dest.to_string_lossy())
-        );
-        // Both modes write into `dest`; a move *also* removes from each source's
-        // parent (and its inverse moves back there) → those must be writable too.
-        // Inverse: a move goes back to the sources' parents; a copy trashes the
-        // copies dropped in `dest`.
-        // A move's inverse moves the items *back* to their original paths, so undo
-        // re-checks those; a copy's inverse just trashes the copies (no clobber).
-        let (inverse, write_dirs, undo_check) = if mode == ClipMode::Move {
-            self.clear_clipboard_on_success.set(true);
-            let mut dirs = parent_dirs(&held);
-            dirs.push(dest.to_path_buf());
-            (
-                undo_move_into(&held, dest),
-                dirs,
-                OverwriteCheck::Targets(held.clone()),
-            )
-        } else {
-            (
-                undo_copy_into(&held, dest),
-                vec![dest.to_path_buf()],
-                OverwriteCheck::Skip,
-            )
-        };
-        self.run_reversible(
-            Reversible {
-                forward,
-                inverse,
-                write_dirs,
-                // Redo re-checks the destination so it can't silently clobber a
-                // same-named file that appeared there after the original paste.
-                redo_check: OverwriteCheck::Targets(dest_targets(&held, dest)),
-                undo_check,
-            },
-            sender,
-        );
-    }
-
-    /// Move (or copy, with `copy`) the already-filtered `movable` set into `dest` as
-    /// a reversible `mv`/`cp -r` (P8). The conflict check happens at the call sites
-    /// (so a confirmed drop can skip it).
-    #[cfg(feature = "console")]
-    fn run_drop(
-        &self,
-        movable: Vec<PathBuf>,
-        dest: &Path,
-        copy: bool,
-        sender: &ComponentSender<Self>,
-    ) {
-        if movable.is_empty() {
-            return;
-        }
-        let verb = if copy { "cp -r" } else { "mv" };
-        let forward = format!(
-            "{verb} -- {} {}",
-            quote_paths(&movable),
-            shell_quote(&dest.to_string_lossy())
-        );
-        // Inverse: a move goes back to the sources' original paths (undo re-checks
-        // those); a copy trashes the copies dropped in `dest` (no clobber).
-        let (inverse, write_dirs, undo_check) = if copy {
-            (
-                undo_copy_into(&movable, dest),
-                vec![dest.to_path_buf()],
-                OverwriteCheck::Skip,
-            )
-        } else {
-            let mut dirs = parent_dirs(&movable);
-            dirs.push(dest.to_path_buf());
-            (
-                undo_move_into(&movable, dest),
-                dirs,
-                OverwriteCheck::Targets(movable.clone()),
-            )
-        };
-        self.run_reversible(
-            Reversible {
-                forward,
-                inverse,
-                write_dirs,
-                // Redo re-checks the destination (see `paste_into`).
-                redo_check: OverwriteCheck::Targets(dest_targets(&movable, dest)),
-                undo_check,
-            },
+        self.transfer(
+            &held,
+            dest,
+            mode,
+            confirmed,
+            AppMsg::PasteConfirmed(dest.to_path_buf()),
             sender,
         );
     }
@@ -1411,7 +1459,13 @@ impl SimpleComponent for App {
                     cmd,
                     reveal: true,
                     commit: None,
+                    release_clipboard: false,
                 });
+            }, {
+                let input = sender.input_sender().clone();
+                move |run| {
+                    let _ = input.send(AppMsg::StopCommand(run));
+                }
             })
         };
 
@@ -1465,7 +1519,9 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             results_split: None,
             #[cfg(feature = "console")]
-            search: None,
+            running: RefCell::new(std::collections::HashMap::new()),
+            #[cfg(feature = "console")]
+            next_run: Cell::new(1),
             #[cfg(feature = "console")]
             commands_running: std::cell::Cell::new(0),
             #[cfg(feature = "console")]
@@ -1483,7 +1539,6 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             clip_mode: Cell::new(ClipMode::Copy),
             #[cfg(feature = "console")]
-            clear_clipboard_on_success: Cell::new(false),
             #[cfg(feature = "console")]
             undo_stack: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
@@ -1499,6 +1554,7 @@ impl SimpleComponent for App {
             columns_hadj: None,
             default_col_width: crate::column::default_width(),
             last_hover_col: Cell::new(None),
+            last_crumb: RefCell::new(Vec::new()),
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             // Hidden files are off by default (the Finder/Nautilus norm); the eye
             // toggle reveals them, and `reveal_hidden_in_path` still switches it on
@@ -1971,102 +2027,59 @@ impl SimpleComponent for App {
         // Expand from `/` down to the starting directory (builds the intermediate
         // columns, selects the trail, refreshes the breadcrumb, and records the
         // first history entry). When the start dir *is* `/` this is a no-op chain.
-        model.go_to(&root_path, &sender);
+        model.go_to(&root_path);
 
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
+        #[cfg(not(feature = "console"))]
+        let _ = &sender;
         match msg {
             AppMsg::ColumnSelected {
                 index,
                 file,
                 is_dir,
             } => {
+                let Some(path) = file.path() else {
+                    return; // not a local path; nothing to navigate to
+                };
                 self.nav.focused = index;
                 // The action bar acts on the selection — here, the selected entry.
                 #[cfg(feature = "console")]
                 {
-                    *self.selection.borrow_mut() = file.path().into_iter().collect();
+                    *self.selection.borrow_mut() = vec![path.clone()];
                 }
                 // Re-selecting the directory that's *already* the next column (e.g.
                 // clicking the current dir's row in its parent to collapse back to
                 // it) must not tear that column down and reload it — that throws away
                 // a loaded list and churns the horizontal scroll. Keep it, clear its
                 // selection, and just collapse anything deeper.
-                let child = if is_dir { file.path() } else { None };
-                let already_open = child.is_some() && self.nav.path.get(index + 1) == child.as_ref();
+                let already_open = is_dir && self.nav.path.get(index + 1) == Some(&path);
                 // Depth to keep — the clicked column plus, if its child stays open,
-                // that child. The column list and `nav.path` truncate to the same
-                // depth, so derive it once.
-                let depth = if already_open { index + 2 } else { index + 1 };
+                // that child.
+                self.truncate_to(if already_open { index + 2 } else { index + 1 });
 
-                {
-                    let mut guard = self.columns.guard();
-                    while guard.len() > depth {
-                        guard.pop_back();
-                    }
-                    if is_dir && !already_open {
-                        guard.push_back(ColumnInit {
-                            dir: file.clone(),
-                            show_hidden: self.show_hidden.clone(),
-                            clipboard_held: self.clipboard_held.clone(),
-                            search: self.search_hits.clone(),
-                            sort_mode: self.sort_mode.clone(),
-                            width: self.default_col_width,
-                        });
-                    }
-                }
-                self.nav.path.truncate(depth);
-
-                // A directory opens a new column (or keeps the open one), a file
-                // keeps its parent column as deepest.
                 if already_open {
                     self.columns.send(index + 1, ColumnInput::Deselect);
                 } else if is_dir {
-                    if let Some(path) = child {
-                        self.nav.path.push(path);
-                    }
+                    self.push_column(&path);
                     // A new column appeared to the right — reveal it. (Collapse and
                     // file-select don't, so the scroll stays put.)
                     self.reveal_deepest_column();
                 }
+                self.rebuild_breadcrumb(true);
 
-                // A file shows its preview; a directory opens a new column. In
-                // non-treemap builds the preview is a column that hides on a
-                // directory; in the treemap build it's the bottom pane (so we
-                // never hide it — the bottom stack just switches to the map).
+                // Bottom pane follows the selection: map for a directory, file
+                // preview for a file. Without the treemap the preview is a column
+                // that hides on a directory.
                 if is_dir {
                     #[cfg(not(feature = "treemap"))]
                     self.preview.emit(PreviewMsg::Hide);
-                } else {
-                    self.preview.emit(PreviewMsg::Show(file.clone()));
-                }
-
-                self.rebuild_breadcrumb(&sender);
-
-                // Bottom pane follows the selection: map for a directory, file
-                // preview for a file.
-                #[cfg(feature = "treemap")]
-                if is_dir {
+                    #[cfg(feature = "treemap")]
                     self.show_map_pane();
                 } else {
-                    self.show_preview_pane();
-                    // The seam header becomes the preview's header — the file's name +
-                    // size — so it reads as a status line when the pane is collapsed.
-                    let name = file
-                        .basename()
-                        .map(|b| b.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let size = file
-                        .query_info(
-                            "standard::size",
-                            gio::FileQueryInfoFlags::NONE,
-                            gio::Cancellable::NONE,
-                        )
-                        .map(|i| i.size().max(0) as u64)
-                        .unwrap_or(0);
-                    self.treemap.set_header_file(&name, size);
+                    self.show_file(&path, index, None, None);
                 }
             }
 
@@ -2084,14 +2097,8 @@ impl SimpleComponent for App {
                 }
                 // A multi-selection is terminal (P6): collapse everything to the
                 // right of the set.
-                {
-                    let mut guard = self.columns.guard();
-                    while guard.len() > index + 1 {
-                        guard.pop_back();
-                    }
-                }
-                self.nav.path.truncate(index + 1);
-                self.rebuild_breadcrumb(&sender);
+                self.truncate_to(index + 1);
+                self.rebuild_breadcrumb(true);
 
                 // In the treemap build the set becomes spatial: the map highlights
                 // it (rest dimmed) with a count·size overlay (P7). Elsewhere it's a
@@ -2124,7 +2131,7 @@ impl SimpleComponent for App {
                     .and_then(|parent| self.nav.path.iter().position(|d| d == parent));
                 let prev = self.last_hover_col.replace(target);
                 if prev != target {
-                    if let Some(prev) = prev {
+                    if let Some(prev) = prev.filter(|&p| p < self.columns.len()) {
                         self.columns.send(prev, ColumnInput::SetHover(None));
                     }
                 }
@@ -2140,13 +2147,14 @@ impl SimpleComponent for App {
                 // deepest column: focusing it makes the scroller auto-scroll to it on
                 // its own, which raced the reveal (the unreliable "works once, not
                 // twice"). A mouse jump leaves focus where it is.
-                self.go_to(&path, &sender);
+                self.go_to(&path);
                 self.preview.emit(PreviewMsg::Hide);
             }
 
             AppMsg::SetShowHidden(show) => {
-                self.show_hidden.set(show);
-                self.broadcast(ColumnInput::RefreshFilter);
+                if self.show_hidden.replace(show) != show {
+                    self.broadcast(ColumnInput::RefreshFilter);
+                }
             }
 
             #[cfg(feature = "console")]
@@ -2194,7 +2202,7 @@ impl SimpleComponent for App {
                     let target = self.nav_history.borrow()[cursor - 1].clone();
                     self.nav_cursor.set(cursor - 1);
                     self.nav_history_lock.set(true);
-                    self.go_to(&target, &sender);
+                    self.go_to(&target);
                     self.nav_history_lock.set(false);
                 }
             }
@@ -2205,7 +2213,7 @@ impl SimpleComponent for App {
                     let target = self.nav_history.borrow()[cursor + 1].clone();
                     self.nav_cursor.set(cursor + 1);
                     self.nav_history_lock.set(true);
-                    self.go_to(&target, &sender);
+                    self.go_to(&target);
                     self.nav_history_lock.set(false);
                 }
             }
@@ -2220,16 +2228,16 @@ impl SimpleComponent for App {
                 if let Some(r) = top {
                     let conflicts = r.undo_check.conflicts();
                     if !conflicts.is_empty() {
-                        self.confirm_overwrite(&conflicts, AppMsg::UndoConfirmed, &sender);
+                        self.confirm_overwrite(&conflicts, AppMsg::UndoConfirmed(r.id), &sender);
                         return;
                     }
-                    self.undo_top(&sender);
+                    self.undo_top(None, &sender);
                 }
             }
 
-            // The user confirmed overwriting on undo → pop and run the top.
+            // The user confirmed overwriting on undo → run the entry it asked about.
             #[cfg(feature = "console")]
-            AppMsg::UndoConfirmed => self.undo_top(&sender),
+            AppMsg::UndoConfirmed(id) => self.undo_top(Some(id), &sender),
 
             // Redo: re-run the top of the redo stack. Peek first — if redoing would
             // now overwrite, confirm (RedoConfirmed pops + runs; Cancel leaves it on
@@ -2240,16 +2248,16 @@ impl SimpleComponent for App {
                 if let Some(r) = top {
                     let conflicts = r.redo_check.conflicts();
                     if !conflicts.is_empty() {
-                        self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed, &sender);
+                        self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed(r.id), &sender);
                         return;
                     }
-                    self.redo_top(&sender);
+                    self.redo_top(None, &sender);
                 }
             }
 
-            // The user confirmed overwriting on redo → pop and run the top.
+            // The user confirmed overwriting on redo → run the entry it asked about.
             #[cfg(feature = "console")]
-            AppMsg::RedoConfirmed => self.redo_top(&sender),
+            AppMsg::RedoConfirmed(id) => self.redo_top(Some(id), &sender),
 
             // Add a folder to the favourites rail — pick an icon first.
             #[cfg(feature = "console")]
@@ -2309,20 +2317,19 @@ impl SimpleComponent for App {
                 let targets = self.selection.borrow().clone();
                 if !targets.is_empty() {
                     // Forward: trash (removes the entries from their parent dirs).
-                    // Inverse: restore each from the trash to its original location
-                    // (looked up by original path — see `undo_trash`). Both touch the
-                    // parents → elevate on those.
+                    // Inverse: restore exactly the trash entries this run made (see
+                    // `Inverse::resolve`). Both touch the parents → elevate on those.
+                    // Trashing routes name-collisions to numbered entries; restore
+                    // won't overwrite an occupied original. Neither direction clobbers.
                     self.run_reversible(
-                        Reversible {
-                            forward: format!("gio trash -- {}", quote_paths(&targets)),
-                            inverse: undo_trash(&targets),
-                            write_dirs: parent_dirs(&targets),
-                            // Trashing routes name-collisions to numbered entries;
-                            // restore won't overwrite an occupied original. Neither
-                            // direction clobbers.
-                            redo_check: OverwriteCheck::Skip,
-                            undo_check: OverwriteCheck::Skip,
-                        },
+                        Reversible::new(
+                            format!("gio trash -- {}", quote_paths(&targets)),
+                            Inverse::restore(targets.clone()),
+                            parent_dirs(&targets),
+                            OverwriteCheck::Skip,
+                            OverwriteCheck::Skip,
+                        ),
+                        false,
                         &sender,
                     );
                 }
@@ -2374,122 +2381,127 @@ impl SimpleComponent for App {
                 self.create_folder_in(&dir, &sender);
             }
 
-            // Zip the selection into an archive in its own directory (the column
-            // it lives in), then enter rename on the new archive. The selection
-            // shares a parent — the focused column's directory — so we run zip
-            // there (via a subshell `cd`, which `RunCommand` won't intercept as a
-            // navigation the way a leading `cd` would) with basenames.
+            // Zip the selection into an archive in its own directory, then enter
+            // rename on the new archive. The items must share a parent (one
+            // column's selection always does); zip runs there (via a subshell `cd`,
+            // which `RunCommand` won't intercept as a navigation the way a leading
+            // `cd` would) with basenames.
             #[cfg(feature = "console")]
             AppMsg::ActionCompress => {
                 let sel = self.selection.borrow().clone();
+                let Some(parent) = sel.first().and_then(|p| p.parent()).map(Path::to_path_buf)
+                else {
+                    return;
+                };
+                if sel.iter().any(|p| p.parent() != Some(parent.as_path())) {
+                    self.refuse("compress: the items must be in one folder");
+                    return;
+                }
                 let items: Vec<String> = sel
                     .iter()
                     .filter_map(|p| p.file_name())
                     .map(|n| shell_quote(&n.to_string_lossy()))
                     .collect();
-                let parent = self.nav.path.get(self.nav.focused).cloned();
-                if let (false, Some(parent)) = (items.is_empty(), parent) {
-                    let archive_path = unique_path(&parent, "archive", ".zip");
-                    let name = archive_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    // `bsdtar` (libarchive) is a reliable, always-present external
-                    // compressor on Arch; `-a` infers the zip format from the .zip
-                    // suffix and it recurses directories. Inverse: trash the archive
-                    // we just created. Both write `parent`.
-                    self.run_reversible(
-                        Reversible {
-                            forward: format!(
-                                "(cd -- {} && bsdtar -a -c -f {} -- {})",
-                                shell_quote(&parent.to_string_lossy()),
-                                shell_quote(&name),
-                                items.join(" ")
-                            ),
-                            inverse: format!(
-                                "gio trash -- {}",
-                                shell_quote(&archive_path.to_string_lossy())
-                            ),
-                            write_dirs: vec![parent.clone()],
-                            // Redo recreates the archive — guard the (chosen-unique)
-                            // path in case something now occupies it; undo trashes it.
-                            redo_check: OverwriteCheck::Targets(vec![archive_path.clone()]),
-                            undo_check: OverwriteCheck::Skip,
-                        },
-                        &sender,
-                    );
-                    self.columns
-                        .send(self.nav.focused, ColumnInput::RenamePath(archive_path));
+                let archive_path = unique_path(&parent, "archive", ".zip");
+                let name = archive_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // `bsdtar` (libarchive) is a reliable, always-present external
+                // compressor on Arch; `-a` infers the zip format from the .zip
+                // suffix and it recurses directories. Inverse: trash the archive we
+                // just created. Both write `parent`. Redo recreates the archive —
+                // guard the (chosen-unique) path in case something now occupies it.
+                self.run_reversible(
+                    Reversible::new(
+                        format!(
+                            "(cd -- {} && bsdtar -a -c -f {} -- {})",
+                            shell_quote(&parent.to_string_lossy()),
+                            shell_quote(&name),
+                            items.join(" ")
+                        ),
+                        Inverse::cmd(format!(
+                            "gio trash -- {}",
+                            shell_quote(&archive_path.to_string_lossy())
+                        )),
+                        vec![parent.clone()],
+                        OverwriteCheck::Targets(vec![archive_path.clone()]),
+                        OverwriteCheck::Skip,
+                    ),
+                    false,
+                    &sender,
+                );
+                if let Some(col) = self.nav.path.iter().position(|d| *d == parent) {
+                    self.columns.send(col, ColumnInput::RenamePath(archive_path));
                 }
             }
 
             // A rename was committed → run a real `mv` (same directory, new name).
+            // The name must be a plain file name, and an existing entry is never
+            // replaced by a rename (as in Files): the user picks another name.
             #[cfg(feature = "console")]
             AppMsg::ColumnRenamed { old_path, new_name } => {
-                if let Some(parent) = old_path.parent() {
-                    let dest = parent.join(&new_name);
-                    let old_q = shell_quote(&old_path.to_string_lossy());
-                    let new_q = shell_quote(&dest.to_string_lossy());
-                    // Renaming rewrites an entry in the parent dir; inverse renames
-                    // back. Both write the parent → elevate on it.
-                    self.run_reversible(
-                        Reversible {
-                            forward: format!("mv -- {old_q} {new_q}"),
-                            inverse: format!("mv -- {new_q} {old_q}"),
-                            write_dirs: vec![parent.to_path_buf()],
-                            // A rename is a move: redo writes the new name, undo the
-                            // old — each could clobber a file that took that name.
-                            redo_check: OverwriteCheck::Targets(vec![dest.clone()]),
-                            undo_check: OverwriteCheck::Targets(vec![old_path.clone()]),
-                        },
-                        &sender,
-                    );
-                    // Keep the file selected across the rename. The `mv` removes the
-                    // old name and adds the new one (async, via the monitor); without
-                    // this the selection would drop and the row could scroll off. Point
-                    // the containing column's `desired` at the new name so the
-                    // monitor-driven re-apply re-selects and scrolls to it. Also retarget
-                    // the action selection so the bar keeps acting on the renamed file.
-                    if let Some(i) = self.nav.path.iter().position(|d| d == parent) {
-                        self.columns.send(i, ColumnInput::SelectChild(dest.clone()));
-                    }
-                    *self.selection.borrow_mut() = vec![dest];
+                let Some(parent) = old_path.parent().map(Path::to_path_buf) else {
+                    return;
+                };
+                if let Some(why) = invalid_name(&new_name) {
+                    self.refuse(&format!("rename: {why}"));
+                    return;
                 }
+                let dest = parent.join(&new_name);
+                if dest == old_path {
+                    return;
+                }
+                if std::fs::symlink_metadata(&dest).is_ok() {
+                    self.refuse(&format!("rename: “{new_name}” already exists here"));
+                    return;
+                }
+                let old_q = shell_quote(&old_path.to_string_lossy());
+                let new_q = shell_quote(&dest.to_string_lossy());
+                // Renaming rewrites an entry in the parent dir; the inverse renames
+                // back. Both write the parent → elevate on it. `-T` so a directory
+                // that appears at the target is never moved *into*. Redo writes the
+                // new name, undo the old — each re-checks for a clobber.
+                self.run_reversible(
+                    Reversible::new(
+                        format!("mv -T -- {old_q} {new_q}"),
+                        Inverse::cmd(format!("mv -T -- {new_q} {old_q}")),
+                        vec![parent.clone()],
+                        OverwriteCheck::Targets(vec![dest.clone()]),
+                        OverwriteCheck::Targets(vec![old_path.clone()]),
+                    ),
+                    false,
+                    &sender,
+                );
+                // Keep the file selected across the rename. The `mv` removes the old
+                // name and adds the new one (async, via the monitor); without this the
+                // selection would drop and the row could scroll off. Point the
+                // containing column's `desired` at the new name so the monitor-driven
+                // re-apply re-selects and scrolls to it. Also retarget the action
+                // selection so the bar keeps acting on the renamed file.
+                if let Some(i) = self.nav.path.iter().position(|d| *d == parent) {
+                    self.columns.send(i, ColumnInput::SelectChild(dest.clone()));
+                }
+                *self.selection.borrow_mut() = vec![dest];
             }
 
             // A drag-and-drop → move (or copy, with Ctrl) the sources into the
-            // destination directory. Sources already in `dest` are skipped (a
-            // copy onto its own dir, or a no-op move, would just error).
+            // destination directory (`transfer` skips no-op moves into the same dir).
             #[cfg(feature = "console")]
             AppMsg::ColumnDropped { srcs, dest, copy } => {
-                let movable: Vec<PathBuf> = srcs
-                    .into_iter()
-                    .filter(|s| s.parent() != Some(dest.as_path()))
-                    .collect();
-                if movable.is_empty() {
-                    return;
-                }
-                let conflicts = overwrite_conflicts(&movable, &dest);
-                if conflicts.is_empty() {
-                    self.run_drop(movable, &dest, copy, &sender);
-                } else {
-                    self.confirm_overwrite(
-                        &conflicts,
-                        AppMsg::DropConfirmed {
-                            srcs: movable,
-                            dest,
-                            copy,
-                        },
-                        &sender,
-                    );
-                }
+                let mode = if copy { ClipMode::Copy } else { ClipMode::Move };
+                let proceed = AppMsg::DropConfirmed {
+                    srcs: srcs.clone(),
+                    dest: dest.clone(),
+                    copy,
+                };
+                self.transfer(&srcs, &dest, mode, false, proceed, &sender);
             }
 
             // Cancel a held set (Escape): clear the clipboard and the cut dimming.
             #[cfg(feature = "console")]
             AppMsg::ClipboardCancel => {
                 if !self.clipboard.borrow().is_empty() {
-                    self.clear_clipboard_on_success.set(false);
                     self.clear_clipboard();
                 }
             }
@@ -2499,7 +2511,7 @@ impl SimpleComponent for App {
             AppMsg::ColumnDeselected { index } => {
                 #[cfg(feature = "console")]
                 self.selection.borrow_mut().clear();
-                self.collapse_to(index + 1, &sender);
+                self.collapse_to(index + 1);
             }
 
             // Drop the held set into a directory (the given one, or the current/
@@ -2523,17 +2535,32 @@ impl SimpleComponent for App {
             // The user confirmed overwriting a drop → run it without re-checking.
             #[cfg(feature = "console")]
             AppMsg::DropConfirmed { srcs, dest, copy } => {
-                self.run_drop(srcs, &dest, copy, &sender);
+                let mode = if copy { ClipMode::Copy } else { ClipMode::Move };
+                let proceed = AppMsg::DropConfirmed {
+                    srcs: srcs.clone(),
+                    dest: dest.clone(),
+                    copy,
+                };
+                self.transfer(&srcs, &dest, mode, true, proceed, &sender);
             }
 
             #[cfg(feature = "console")]
-            AppMsg::RunCommand { cmd, reveal, commit } => {
+            AppMsg::RunCommand {
+                cmd,
+                reveal,
+                commit,
+                release_clipboard,
+            } => {
                 // Only typed commands feed autosuggestion (not action-issued
                 // gio trash / cp / mv …).
                 if reveal {
                     self.console.record_history(&cmd);
                 }
-                self.console.append_command(&cmd);
+                // A cwd that vanished underneath us (deleted from outside) would make
+                // the spawn fail; collapse to what still exists first.
+                if self.nav.deepest().is_some_and(|d| !d.is_dir()) {
+                    self.prune_missing();
+                }
                 let cwd = self
                     .nav
                     .deepest()
@@ -2542,7 +2569,12 @@ impl SimpleComponent for App {
                 // `cd` is app-owned: intercept it and navigate the browser
                 // instead of spawning a shell (the columns *are* the cwd).
                 if let Some(target) = parse_cd(&cmd, &cwd) {
-                    self.go_to(&target, &sender);
+                    self.console.append_command(&cmd, None);
+                    if target.is_dir() {
+                        self.go_to(&target);
+                    } else {
+                        self.refuse(&format!("cd: no such directory: {}", target.display()));
+                    }
                     return;
                 }
 
@@ -2551,6 +2583,7 @@ impl SimpleComponent for App {
                 // is expanded against the effective env, so `export PATH=$PATH:/x`
                 // works. Recorded in the transcript (it's a state change), not run.
                 if let Some(op) = crate::context::parse_env_op(&cmd) {
+                    self.console.append_command(&cmd, None);
                     let op = match op {
                         crate::context::EnvOp::Set(k, v) => {
                             let expanded =
@@ -2563,19 +2596,16 @@ impl SimpleComponent for App {
                     return;
                 }
 
+                let run_id = self.next_run.get();
+                self.next_run.set(run_id + 1);
+                self.console.append_command(&cmd, Some(run_id));
+
                 // A recognised search (grep/rg/find/fd/glob) routes its output to
                 // the results pane, not the transcript. Neither pane opens eagerly:
                 // the log opens only when output appears (CommandOutput), and the
-                // results pane only on a well-formed search (SearchDone) — so a
-                // silent command and an errored search don't pop a pane.
+                // results pane only once the search finishes (SearchDone).
                 let search_cmd = search_command(&cmd);
                 let is_search = search_cmd.is_some();
-                if is_search {
-                    self.search = Some(Search {
-                        query: cmd.clone(),
-                        base: cwd.clone(),
-                    });
-                }
                 // The shell command actually run (glob is translated to `find`).
                 let run = search_cmd.unwrap_or_else(|| cmd.clone());
 
@@ -2601,13 +2631,17 @@ impl SimpleComponent for App {
                     argv.extend(["mise".into(), "exec".into(), "--".into()]);
                     if !overrides.is_empty() {
                         argv.push("env".into());
+                        // GNU `env` stops reading options at the first NAME=VALUE,
+                        // so every `-u NAME` must come before the assignments.
                         for (key, value) in &overrides {
-                            match value {
-                                Some(v) => argv.push(format!("{key}={v}").into()),
-                                None => {
-                                    argv.push("-u".into());
-                                    argv.push((*key).into());
-                                }
+                            if value.is_none() {
+                                argv.push("-u".into());
+                                argv.push((*key).into());
+                            }
+                        }
+                        for (key, value) in &overrides {
+                            if let Some(v) = value {
+                                argv.push(format!("{key}={v}").into());
                             }
                         }
                     }
@@ -2625,25 +2659,41 @@ impl SimpleComponent for App {
                 }
                 argv.extend(["sh".into(), "-c".into(), std::ffi::OsString::from(&run)]);
                 let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| s.as_os_str()).collect();
+                self.command_started();
                 let proc = match launcher.spawn(&argv) {
                     Ok(proc) => proc,
                     Err(e) => {
-                        // A spawn failure (e.g. a vanished cwd) is output worth
-                        // seeing — reveal the log like any other error, rather than
-                        // appending silently into a closed panel.
-                        self.reveal_history();
-                        self.console.append_output(&format!("error: {e}"));
+                        // A spawn failure is output worth seeing; reporting it as a
+                        // failed run also puts a popped undo/redo entry back.
+                        sender.input(AppMsg::CommandOutput {
+                            run: run_id,
+                            output: format!("error: {e}"),
+                        });
+                        sender.input(AppMsg::CommandDone {
+                            run: run_id,
+                            success: false,
+                            commit,
+                            release_clipboard,
+                        });
                         return;
                     }
                 };
-                self.command_started();
+                self.running.borrow_mut().insert(run_id, proc.clone());
                 let input = sender.input_sender().clone();
                 if is_search {
-                    // Read stdout (→ results) and stderr (→ transcript) to the end,
-                    // then report both. (Searches show on completion, not streamed.)
+                    // Read stdout (→ results) and stderr (→ transcript) at the same
+                    // time: reading one to the end first would deadlock once the
+                    // other fills its pipe (`find /` writes a lot of "Permission
+                    // denied"). Searches show on completion, not streamed.
+                    let base = cwd.clone();
                     glib::spawn_future_local(async move {
+                        let stderr_read = glib::spawn_future_local(read_stream_capped(
+                            proc.stderr_pipe(),
+                            MAX_SEARCH_BYTES,
+                        ));
                         let (mut stdout, truncated) =
                             read_stream_capped(proc.stdout_pipe(), MAX_SEARCH_BYTES).await;
+                        let (stderr, _) = stderr_read.await.unwrap_or_default();
                         // A capped read can stop mid-line; drop the partial tail so
                         // the parser never sees a half-formed final hit.
                         if truncated {
@@ -2651,59 +2701,88 @@ impl SimpleComponent for App {
                                 stdout.truncate(nl + 1);
                             }
                         }
-                        let (stderr, _) =
-                            read_stream_capped(proc.stderr_pipe(), MAX_SEARCH_BYTES).await;
+                        let _ = proc.wait_future().await;
                         let _ = input.send(AppMsg::SearchDone {
+                            run: run_id,
+                            query: cmd,
+                            base,
                             stdout,
                             stderr,
                             truncated,
                         });
                     });
-                } else if let Some(stdout) = proc.stdout_pipe() {
-                    // Non-search: stream stdout (stderr merged in) live to the transcript.
+                } else {
+                    // Non-search: stream stdout (stderr merged in) live to the
+                    // transcript. `STDOUT_PIPE` is always requested, so the pipe exists.
+                    let stdout = proc.stdout_pipe();
                     glib::spawn_future_local(async move {
-                        loop {
-                            match stdout.read_bytes_future(4096, glib::Priority::DEFAULT).await {
+                        let mut carry = Vec::new();
+                        while let Some(stdout) = &stdout {
+                            match stdout.read_bytes_future(16 * 1024, glib::Priority::DEFAULT).await {
                                 Ok(bytes) if !bytes.is_empty() => {
-                                    let output = String::from_utf8_lossy(&bytes).into_owned();
-                                    let _ = input.send(AppMsg::CommandOutput { output });
+                                    carry.extend_from_slice(&bytes);
+                                    let output = take_utf8(&mut carry);
+                                    if !output.is_empty() {
+                                        let _ = input.send(AppMsg::CommandOutput { run: run_id, output });
+                                    }
                                 }
                                 _ => break, // EOF or read error
                             }
+                        }
+                        if !carry.is_empty() {
+                            let output = String::from_utf8_lossy(&carry).into_owned();
+                            let _ = input.send(AppMsg::CommandOutput { run: run_id, output });
                         }
                         // stdout EOF ≠ process exit; await the status for success.
                         let success = proc.wait_check_future().await.is_ok();
                         // Carry the undo/redo commit with the result — applied (gated
                         // on success) per-command, so a failed / polkit-cancelled
                         // action changes no stack and rapid actions can't mis-associate.
-                        let _ = input.send(AppMsg::CommandDone { success, commit });
+                        let _ = input.send(AppMsg::CommandDone {
+                            run: run_id,
+                            success,
+                            commit,
+                            release_clipboard,
+                        });
                     });
-                } else {
-                    self.console.finish_output();
                 }
             }
 
             #[cfg(feature = "console")]
-            AppMsg::CommandOutput { output } => {
-                // Output worth seeing (often an error from an action) reveals the
-                // history if it was closed — idempotent if already open.
-                self.reveal_history();
-                self.console.stream_output(&output);
+            AppMsg::StopCommand(run) => {
+                if let Some(proc) = self.running.borrow().get(&run) {
+                    proc.force_exit();
+                }
             }
 
             #[cfg(feature = "console")]
-            AppMsg::CommandDone { success, commit } => {
+            AppMsg::CommandOutput { run, output } => {
+                // Output worth seeing (often an error from an action) reveals the
+                // history if it was closed — idempotent if already open.
+                if !output.trim().is_empty() {
+                    self.reveal_history();
+                }
+                self.console.stream_output(run, &output);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::CommandDone {
+                run,
+                success,
+                commit,
+                release_clipboard,
+            } => {
+                self.running.borrow_mut().remove(&run);
                 self.command_finished();
-                self.console.finish_output();
+                self.console.finish_output(run);
                 // If a command removed a directory we were inside (trash, `rm`, a
                 // move), drop the now-dangling columns and cwd (items the monitor
                 // can't fix on its own — `nav.path` has no monitor). Runs for typed
-                // commands too (they carry no `commit`), so `rm somedir` reconciles.
-                if success {
-                    self.prune_missing(&sender);
-                }
+                // commands too (they carry no `commit`), so `rm somedir` reconciles,
+                // and after a failure too (a vanished cwd is why a spawn fails).
+                self.prune_missing();
                 // A move-paste releases its held set only once the move succeeded.
-                if self.clear_clipboard_on_success.replace(false) && success {
+                if release_clipboard && success {
                     self.clear_clipboard();
                 }
                 // Record the result on the undo/redo stacks. An entry moves between
@@ -2741,45 +2820,49 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Search finished — stdout becomes the results list; stderr (errors,
-            // e.g. grep run in a bad directory) goes to the transcript so the list
-            // stays clean (empty on no matches).
+            // Search finished — stdout becomes the results list (hits are shown even
+            // if some paths errored); stderr (errors, e.g. unreadable directories)
+            // goes to the transcript. A search that printed only errors leaves the
+            // results pane as it was.
             #[cfg(feature = "console")]
             AppMsg::SearchDone {
+                run,
+                query,
+                base,
                 stdout,
                 stderr,
                 truncated,
             } => {
+                self.running.borrow_mut().remove(&run);
                 self.command_finished();
-                let search = self.search.take();
-                if stderr.trim().is_empty() {
-                    // A well-formed search → show the list (even if empty) and
-                    // record a one-line summary in the log (a result, not output),
-                    // so the command + its outcome build history without opening it.
-                    if let Some(search) = search {
-                        let (rows, total) = crate::results::parse(&stdout, &search.base);
-                        let n = rows.len();
-                        // Route the hits into the browser (directory badges +
-                        // matched-file highlight) before handing rows to the list.
-                        self.build_search_index(&rows);
-                        self.results
-                            .set_rows(&search.query, &search.base, rows, total, truncated);
-                        self.open_results();
-                        self.refresh_search_marks();
-                        let summary = if truncated {
-                            format!("{n}+ results (output truncated)")
-                        } else {
-                            format!("{total} result{}", if total == 1 { "" } else { "s" })
-                        };
-                        self.console.stream_output(&summary);
-                    }
-                    self.console.finish_output();
-                } else {
-                    // An error → the log, not the results pane (which stays put).
-                    self.console.stream_output(&stderr);
-                    self.console.finish_output();
+                let errors = stderr.trim();
+                if !errors.is_empty() {
+                    self.console.stream_output(run, errors);
+                    self.console.stream_output(run, "\n");
+                }
+                if errors.is_empty() || !stdout.trim().is_empty() {
+                    // Show the list (even if empty) and record a one-line summary in
+                    // the log (a result, not output), so the command + its outcome
+                    // build history without opening it.
+                    let (rows, total) = crate::results::parse(&stdout, &base);
+                    let n = rows.len();
+                    // Route the hits into the browser (directory badges +
+                    // matched-file highlight) before handing rows to the list.
+                    self.build_search_index(&rows);
+                    self.results.set_rows(&query, &base, rows, total, truncated);
+                    self.open_results();
+                    self.refresh_search_marks();
+                    let summary = if truncated {
+                        format!("{n}+ results (output truncated)")
+                    } else {
+                        format!("{total} result{}", if total == 1 { "" } else { "s" })
+                    };
+                    self.console.stream_output(run, &summary);
+                }
+                if !errors.is_empty() {
                     self.reveal_history();
                 }
+                self.console.finish_output(run);
             }
 
             // A results row was activated → steer the browser to that path (and, for
@@ -2787,30 +2870,17 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::ResultSelected { path, line } => {
                 if path.is_dir() {
-                    self.go_to(&path, &sender);
+                    self.go_to(&path);
                 } else if let Some(parent) = path.parent() {
-                    self.go_to(parent, &sender);
-                    if let Some(last) = self.columns.len().checked_sub(1) {
-                        self.columns
-                            .send(last, ColumnInput::SelectChild(path.clone()));
-                    }
-                    *self.selection.borrow_mut() = vec![path.clone()];
-                    self.update_action_bar();
-                    // Show the preview pane *before* rendering, so the view is on
-                    // screen when it scrolls to the line (go_to switched to the map).
-                    #[cfg(feature = "treemap")]
-                    self.show_preview_pane();
-                    let file = gio::File::for_path(&path);
-                    match line {
-                        Some(n) => self.preview.emit(PreviewMsg::ShowAt { file, line: n }),
-                        None => self.preview.emit(PreviewMsg::Show(file)),
-                    }
+                    self.go_to(parent);
+                    let last = self.columns.len().saturating_sub(1);
+                    self.columns.send(last, ColumnInput::SelectChild(path.clone()));
+                    self.show_file(&path, last, line, None);
                 }
             }
 
             #[cfg(feature = "console")]
             AppMsg::CloseResults => {
-                self.search = None;
                 self.results.clear();
                 self.results.widget.set_visible(false);
                 // Badges live with the results pane — clear them when it closes.
@@ -2858,20 +2928,19 @@ impl SimpleComponent for App {
                     // we're already at the navigator root.
                     if path.as_path() != self.nav.root() {
                         if let Some(parent) = path.parent() {
-                            self.go_to(parent, &sender);
+                            self.go_to(parent);
                         }
                     }
                 } else if is_dir {
                     // A child directory → drill in (the map zooms).
-                    self.go_to(&path, &sender);
+                    self.go_to(&path);
                 } else {
-                    // A file cell → preview it (mirrors selecting it in the
-                    // browser): show the preview pane and highlight the row in the
-                    // current dir's column so the map and browser stay in sync.
-                    self.preview.emit(PreviewMsg::Show(gio::File::for_path(&path)));
-                    self.show_preview_pane();
+                    // A file cell → select it exactly as a click in the browser
+                    // would: row highlighted, preview shown, and the action bar
+                    // targeting it.
                     let last = self.columns.len().saturating_sub(1);
                     self.columns.send(last, ColumnInput::SelectChild(path.clone()));
+                    self.show_file(&path, last, None, None);
                 }
             }
         }

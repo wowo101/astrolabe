@@ -5,7 +5,9 @@
 //! (`cd`, search). Kept out of `app.rs` because they're self-contained and pure —
 //! the module is gated on `console`, so the per-item `#[cfg]`s aren't repeated.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use relm4::gtk::{gio, glib, prelude::*};
 
@@ -16,17 +18,19 @@ pub enum ClipMode {
     Move,
 }
 
-/// A reversible action as a pair of commands — the `forward` it performs and the
+/// A reversible action as a pair — the `forward` command it performs and the
 /// `inverse` that reverses it — plus the directories they write to (the same in
 /// both directions, since reversing touches the same places), so either direction
 /// elevates via `pkexec` when needed. Undo runs the inverse, redo re-runs the
 /// forward; an entry moves between the undo and redo stacks rather than being
 /// rebuilt. Committed to a stack only once its command *succeeds*, so a failed or
-/// polkit-cancelled run changes neither stack.
+/// polkit-cancelled run changes neither stack. `id` identifies the entry, so a
+/// confirmation dialog acts on the entry it asked about even if the stack moved.
 #[derive(Debug, Clone)]
 pub(crate) struct Reversible {
+    pub id: u64,
     pub forward: String,
-    pub inverse: String,
+    pub inverse: Inverse,
     pub write_dirs: Vec<PathBuf>,
     /// The overwrite check for **redoing** (the paths `forward` creates), so a redo
     /// re-decides against the *current* filesystem instead of replaying blindly.
@@ -34,6 +38,136 @@ pub(crate) struct Reversible {
     /// The overwrite check for **undoing** (the paths `inverse` creates) — the
     /// symmetric guard, so an undo (an `mv` back) can't silently clobber either.
     pub undo_check: OverwriteCheck,
+}
+
+impl Reversible {
+    pub(crate) fn new(
+        forward: String,
+        inverse: Inverse,
+        write_dirs: Vec<PathBuf>,
+        redo_check: OverwriteCheck,
+        undo_check: OverwriteCheck,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Reversible {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            forward,
+            inverse,
+            write_dirs,
+            redo_check,
+            undo_check,
+        }
+    }
+
+    /// Call right before the forward (or a redo) runs: remember which trash entries
+    /// already exist for the paths this action trashes, so undo restores exactly the
+    /// entry *this* run created — not an older same-named one.
+    pub(crate) fn before_forward(&mut self) {
+        if !self.inverse.restore.is_empty() {
+            self.inverse.known = trash_entries(&self.inverse.restore)
+                .into_iter()
+                .map(|e| e.uri)
+                .collect();
+        }
+    }
+}
+
+/// How to reverse an action: an optional shell command (move back, trash copies,
+/// `rmdir`) run first, then a restore from the trash of every path the forward
+/// trashed. Trash URIs aren't known until the forward has run, so the restore is
+/// resolved into `gio trash --restore <uri>` commands at undo time (`resolve`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Inverse {
+    pub cmd: Option<String>,
+    /// Original paths the forward moved to the trash.
+    pub restore: Vec<PathBuf>,
+    /// Trash URIs for those paths that predate the forward (see `before_forward`).
+    pub known: HashSet<String>,
+}
+
+impl Inverse {
+    pub(crate) fn cmd(cmd: String) -> Self {
+        Inverse {
+            cmd: Some(cmd),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn restore(paths: Vec<PathBuf>) -> Self {
+        Inverse {
+            restore: paths,
+            ..Default::default()
+        }
+    }
+
+    /// The shell command that reverses the action now. Fails (with a message for the
+    /// log) when a trashed path can no longer be found in the trash — emptied, or
+    /// restored by hand — so undo never claims a restore it can't do.
+    pub(crate) fn resolve(&self) -> Result<String, String> {
+        let mut parts: Vec<String> = self.cmd.iter().cloned().collect();
+        if !self.restore.is_empty() {
+            let entries = trash_entries(&self.restore);
+            for p in &self.restore {
+                let newest = entries
+                    .iter()
+                    .filter(|e| e.orig == *p && !self.known.contains(&e.uri))
+                    .max_by_key(|e| e.deleted);
+                match newest {
+                    Some(e) => parts.push(format!("gio trash --restore {}", shell_quote(&e.uri))),
+                    None => {
+                        return Err(format!(
+                            "can't undo: “{}” is no longer in the Trash",
+                            p.display()
+                        ))
+                    }
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Err("nothing to undo".into());
+        }
+        Ok(parts.join(" && "))
+    }
+}
+
+/// One item in the trash: its `trash:///` URI, original path and deletion time.
+struct TrashEntry {
+    uri: String,
+    orig: PathBuf,
+    deleted: i64,
+}
+
+/// The trash entries whose original path is one of `origs`. Enumerates `trash:///`,
+/// which spans the home trash and every mounted volume's trash.
+fn trash_entries(origs: &[PathBuf]) -> Vec<TrashEntry> {
+    let wanted: HashSet<&Path> = origs.iter().map(PathBuf::as_path).collect();
+    let trash = gio::File::for_uri("trash:///");
+    let Ok(children) = trash.enumerate_children(
+        "standard::name,trash::orig-path,trash::deletion-date",
+        gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+        gio::Cancellable::NONE,
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    while let Ok(Some(info)) = children.next_file(gio::Cancellable::NONE) {
+        let Some(orig) = info
+            .attribute_byte_string("trash::orig-path")
+            .map(|s| PathBuf::from(s.as_str()))
+        else {
+            continue;
+        };
+        if !wanted.contains(orig.as_path()) {
+            continue;
+        }
+        let deleted = info.deletion_date().map(|d| d.to_unix()).unwrap_or(0);
+        out.push(TrashEntry {
+            uri: trash.child(info.name()).uri().to_string(),
+            orig,
+            deleted,
+        });
+    }
+    out
 }
 
 /// Whether running a command direction could overwrite, and if so which paths to
@@ -141,52 +275,159 @@ pub(crate) fn elevate_if_needed(cmd: String, write_dirs: &[PathBuf]) -> String {
     }
 }
 
-/// Where an item at `src` lands when moved/copied *into* `dir` (`dir/<basename>`).
-fn dest_path(dir: &Path, src: &Path) -> PathBuf {
-    match src.file_name() {
-        Some(name) => dir.join(name),
-        None => dir.to_path_buf(),
+/// A planned copy or move of `srcs` into a directory: each source paired with the
+/// path it lands at, and the existing entries that landing would overwrite.
+/// Copying an item into its own directory makes a "name (copy)" duplicate (the
+/// gesture behind Ctrl+C, Ctrl+V in one folder); moving it there is a no-op, so it
+/// is left out, as is any item that would land inside itself.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Transfer {
+    pub pairs: Vec<(PathBuf, PathBuf)>,
+    pub conflicts: Vec<PathBuf>,
+}
+
+pub(crate) fn plan_transfer(srcs: &[PathBuf], dest: &Path, mode: ClipMode) -> Transfer {
+    let mut pairs = Vec::new();
+    let mut conflicts = Vec::new();
+    for src in srcs {
+        let Some(name) = src.file_name() else { continue };
+        // Never into itself or below itself (`cp -r a a/b` recurses forever).
+        if dest.starts_with(src) {
+            continue;
+        }
+        if src.parent() == Some(dest) {
+            if mode == ClipMode::Copy {
+                pairs.push((src.clone(), copy_name(dest, src)));
+            }
+            continue;
+        }
+        let target = dest.join(name);
+        if std::fs::symlink_metadata(&target).is_ok() {
+            conflicts.push(target.clone());
+        }
+        pairs.push((src.clone(), target));
+    }
+    Transfer { pairs, conflicts }
+}
+
+/// A free "stem (copy).ext" name for a duplicate of `src` in `dir`, then
+/// "stem (copy 2).ext", and so on.
+fn copy_name(dir: &Path, src: &Path) -> PathBuf {
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && !src.is_dir() => (name[..i].to_string(), name[i..].to_string()),
+        _ => (name.clone(), String::new()),
+    };
+    let mut candidate = dir.join(format!("{stem} (copy){ext}"));
+    let mut n = 2;
+    while std::fs::symlink_metadata(&candidate).is_ok() {
+        candidate = dir.join(format!("{stem} (copy {n}){ext}"));
+        n += 1;
+    }
+    candidate
+}
+
+impl Transfer {
+    /// The reversible action for this transfer. With `replace`, the conflicting
+    /// entries are first moved to the trash (so Replace on a folder swaps it whole
+    /// instead of merging into it), and undo restores them. Each item is copied or
+    /// moved onto its exact target with `-T`, so an existing directory at the target
+    /// is never descended into.
+    pub(crate) fn reversible(
+        &self,
+        mode: ClipMode,
+        dest: &Path,
+        replace: bool,
+    ) -> Option<Reversible> {
+        if self.pairs.is_empty() {
+            return None;
+        }
+        let verb = match mode {
+            ClipMode::Copy => "cp -r -T",
+            ClipMode::Move => "mv -T",
+        };
+        let trashed = if replace {
+            self.conflicts.clone()
+        } else {
+            Vec::new()
+        };
+        let mut steps: Vec<String> = Vec::new();
+        if !trashed.is_empty() {
+            // `-f`: a redo after the user removed a conflict by hand still runs.
+            steps.push(format!("gio trash -f -- {}", quote_paths(&trashed)));
+        }
+        for (src, target) in &self.pairs {
+            steps.push(format!(
+                "{verb} -- {} {}",
+                shell_quote(&src.to_string_lossy()),
+                shell_quote(&target.to_string_lossy())
+            ));
+        }
+        let srcs: Vec<PathBuf> = self.pairs.iter().map(|(s, _)| s.clone()).collect();
+        let targets: Vec<PathBuf> = self.pairs.iter().map(|(_, t)| t.clone()).collect();
+        let (undo_cmd, mut write_dirs, undo_check) = match mode {
+            // Undo moves each item back (`&&`-chained, so a botched step stops the
+            // rest) and re-checks the original paths before doing so.
+            ClipMode::Move => (
+                self.pairs
+                    .iter()
+                    .map(|(src, target)| {
+                        format!(
+                            "mv -T -- {} {}",
+                            shell_quote(&target.to_string_lossy()),
+                            shell_quote(&src.to_string_lossy())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" && "),
+                parent_dirs(&srcs),
+                OverwriteCheck::Targets(srcs.clone()),
+            ),
+            // Undo trashes the copies, which can't clobber anything.
+            ClipMode::Copy => (
+                format!("gio trash -- {}", quote_paths(&targets)),
+                Vec::new(),
+                OverwriteCheck::Skip,
+            ),
+        };
+        write_dirs.push(dest.to_path_buf());
+        write_dirs.sort();
+        write_dirs.dedup();
+        let mut r = Reversible::new(
+            steps.join(" && "),
+            Inverse {
+                cmd: Some(undo_cmd),
+                restore: trashed,
+                known: HashSet::new(),
+            },
+            write_dirs,
+            // Redo re-checks the targets so it can't silently clobber an entry that
+            // appeared there after the original run.
+            OverwriteCheck::Targets(targets),
+            undo_check,
+        );
+        r.before_forward();
+        Some(r)
     }
 }
 
-/// The paths a copy/move of `srcs` *into* `dir` creates (one per source) — the
-/// overwrite-check targets for that direction.
-pub(crate) fn dest_targets(srcs: &[PathBuf], dir: &Path) -> Vec<PathBuf> {
-    srcs.iter().map(|s| dest_path(dir, s)).collect()
-}
-
-/// Inverse of moving `srcs` into `dest`: move each back to where it came from
-/// (`dest/<basename>` → original full path). `&&`-chained so a botched step stops
-/// the rest rather than cascading.
-pub(crate) fn undo_move_into(srcs: &[PathBuf], dest: &Path) -> String {
-    srcs.iter()
-        .map(|src| {
-            format!(
-                "mv -- {} {}",
-                shell_quote(&dest_path(dest, src).to_string_lossy()),
-                shell_quote(&src.to_string_lossy())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" && ")
-}
-
-/// Inverse of copying `srcs` into `dest`: trash the freshly-created copies
-/// (`dest/<basename>`). (Like all our deletes this is itself reversible; it can't
-/// resurrect a file the copy happened to overwrite — a known limit of
-/// command-based undo without snapshots.)
-pub(crate) fn undo_copy_into(srcs: &[PathBuf], dest: &Path) -> String {
-    let copies: Vec<PathBuf> = srcs.iter().map(|s| dest_path(dest, s)).collect();
-    format!("gio trash -- {}", quote_paths(&copies))
-}
-
-/// Of the items that would land in `dest` (one per `src`, at `dest/<basename>`),
-/// those whose target path already exists — i.e. a copy/move there would overwrite.
-pub(crate) fn overwrite_conflicts(srcs: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
-    srcs.iter()
-        .map(|s| dest_path(dest, s))
-        .filter(|p| p.exists())
-        .collect()
+/// Why `name` can't be a file name, if it can't: empty, `.`/`..`, or containing a
+/// `/` or NUL (a `/` would move the item elsewhere instead of renaming it).
+pub(crate) fn invalid_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("a name can't be empty")
+    } else if name == "." || name == ".." {
+        Some("“.” and “..” are reserved names")
+    } else if name.contains('/') {
+        Some("a name can't contain “/”")
+    } else if name.contains('\0') {
+        Some("a name can't contain a NUL byte")
+    } else {
+        None
+    }
 }
 
 /// Body text for the overwrite confirmation: names the colliding items (a few,
@@ -211,27 +452,6 @@ pub(crate) fn overwrite_body(conflicts: &[PathBuf]) -> String {
         format!("{} items already exist here: {list}.", conflicts.len())
     };
     format!("{head} Replacing overwrites them — this can’t be undone.")
-}
-
-/// Inverse of trashing `targets`: restore each from the trash to where it came
-/// from. `gio trash --restore` only takes a `trash:///` URI, not an original path,
-/// so we look the URI up at restore time — `gio trash --list` is tab-separated
-/// `uri<TAB>original-path`, so a POSIX `read` loop matches each target's original
-/// path exactly (robust to spaces/metacharacters) and restores its URI. One pipeline
-/// per target, `;`-joined.
-pub(crate) fn undo_trash(targets: &[PathBuf]) -> String {
-    targets
-        .iter()
-        .map(|p| {
-            // IFS is a literal tab; `$rest` is the (possibly tab-containing) path.
-            format!(
-                "gio trash --list | while IFS='\t' read -r u rest; do \
-                 [ \"$rest\" = {} ] && gio trash --restore \"$u\"; done",
-                shell_quote(&p.to_string_lossy())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// Byte cap on a search subprocess's stream. A search is unbounded (`grep . /`,
@@ -369,45 +589,127 @@ mod tests {
         assert!(search_command("ls -la").is_none());
     }
 
-    #[test]
-    fn undo_move_reverses_each_item_to_its_origin() {
-        let srcs = [PathBuf::from("/a/x.txt"), PathBuf::from("/b/y.txt")];
-        let dest = Path::new("/dest");
-        assert_eq!(
-            undo_move_into(&srcs, dest),
-            "mv -- '/dest/x.txt' '/a/x.txt' && mv -- '/dest/y.txt' '/b/y.txt'"
-        );
-    }
-
-    #[test]
-    fn undo_copy_trashes_the_made_copies() {
-        let srcs = [PathBuf::from("/a/x.txt")];
-        assert_eq!(
-            undo_copy_into(&srcs, Path::new("/dest")),
-            "gio trash -- '/dest/x.txt'"
-        );
-    }
-
-    #[test]
-    fn undo_trash_matches_original_path_and_quotes_safely() {
-        let cmd = undo_trash(&[PathBuf::from("/home/me/a b.txt")]);
-        assert!(cmd.contains("gio trash --list"));
-        assert!(cmd.contains("[ \"$rest\" = '/home/me/a b.txt' ]"));
-        assert!(cmd.contains("gio trash --restore \"$u\""));
-    }
-
-    #[test]
-    fn overwrite_conflicts_flags_only_existing_targets() {
-        let dir = std::env::temp_dir().join(format!("se_conflict_{}", std::process::id()));
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrolabe_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn transfer_pairs_targets_and_flags_conflicts() {
+        let dir = scratch("transfer");
         std::fs::write(dir.join("here.txt"), b"x").unwrap();
         let srcs = [
             PathBuf::from("/elsewhere/here.txt"),
             PathBuf::from("/elsewhere/new.txt"),
         ];
-        let conflicts = overwrite_conflicts(&srcs, &dir);
-        assert_eq!(conflicts, vec![dir.join("here.txt")]);
+        let t = plan_transfer(&srcs, &dir, ClipMode::Move);
+        assert_eq!(t.conflicts, vec![dir.join("here.txt")]);
+        assert_eq!(t.pairs[1], (srcs[1].clone(), dir.join("new.txt")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn copy_into_own_dir_duplicates_and_move_is_skipped() {
+        let dir = scratch("dup");
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        std::fs::write(dir.join("a (copy).txt"), b"x").unwrap();
+        let src = [dir.join("a.txt")];
+        let copy = plan_transfer(&src, &dir, ClipMode::Copy);
+        assert_eq!(copy.pairs, vec![(dir.join("a.txt"), dir.join("a (copy 2).txt"))]);
+        assert!(copy.conflicts.is_empty());
+        assert!(plan_transfer(&src, &dir, ClipMode::Move).pairs.is_empty());
+        // Never into itself.
+        assert!(plan_transfer(&[dir.clone()], &dir.join("sub"), ClipMode::Copy)
+            .pairs
+            .is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn replace_trashes_conflicts_first_and_undo_restores_them() {
+        let dir = scratch("replace");
+        std::fs::create_dir(dir.join("docs")).unwrap();
+        let src = [PathBuf::from("/elsewhere/docs")];
+        let t = plan_transfer(&src, &dir, ClipMode::Copy);
+        let r = t.reversible(ClipMode::Copy, &dir, true).unwrap();
+        let target = shell_quote(&dir.join("docs").to_string_lossy());
+        assert_eq!(
+            r.forward,
+            format!("gio trash -f -- {target} && cp -r -T -- '/elsewhere/docs' {target}")
+        );
+        assert_eq!(r.inverse.cmd, Some(format!("gio trash -- {target}")));
+        assert_eq!(r.inverse.restore, vec![dir.join("docs")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn move_undo_moves_each_item_back() {
+        let t = Transfer {
+            pairs: vec![
+                (PathBuf::from("/a/x.txt"), PathBuf::from("/dest/x.txt")),
+                (PathBuf::from("/b/y.txt"), PathBuf::from("/dest/y.txt")),
+            ],
+            conflicts: vec![],
+        };
+        let r = t.reversible(ClipMode::Move, Path::new("/dest"), false).unwrap();
+        assert_eq!(
+            r.inverse.cmd.as_deref(),
+            Some("mv -T -- '/dest/x.txt' '/a/x.txt' && mv -T -- '/dest/y.txt' '/b/y.txt'")
+        );
+        assert_eq!(
+            r.write_dirs,
+            vec![PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/dest")]
+        );
+    }
+
+    #[test]
+    fn rename_names_are_validated() {
+        assert!(invalid_name("ok name.txt").is_none());
+        for bad in ["", ".", "..", "a/b", "/abs"] {
+            assert!(invalid_name(bad).is_some(), "{bad:?}");
+        }
+    }
+
+    /// Trash two same-named files within the same second and check that undo picks
+    /// the entry *this* action created, not the older one.
+    #[test]
+    fn restore_resolves_the_entry_this_run_created() {
+        let dir = scratch("trash");
+        let f = dir.join("same.txt");
+        std::fs::write(&f, b"old").unwrap();
+        let trashed = |p: &Path| {
+            std::process::Command::new("gio")
+                .arg("trash")
+                .arg(p)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !trashed(&f) {
+            std::fs::remove_dir_all(&dir).ok();
+            return; // no usable trash in this environment
+        }
+        std::fs::write(&f, b"new").unwrap();
+        let mut r = Reversible::new(
+            String::new(),
+            Inverse::restore(vec![f.clone()]),
+            vec![],
+            OverwriteCheck::Skip,
+            OverwriteCheck::Skip,
+        );
+        r.before_forward();
+        assert!(trashed(&f));
+        let cmd = r.inverse.resolve().unwrap();
+        let ok = std::process::Command::new("sh").arg("-c").arg(&cmd).status().unwrap();
+        assert!(ok.success());
+        let restored = std::fs::read(&f).unwrap();
+        // Remove the older entry left in the trash before asserting.
+        for e in trash_entries(std::slice::from_ref(&f)) {
+            let _ = gio::File::for_uri(&e.uri).delete(gio::Cancellable::NONE);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(restored, b"new");
     }
 
     #[test]

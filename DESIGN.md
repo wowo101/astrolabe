@@ -222,16 +222,20 @@ through its completion: a fresh action becomes undoable and clears the redo bran
 succeeds becomes redoable (and one that fails — e.g. a cancelled polkit prompt — goes *back* onto the
 undo stack, since the world didn't change); symmetrically for redo. So the stacks stay truthful even
 when a step errors, and rapid actions can't mis-associate. Two consequences fall out of "command, not
-snapshot": the inverse must be *recoverable from paths we know* — for trash, `gio trash --restore`
-takes only a `trash:///` URI, so the inverse looks the URI up by original path at restore time
-(`gio trash --list`) rather than assuming one — and undo cannot resurrect data a forward `cp`/`mv`
-silently *overwrote*. (We close that gap not with snapshots but by **never overwriting silently, in
-any direction**: each reversible action records, per direction, the paths it *creates* (an
+snapshot": the inverse must be *recoverable from what we know* — for trash, `gio trash --restore`
+takes only a `trash:///` URI, which doesn't exist until the trash happens, so the action snapshots the
+URIs already in the trash for its paths before it runs, and undo resolves the one entry that is *new*
+into a `gio trash --restore <uri>` command (an older same-named entry is never picked; a missing one
+makes undo refuse, visibly) — and undo cannot resurrect data a forward `cp`/`mv` overwrote. (We close
+that gap not with snapshots but by **never overwriting, in any direction, without the trash in
+between**: each reversible action records, per direction, the paths it *creates* (an
 `OverwriteCheck`), and the forward run, a redo, and an undo all re-check those against the *current*
-filesystem and ask **Replace / Cancel** on a collision that's appeared since. So a move/rename — whose
-inverse is itself an `mv` *back* — is guarded undoing as well as redoing; trash/`rmdir`/restore and a
-copy's trash-the-copies inverse can't clobber, so they skip the check. The promise is symmetric, which
-matters because the surprise would land exactly when someone is already undoing a mistake.) A typed
+filesystem and ask **Replace / Cancel** on a collision that's appeared since. **Replace trashes the
+existing item first**, so the replaced original is one more thing undo restores; a rename never
+replaces at all (a taken name is refused). So a move — whose inverse is itself an `mv` *back* — is
+guarded undoing as well as redoing; trash/`rmdir`/restore and a copy's trash-the-copies inverse
+can't clobber, so they skip the check. The promise is symmetric, which matters because the surprise
+would land exactly when someone is already undoing a mistake.) A typed
 command is **not** auto-undoable: the user is driving the shell directly and can type the inverse
 themselves; undo is for the GUI actions, which otherwise hide their command form.
 

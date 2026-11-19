@@ -32,14 +32,34 @@ use tracing_subscriber::EnvFilter;
 
 use app::App;
 
+/// Where to open for the CLI argument `arg` (default `.`): the directory itself;
+/// for a file, its folder (the file is then selected by the user); else the nearest
+/// existing ancestor, falling back to `/`. Non-directories are logged.
+fn start_dir(arg: &std::path::Path) -> std::path::PathBuf {
+    let resolved = std::fs::canonicalize(arg);
+    if let Ok(p) = &resolved {
+        if p.is_dir() {
+            return p.clone();
+        }
+    }
+    let mut candidate = resolved.unwrap_or_else(|_| std::path::absolute(arg).unwrap_or_default());
+    while !candidate.is_dir() {
+        if !candidate.pop() {
+            candidate = std::path::PathBuf::from("/");
+            break;
+        }
+    }
+    tracing::warn!(?arg, opened = ?candidate, "start argument is not a directory");
+    candidate
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
-    // First CLI arg is the starting directory; default to the current directory.
-    let start = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
-    let path = std::fs::canonicalize(&start).unwrap_or_else(|_| std::path::PathBuf::from("/"));
+    let start = std::env::args_os().nth(1).unwrap_or_else(|| ".".into());
+    let path = start_dir(std::path::Path::new(&start));
 
     // Initialise libadwaita (which also initialises GTK). `RelmApp::new` would do
     // this for us, but we build our own application below (for NON_UNIQUE), so we

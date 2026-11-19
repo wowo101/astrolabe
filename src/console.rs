@@ -16,13 +16,63 @@ use relm4::gtk::{self, gdk, glib, prelude::*};
 /// Height of the (revealable) transcript area; the command line sits below it.
 const TRANSCRIPT_HEIGHT: i32 = 280;
 
-/// One directory's transcript: its widget, the "no history yet" hint, and the
-/// running command's live output block (label + raw accumulated text — trailing
-/// newlines are held back so the transcript only ever grows).
+/// One directory's transcript: its widget and the "no history yet" hint.
 struct Transcript {
     container: gtk::Box,
     hint: gtk::Label,
-    current_output: Option<(gtk::Label, String)>,
+}
+
+/// Cap on the output a single command keeps in the transcript. Past it, the oldest
+/// output is dropped (a marker says so), so `yes` or `cat` of a huge file can't
+/// grow memory or relayout cost without bound.
+const OUTPUT_CAP: usize = 256 * 1024;
+
+/// How often a streaming command's output label is redrawn. Chunks arriving in
+/// between only append to the buffer, so a fast producer costs one relayout per
+/// tick instead of one per 4 KiB chunk.
+const OUTPUT_REFRESH: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// A running command's output block, owned by the transcript it was started in,
+/// whichever directory is shown when its output arrives.
+struct RunBlock {
+    label: gtk::Label,
+    stop: gtk::Button,
+    acc: String,
+    /// Whether the head of the output was dropped to stay under `OUTPUT_CAP`.
+    trimmed: bool,
+    /// A redraw is already scheduled.
+    pending: bool,
+}
+
+type Runs = Rc<RefCell<HashMap<u64, RunBlock>>>;
+
+/// The label text for a block: the kept output (with a marker if the head was
+/// dropped), trailing newlines held back so a final `\n` never flashes an empty
+/// line.
+fn block_text(b: &RunBlock) -> String {
+    let body = b.acc.trim_end_matches(['\n', '\r']);
+    if b.trimmed {
+        format!("… earlier output trimmed …\n{body}")
+    } else {
+        body.to_string()
+    }
+}
+
+/// Append `chunk` to `acc`, dropping the oldest text past `cap` (at a line break
+/// where there is one, always at a char boundary). Returns whether anything was
+/// dropped.
+fn append_capped(acc: &mut String, chunk: &str, cap: usize) -> bool {
+    acc.push_str(chunk);
+    if acc.len() <= cap {
+        return false;
+    }
+    let mut cut = acc.len() - cap * 3 / 4;
+    while !acc.is_char_boundary(cut) {
+        cut += 1;
+    }
+    let cut = acc[cut..].find('\n').map(|i| cut + i + 1).unwrap_or(cut);
+    acc.drain(..cut);
+    true
 }
 
 pub struct Console {
@@ -53,6 +103,10 @@ pub struct Console {
     /// Re-run a command (the transcript's per-command repeat button) — same path
     /// as typing it and pressing Enter.
     on_submit: Rc<dyn Fn(String)>,
+    /// Stop a running command (its stop button), by run id.
+    on_stop: Rc<dyn Fn(u64)>,
+    /// Output blocks of the commands still running, by run id.
+    runs: Runs,
     /// Busy spinner in the seam bar, shown while a command is running.
     spinner: gtk::Spinner,
 }
@@ -67,8 +121,12 @@ const MAX_TRANSCRIPTS: usize = 128;
 impl Console {
     /// `breadcrumb` is the app's path bar, embedded as the seam bar between the
     /// transcript and the input. `on_submit` fires with the (trimmed, non-empty)
-    /// command on Enter.
-    pub fn new(breadcrumb: &gtk::Box, on_submit: impl Fn(String) + 'static) -> Self {
+    /// command on Enter; `on_stop` with a run id when its stop button is clicked.
+    pub fn new(
+        breadcrumb: &gtk::Box,
+        on_submit: impl Fn(String) + 'static,
+        on_stop: impl Fn(u64) + 'static,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("console");
         // Height is driven by the revealer (transcript) + the command line, so the
@@ -274,6 +332,8 @@ impl Console {
             completer,
             recall_idx,
             on_submit,
+            on_stop: Rc::new(on_stop),
+            runs: Rc::new(RefCell::new(HashMap::new())),
             spinner,
         }
     }
@@ -350,8 +410,13 @@ impl Console {
 
     /// Append the submitted command line (the `❯ …` echo) to the current dir's
     /// transcript — syntax-highlighted, matching the input, with a repeat button.
-    pub fn append_command(&self, command: &str) {
+    /// With a `run` id, an (initially hidden) output block and a stop button are
+    /// placed under it; `stream_output`/`finish_output` address them by that id, so
+    /// output lands under its own command even if you navigate away meanwhile.
+    pub fn append_command(&self, command: &str, run: Option<u64>) {
         let on_submit = self.on_submit.clone();
+        let on_stop = self.on_stop.clone();
+        let runs = self.runs.clone();
         self.with_current(|t| {
             t.drop_hint();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -366,6 +431,17 @@ impl Console {
             let entry = command_entry(command);
             entry.set_hexpand(true);
             row.append(&entry);
+            // Stop the command while it runs (shown only then).
+            let stop = gtk::Button::from_icon_name("process-stop-symbolic");
+            stop.add_css_class("flat");
+            stop.add_css_class("command-stop");
+            stop.set_tooltip_text(Some("Stop"));
+            stop.set_valign(gtk::Align::Start);
+            stop.set_visible(run.is_some());
+            if let Some(id) = run {
+                stop.connect_clicked(move |_| on_stop(id));
+            }
+            row.append(&stop);
             // Re-run on click — same path as typing the command and pressing Enter.
             let repeat = gtk::Button::from_icon_name("view-refresh-symbolic");
             repeat.add_css_class("flat");
@@ -376,11 +452,27 @@ impl Console {
             repeat.connect_clicked(move |_| on_submit(cmd.clone()));
             row.append(&repeat);
             t.container.append(&row);
+            if let Some(id) = run {
+                let label = entry_label("");
+                label.add_css_class("console-out");
+                label.set_visible(false);
+                t.container.append(&label);
+                runs.borrow_mut().insert(
+                    id,
+                    RunBlock {
+                        label,
+                        stop,
+                        acc: String::new(),
+                        trimmed: false,
+                        pending: false,
+                    },
+                );
+            }
         });
     }
 
-    /// Append one-shot output text (e.g. an error line); live command output uses
-    /// `stream_output`/`finish_output`.
+    /// Append one-shot output text (e.g. an error line) to the current dir's
+    /// transcript; a running command's output uses `stream_output`/`finish_output`.
     pub fn append_output(&self, text: &str) {
         let text = text.trim_end();
         if text.is_empty() {
@@ -394,39 +486,44 @@ impl Console {
         });
     }
 
-    /// Append a chunk of the running command's output, live. The first chunk
-    /// creates the output block; later chunks accumulate into it. Trailing
-    /// newlines are held back from the display so a final `\n` never flashes an
-    /// empty line that a later trim would remove — the transcript only grows.
-    pub fn stream_output(&self, chunk: &str) {
+    /// Append a chunk of run `id`'s output. The block shows on the first non-empty
+    /// chunk and redraws at most every `OUTPUT_REFRESH`.
+    pub fn stream_output(&self, id: u64, chunk: &str) {
         let chunk = strip_ansi(chunk);
-        self.with_current(|t| {
-            if t.current_output.is_none() {
-                t.drop_hint();
-                let label = entry_label("");
-                label.add_css_class("console-out");
-                t.container.append(&label);
-                t.current_output = Some((label, String::new()));
+        let mut runs = self.runs.borrow_mut();
+        let Some(b) = runs.get_mut(&id) else {
+            return;
+        };
+        b.trimmed |= append_capped(&mut b.acc, &chunk, OUTPUT_CAP);
+        if b.pending {
+            return;
+        }
+        b.pending = true;
+        let runs = self.runs.clone();
+        glib::timeout_add_local_once(OUTPUT_REFRESH, move || {
+            if let Some(b) = runs.borrow_mut().get_mut(&id) {
+                b.pending = false;
+                b.label.set_text(&block_text(b));
+                b.label.set_visible(!b.acc.trim().is_empty());
             }
-            // Labels are fine for typical command output; very large streams could
-            // move to a TextView buffer later.
-            let (label, acc) = t.current_output.as_mut().expect("just set");
-            acc.push_str(&chunk);
-            label.set_text(acc.trim_end_matches(['\n', '\r']));
         });
     }
 
-    /// The running command finished: drop the block if it produced nothing,
-    /// readying the next command. The visible text is already correct (trailing
-    /// newlines were never rendered), so nothing is modified here.
-    pub fn finish_output(&self) {
-        self.with_current(|t| {
-            if let Some((label, acc)) = t.current_output.take() {
-                if acc.trim().is_empty() {
-                    t.container.remove(&label);
-                }
+    /// Run `id` finished: draw its final output (or drop the block if it printed
+    /// nothing) and hide its stop button.
+    pub fn finish_output(&self, id: u64) {
+        let Some(b) = self.runs.borrow_mut().remove(&id) else {
+            return;
+        };
+        b.stop.set_visible(false);
+        if b.acc.trim().is_empty() {
+            if let Some(parent) = b.label.parent().and_downcast::<gtk::Box>() {
+                parent.remove(&b.label);
             }
-        });
+        } else {
+            b.label.set_text(&block_text(&b));
+            b.label.set_visible(true);
+        }
     }
 
     /// Show/hide the history transcript (animated). The command line (path bar +
@@ -461,11 +558,7 @@ fn make_transcript() -> Transcript {
         .build();
     hint.add_css_class("console-hint");
     container.append(&hint);
-    Transcript {
-        container,
-        hint,
-        current_output: None,
-    }
+    Transcript { container, hint }
 }
 
 fn entry_label(text: &str) -> gtk::Label {
@@ -593,7 +686,18 @@ pub fn strip_ansi(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{recall_step, strip_ansi, RecallStep};
+    use super::{append_capped, recall_step, strip_ansi, RecallStep};
+
+    #[test]
+    fn output_cap_drops_the_oldest_lines_at_a_char_boundary() {
+        let mut acc = String::new();
+        assert!(!append_capped(&mut acc, "ä line one\n", 32));
+        let dropped = append_capped(&mut acc, "zweite Zeile mit ö\nthird line\n", 32);
+        assert!(dropped);
+        assert!(acc.len() <= 32);
+        assert!(acc.ends_with("third line\n"));
+        assert!(!acc.starts_with("ä line"));
+    }
 
     #[test]
     fn strips_csi_color_codes() {

@@ -5,6 +5,45 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-19 — Review fixes: actions, command runs, selection (app.rs, actions.rs, console.rs)
+
+The `app.rs`/`actions.rs` share of the review (`A*`, `T4–T10` in the review notes). What changed:
+
+- **Rename refuses instead of clobbering.** It used to run `mv -- old new` unchecked: an existing
+  file was overwritten, and a name matching an existing folder moved the file *into* it (whose undo
+  then renamed the whole folder). Names with `/`, `.`/`..` are now refused, and a taken name too —
+  Files does the same, and asking "Replace?" on a rename is a trap nobody wants. `mv -T` everywhere.
+- **One "select a file" path** (`show_file`) for column clicks, search results and map clicks. A
+  map click used to highlight the file without making it the action target, so Ctrl+Backspace
+  trashed the *previous* selection.
+- **Which layer gave (P8, the design):** "never overwrite silently" held as a principle, but the
+  design honoured it only at the dialog — Replace still destroyed the original. P8 now says Replace
+  goes through the trash, so the principle covers the one case undo couldn't reach.
+- **Copy/move is one planner** (`plan_transfer`), shared by paste and drop. Replace on a conflict
+  now trashes the existing item first (a folder is swapped whole; `cp -r` used to merge into it,
+  and undo then trashed the user's pre-existing files). A copy pasted into its own folder becomes
+  "name (copy)" (it used to raise a false conflict, then fail with "same file").
+- **Trash undo restores exactly what that action trashed.** The old inverse was a shell `while`
+  loop over `gio trash --list`: its exit status was the last iteration's (a successful restore
+  reported failure), it restored every same-named entry, and under `pkexec` it silently did
+  nothing. Now the trash URIs that predate the action are snapshotted, and undo resolves the new
+  entry to a `gio trash --restore <uri>` command — still a recorded command (P8). Verified by a
+  test that trashes two same-named files within one second.
+- **Each command run has an id** carrying its output block, its search query/base and its
+  clipboard release. Before, output streamed into whichever transcript was current, concurrent
+  searches swapped queries, and a global "clear the clipboard on success" flag fired on any
+  command's success. Output is capped (256 KiB kept) and redrawn at most every 80 ms; `yes` used to
+  freeze the app with a `set_text` of the whole buffer per 4 KiB chunk. Running commands get a stop
+  button (`force_exit`).
+- **Searches read stdout and stderr concurrently**; `find /` with >64 KiB of "Permission denied"
+  used to deadlock with the spinner stuck. Hits are shown even when some paths errored.
+- Smaller: `env -u` options now precede assignments (GNU `env` stops option parsing at the first
+  `NAME=VALUE`, so mixing them ran `-u` as the command); a spawn failure puts a popped undo entry
+  back; `cd` to a non-directory is refused; the start argument may be a file or non-UTF-8 (it
+  panicked); hover can't address a popped column (a crash); the powerline isn't rebuilt (nor git
+  re-probed) when arrowing through files; arrowing through sibling folders replaces the Back entry
+  instead of stacking one per folder (history capped at 500); popovers are unparented on close.
+
 ## 2026-11-19 — Scope moves to a Files replacement; the VTE terminal is removed
 
 **Which layer gave: the principle.** The north star said "an explorer, not a file manager", with

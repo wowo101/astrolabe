@@ -270,6 +270,15 @@
 .command-repeat:hover {
     opacity: 1;
 }
+.command-stop {
+    opacity: 0.7;
+    min-height: 0;
+    padding: 0 4px;
+    margin: 0;
+}
+.command-stop:hover {
+    opacity: 1;
+}
 
 /* Chat-style command surface (console feature). */
 .console {
