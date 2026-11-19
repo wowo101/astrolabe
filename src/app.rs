@@ -2547,19 +2547,10 @@ impl SimpleComponent for App {
                 }
 
                 // Env mutations fold into the directory's context (each command is
-                // its own `sh -c`, so they wouldn't otherwise persist). The value
-                // is expanded against the effective env, so `export PATH=$PATH:/x`
+                // its own `sh -c`, so they wouldn't otherwise persist). Values are
+                // expanded against the effective env, so `export PATH=$PATH:/x`
                 // works. Recorded in the transcript (it's a state change), not run.
-                if let Some(op) = crate::context::parse_env_op(&cmd) {
-                    let op = match op {
-                        crate::context::EnvOp::Set(k, v) => {
-                            let expanded =
-                                crate::context::expand(&v, |var| self.contexts.effective(&cwd, var));
-                            crate::context::EnvOp::Set(k, expanded)
-                        }
-                        unset => unset,
-                    };
-                    self.contexts.apply(&cwd, op);
+                if self.contexts.fold(&cwd, &cmd) {
                     return;
                 }
 
