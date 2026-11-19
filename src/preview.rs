@@ -1,10 +1,14 @@
 //! File preview: a relm4 component showing a selected file's contents (image /
-//! syntax-highlighted text / a generic icon) with a compact, always-visible
-//! metadata footer. Hidden when a directory is selected.
+//! rendered PDF page / Markdown / pretty JSON / syntax-highlighted text / a
+//! generic icon) under a metadata panel that floats over the top. Rendering is
+//! asynchronous: file queries, decoding and reading run off the main thread.
+//! Hidden when a directory is selected (non-treemap builds).
 
 use std::cell::Cell;
 use std::io::Read;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use relm4::gtk::{self, gio, prelude::*};
 use relm4::prelude::*;
@@ -17,12 +21,12 @@ const WIDTH: i32 = 480;
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Don't decode images past this size into a preview texture — generous for real
 /// photos, but caps a hostile/accidental huge file (a local DoS: decoding a
-/// multi-GB "image" would block the main thread / exhaust memory). Pixel bombs
+/// multi-GB "image" would tie up a worker / exhaust memory). Pixel bombs
 /// (a tiny file that decodes to a gigapixel surface) aren't caught by a byte cap,
 /// but on GTK ≥ 4.20 image decoding runs in glycin's sandboxed, memory-limited
 /// loader, which is the backstop for those.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-/// Don't render PDFs past this size. The render now runs on a worker thread (so it
+/// Don't render PDFs past this size. The render runs on a worker thread (so it
 /// can't freeze the UI), but a giant document would still spend real CPU/memory
 /// decoding only to fill the preview pane — over the cap the icon shows instead.
 #[cfg(feature = "pdf")]
@@ -48,35 +52,46 @@ struct ImagePage {
     layout_pending: Rc<Cell<bool>>,
 }
 
-pub struct Preview {
-    visible: bool,
+/// The widgets a render writes into, bundled so a render's asynchronous
+/// continuation (which outlives `&self`) holds one clonable unit.
+#[derive(Clone)]
+struct Panes {
     stack: gtk::Stack,
     image_page: ImagePage,
-    /// Bumped on every `render`; an off-thread render (PDF) checks it on completion
-    /// and discards its result if the selection has since changed (so arrow-keying
-    /// through a folder of PDFs never shows a stale page).
-    render_gen: Rc<Cell<u64>>,
     icon: gtk::Image,
     #[cfg(feature = "syntax")]
     source_buffer: sourceview5::Buffer,
     #[cfg(not(feature = "syntax"))]
     text_buffer: gtk::TextBuffer,
-    /// The text page's view, for scrolling to a grep hit's line.
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    /// The text page's view (scrolled to a grep hit's line; inset below the panel).
     text_view: gtk::TextView,
     meta: gtk::Box,
+}
+
+pub struct Preview {
+    visible: bool,
+    panes: Panes,
+    /// Bumped by every message that changes what the pane shows. A render runs
+    /// asynchronously (the file query, image decode, text read and PDF render all
+    /// happen off the main thread) and checks this at each step, dropping its
+    /// result once superseded — so arrow-keying through a folder never shows a
+    /// stale file, and a worker skips work nobody will see. Atomic so the workers
+    /// can read it too.
+    render_gen: Arc<AtomicU64>,
 }
 
 #[derive(Debug)]
 pub enum PreviewMsg {
     /// Show a preview of this file.
     Show(gio::File),
-    /// Show this file and scroll to + highlight `line` (a grep result).
+    /// Show this file's raw text, scrolled to and highlighting `line` (a grep
+    /// result). Markdown and JSON show their source here, not the structural
+    /// rendering, so the line number matches what grep matched.
     #[cfg(feature = "console")]
     ShowAt { file: gio::File, line: u32 },
-    /// Show a summary for a multi-selection (a set to act on, not preview). Used
-    /// by the non-treemap builds; the treemap build shows the set on the map.
-    #[allow(dead_code)]
+    /// Show a summary for a multi-selection (a set to act on, not preview). The
+    /// treemap build shows the set on the map instead.
+    #[cfg(not(feature = "treemap"))]
     Summary { count: usize, total_size: u64 },
     /// Hide the pane (a directory is selected).
     Hide,
@@ -288,8 +303,9 @@ impl SimpleComponent for Preview {
             .build();
         stack.add_named(&icon_scroll, Some("none"));
 
-        // Loading page: a centred spinner + label, shown while an off-thread render
-        // (PDF) is in flight. The spinner animates only while this page is mapped.
+        // Loading page: a centred spinner + label, shown while an off-thread image
+        // decode or PDF render is in flight. The spinner animates only while this
+        // page is mapped.
         let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
         loading.set_halign(gtk::Align::Center);
         loading.set_valign(gtk::Align::Center);
@@ -364,22 +380,24 @@ impl SimpleComponent for Preview {
 
         let model = Preview {
             visible: false,
-            stack,
-            image_page: ImagePage {
-                picture,
-                scroll: image_scroll,
-                zoom,
-                doc_aspect,
-                layout_pending: doc_layout_pending,
+            panes: Panes {
+                stack,
+                image_page: ImagePage {
+                    picture,
+                    scroll: image_scroll,
+                    zoom,
+                    doc_aspect,
+                    layout_pending: doc_layout_pending,
+                },
+                icon,
+                #[cfg(feature = "syntax")]
+                source_buffer,
+                #[cfg(not(feature = "syntax"))]
+                text_buffer,
+                text_view,
+                meta,
             },
-            render_gen: Rc::new(Cell::new(0)),
-            icon,
-            #[cfg(feature = "syntax")]
-            source_buffer,
-            #[cfg(not(feature = "syntax"))]
-            text_buffer,
-            text_view,
-            meta,
+            render_gen: Arc::new(AtomicU64::new(0)),
         };
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -387,26 +405,193 @@ impl SimpleComponent for Preview {
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
         match msg {
-            PreviewMsg::Hide => self.visible = false,
+            PreviewMsg::Hide => {
+                self.supersede();
+                self.visible = false;
+            }
             PreviewMsg::Show(file) => {
                 self.visible = true;
-                self.render(&file);
+                self.render(file, None);
             }
             #[cfg(feature = "console")]
             PreviewMsg::ShowAt { file, line } => {
                 self.visible = true;
-                self.render(&file);
-                self.scroll_to_line(line);
+                self.render(file, Some(line));
             }
+            #[cfg(not(feature = "treemap"))]
             PreviewMsg::Summary { count, total_size } => {
+                self.supersede();
                 self.visible = true;
-                self.show_summary(count, total_size);
+                self.panes.show_summary(count, total_size);
             }
         }
     }
 }
 
 impl Preview {
+    /// Invalidate any in-flight render; returns the new generation.
+    fn supersede(&self) -> u64 {
+        self.render_gen.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Start rendering `file`; `at_line` shows its raw text at that line instead.
+    fn render(&self, file: gio::File, at_line: Option<u32>) {
+        let gen = self.supersede();
+        tracing::debug!(path = ?file.path(), gen, "preview render");
+        let render = Render {
+            panes: self.panes.clone(),
+            gen,
+            current: self.render_gen.clone(),
+        };
+        gtk::glib::spawn_future_local(render.run(file, at_line));
+    }
+}
+
+/// One render of one file, abandoned at its next step once `current` moves past
+/// `gen`.
+struct Render {
+    panes: Panes,
+    gen: u64,
+    current: Arc<AtomicU64>,
+}
+
+impl Render {
+    fn stale(&self) -> bool {
+        self.current.load(Ordering::Relaxed) != self.gen
+    }
+
+    async fn run(self, file: gio::File, at_line: Option<u32>) {
+        let p = gtk::glib::Priority::DEFAULT;
+        let info = file
+            .query_info_future(
+                "standard::content-type,standard::size,standard::display-name,standard::icon,time::modified,time::created",
+                gio::FileQueryInfoFlags::NONE,
+                p,
+            )
+            .await
+            .ok();
+        // The render query follows a symlink (so `info` describes the target);
+        // lstat it separately to show the link itself — this also surfaces a
+        // broken link.
+        let link = file
+            .query_info_future(
+                "standard::is-symlink,standard::symlink-target",
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                p,
+            )
+            .await
+            .ok();
+        if self.stale() {
+            return;
+        }
+        let panes = &self.panes;
+        panes.show_meta(link.as_ref(), info.as_ref());
+
+        let content_type = info
+            .as_ref()
+            .and_then(|i| i.content_type())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
+
+        if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
+            panes.stack.set_visible_child_name("loading");
+            let texture = self.off_thread(file.clone(), |f| gtk::gdk::Texture::from_file(&f).ok()).await;
+            if self.stale() {
+                return;
+            }
+            if let Some(texture) = texture {
+                // A photo fits the viewport (`None` aspect).
+                show_texture(&panes.image_page, &panes.stack, &texture, None);
+                return;
+            }
+        }
+
+        let markdown = is_markdown(&content_type, &file);
+        let json = is_json(&content_type, &file);
+        if markdown || json || is_textual(&content_type) {
+            let text = self.off_thread(file.clone(), |f| read_text(&f)).await;
+            if self.stale() {
+                return;
+            }
+            if let Some(text) = text {
+                // Structural rendering, unless a grep hit wants the source lines.
+                if at_line.is_none() && markdown {
+                    #[cfg(feature = "syntax")]
+                    panes.source_buffer.set_language(None); // our tags, not highlighting
+                    render_markdown(&panes.text_view.buffer(), &text);
+                    panes.stack.set_visible_child_name("text");
+                    return;
+                }
+                // JSON is pretty-printed for structure; invalid JSON shows raw.
+                let pretty = (at_line.is_none() && json).then(|| pretty_json(&text)).flatten();
+                match pretty {
+                    Some(pretty) => panes.set_text(&pretty, &file, "application/json"),
+                    None => panes.set_text(&text, &file, &content_type),
+                }
+                panes.stack.set_visible_child_name("text");
+                #[cfg(feature = "console")]
+                if let Some(line) = at_line {
+                    panes.scroll_to_line(line);
+                }
+                return;
+            }
+        }
+
+        #[cfg(feature = "pdf")]
+        if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
+            if let Some(path) = file.path() {
+                // poppler renders synchronously on the CPU, so it runs on a worker;
+                // the spinner shows meanwhile.
+                panes.stack.set_visible_child_name("loading");
+                let current = self.current.clone();
+                let gen = self.gen;
+                let rendered = self
+                    .off_thread(path, move |path| {
+                        render_pdf(&path, || current.load(Ordering::Relaxed) != gen)
+                    })
+                    .await;
+                if self.stale() {
+                    tracing::debug!(gen = self.gen, "pdf render discarded (stale)");
+                    return;
+                }
+                if let Some((texture, aspect)) = rendered {
+                    // A PDF is a rendered document → 75%-width, scrolling.
+                    show_texture(&panes.image_page, &panes.stack, &texture, Some(aspect));
+                    return;
+                }
+                // Not a renderable PDF (encrypted, broken) → icon, below.
+            }
+        }
+
+        if let Some(gicon) = info.as_ref().and_then(|i| i.icon()) {
+            panes.icon.set_from_gicon(&gicon);
+        }
+        panes.stack.set_visible_child_name("none");
+    }
+
+    /// Run `work(input)` on a worker thread, unless this render is already stale
+    /// by the time the worker picks it up (then `None`, without the work).
+    async fn off_thread<I, T>(&self, input: I, work: impl FnOnce(I) -> Option<T> + Send + 'static) -> Option<T>
+    where
+        I: Send + 'static,
+        T: Send + 'static,
+    {
+        let current = self.current.clone();
+        let gen = self.gen;
+        gio::spawn_blocking(move || {
+            if current.load(Ordering::Relaxed) != gen {
+                return None;
+            }
+            work(input)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+impl Panes {
     /// Highlight the matched line and scroll it into view. 1-based (grep). Uses a
     /// persistent tag (visible regardless of focus) and `scroll_to_mark`, which
     /// defers until the view is laid out — robust when the pane just became visible.
@@ -443,110 +628,6 @@ impl Preview {
         self.text_view.scroll_to_mark(&mark, 0.1, true, 0.0, 0.4);
     }
 
-    fn render(&self, file: &gio::File) {
-        // Invalidate any in-flight off-thread render (a previous PDF): its
-        // completion handler compares this against the value it captured.
-        self.render_gen.set(self.render_gen.get().wrapping_add(1));
-        tracing::debug!(path = ?file.path(), gen = self.render_gen.get(), "preview render");
-
-        let info = file
-            .query_info(
-                "standard::content-type,standard::size,standard::display-name,standard::icon,time::modified,time::created",
-                gio::FileQueryInfoFlags::NONE,
-                gio::Cancellable::NONE,
-            )
-            .ok();
-        let content_type = info
-            .as_ref()
-            .and_then(|i| i.content_type())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        self.show_meta(file, info.as_ref());
-
-        let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
-        if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
-            if let Ok(texture) = gtk::gdk::Texture::from_file(file) {
-                // A photo fits the viewport (`None` aspect).
-                show_texture(&self.image_page, &self.stack, &texture, None);
-                return;
-            }
-        }
-        if is_markdown(&content_type, file) {
-            if let Some(text) = read_text(file) {
-                #[cfg(feature = "syntax")]
-                self.source_buffer.set_language(None); // our tags, not syntax highlighting
-                render_markdown(&self.text_view.buffer(), &text);
-                self.stack.set_visible_child_name("text");
-                return;
-            }
-        }
-        if is_json(&content_type, file) {
-            if let Some(text) = read_text(file) {
-                // Pretty-print for structure; highlight as JSON. Invalid JSON
-                // falls through to the raw-text path below.
-                if let Some(pretty) = pretty_json(&text) {
-                    self.set_text(&pretty, file, "application/json");
-                    self.stack.set_visible_child_name("text");
-                    return;
-                }
-            }
-        }
-        if is_textual(&content_type) {
-            if let Some(text) = read_text(file) {
-                self.set_text(&text, file, &content_type);
-                self.stack.set_visible_child_name("text");
-                return;
-            }
-        }
-        #[cfg(feature = "pdf")]
-        if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
-            if let Some(path) = file.path() {
-                // poppler renders synchronously on the CPU; doing it on the UI
-                // thread janks selection (worse: arrow-keying through a folder of
-                // PDFs renders each in turn). Show a spinner now and render the
-                // pixels on a worker thread, building the texture back on the main
-                // thread. A generation guard drops the result if the selection
-                // changed meanwhile.
-                self.stack.set_visible_child_name("loading");
-                let gen = self.render_gen.get();
-                let handle = gio::spawn_blocking(move || render_pdf_pixels(&path));
-                let page = self.image_page.clone();
-                let stack = self.stack.clone();
-                let icon = self.icon.clone();
-                let render_gen = self.render_gen.clone();
-                let gicon = info.as_ref().and_then(|i| i.icon());
-                gtk::glib::spawn_future_local(async move {
-                    let pixels = handle.await.ok().flatten();
-                    // Superseded by a newer selection → discard.
-                    if render_gen.get() != gen {
-                        tracing::debug!(gen, now = render_gen.get(), "pdf render discarded (stale)");
-                        return;
-                    }
-                    match pixels {
-                        Some(px) => {
-                            // A PDF is a rendered document → 75%-width, scrolling.
-                            let aspect = px.height as f64 / px.width.max(1) as f64;
-                            show_texture(&page, &stack, &pdf_texture(px), Some(aspect));
-                        }
-                        None => {
-                            // Not a renderable PDF (encrypted, broken) → icon.
-                            if let Some(gicon) = gicon {
-                                icon.set_from_gicon(&gicon);
-                            }
-                            stack.set_visible_child_name("none");
-                        }
-                    }
-                });
-                return;
-            }
-        }
-        if let Some(gicon) = info.as_ref().and_then(|i| i.icon()) {
-            self.icon.set_from_gicon(&gicon);
-        }
-        self.stack.set_visible_child_name("none");
-    }
-
     #[cfg(feature = "syntax")]
     fn set_text(&self, text: &str, file: &gio::File, content_type: &str) {
         self.source_buffer.set_text(text);
@@ -566,6 +647,7 @@ impl Preview {
         self.text_buffer.set_text(text);
     }
 
+    #[cfg(not(feature = "treemap"))]
     fn show_summary(&self, count: usize, total_size: u64) {
         while let Some(child) = self.meta.first_child() {
             self.meta.remove(&child);
@@ -594,7 +676,9 @@ impl Preview {
         });
     }
 
-    fn show_meta(&self, file: &gio::File, info: Option<&gio::FileInfo>) {
+    /// Fill the metadata panel. `link` is the file's own (not-followed) info, for
+    /// the link target; `info` the followed one.
+    fn show_meta(&self, link: Option<&gio::FileInfo>, info: Option<&gio::FileInfo>) {
         while let Some(child) = self.meta.first_child() {
             self.meta.remove(&child);
         }
@@ -602,22 +686,12 @@ impl Preview {
         // Name and size aren't shown here — the always-visible seam bar carries the
         // subject's name + size (see app::show_map_pane / set_header_file); this panel
         // holds only the detail that seam can't: link target, type, and dates.
-
-        // If this is a symlink, show where it points. The render query follows the
-        // link (so its `info` describes the target), so lstat it separately
-        // (NOFOLLOW) to read the link itself — this also surfaces a broken link.
-        if let Ok(link) = file.query_info(
-            "standard::is-symlink,standard::symlink-target",
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            gio::Cancellable::NONE,
-        ) {
-            if link.is_symlink() {
-                let target = link
-                    .symlink_target()
-                    .map(|t| t.display().to_string())
-                    .unwrap_or_default();
-                add_meta_row(&self.meta, "Link target", &target);
-            }
+        if let Some(link) = link.filter(|l| l.is_symlink()) {
+            let target = link
+                .symlink_target()
+                .map(|t| t.display().to_string())
+                .unwrap_or_default();
+            add_meta_row(&self.meta, "Link target", &target);
         }
 
         if let Some(info) = info {
@@ -677,28 +751,20 @@ fn apply_content_inset(meta: &gtk::Box, text_view: &gtk::TextView, icon: &gtk::I
     }
 }
 
-/// A PDF's first page rendered to raw BGRA pixels — everything needed to build a
-/// `gdk::Texture`, but only `Send` data (no GTK/poppler objects), so it can cross
-/// back from a worker thread.
+/// Render a PDF's first page to a texture (poppler + cairo, then a
+/// `MemoryTexture`, which is thread-safe) — CPU work for a worker thread. The
+/// render scale targets ~1600px on the long edge: crisp without an outsized
+/// surface. `superseded` is polled between the document load and the page render,
+/// so a selection that moved on skips the expensive step. Returns the texture and
+/// the page's aspect (height/width); `None` on any failure (not a PDF, encrypted,
+/// broken) or when superseded → icon fallback.
 #[cfg(feature = "pdf")]
-struct PdfPixels {
-    data: Vec<u8>,
-    width: i32,
-    height: i32,
-    stride: usize,
-}
-
-/// Render a PDF's first page to raw pixels (poppler + cairo only — CPU work, no
-/// GTK objects), so this can run on a worker thread via `gio::spawn_blocking`. The
-/// render scale targets ~1600px on the long edge — crisp without an outsized
-/// surface. `None` on any failure (not a PDF, encrypted, broken) → icon fallback.
-#[cfg(feature = "pdf")]
-fn render_pdf_pixels(path: &std::path::Path) -> Option<PdfPixels> {
+fn render_pdf(path: &std::path::Path, superseded: impl Fn() -> bool) -> Option<(gtk::gdk::Texture, f64)> {
     use gtk::cairo;
     let doc = poppler::PopplerDocument::new_from_file(path, None).ok()?;
     let page = doc.get_page(0)?;
     let (w, h) = page.get_size();
-    if w <= 0.0 || h <= 0.0 {
+    if w <= 0.0 || h <= 0.0 || superseded() {
         return None;
     }
     let scale = (1600.0_f64 / w.max(h)).clamp(0.5, 3.0);
@@ -713,31 +779,17 @@ fn render_pdf_pixels(path: &std::path::Path) -> Option<PdfPixels> {
     }
     surface.flush();
     let stride = surface.stride() as usize;
-    let data = surface.data().ok()?;
-    // Copy the surface bytes into an owned `Vec` so nothing cairo crosses threads.
-    let pixels = data.to_vec();
-    drop(data);
-    Some(PdfPixels {
-        data: pixels,
-        width: sw,
-        height: sh,
-        stride,
-    })
-}
-
-/// Build the (zoomable image-page) texture from rendered pixels. Must run on the
-/// main thread. cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
-#[cfg(feature = "pdf")]
-fn pdf_texture(px: PdfPixels) -> gtk::gdk::Texture {
-    let bytes = gtk::glib::Bytes::from(&px.data[..]);
-    gtk::gdk::MemoryTexture::new(
-        px.width,
-        px.height,
+    // One copy, out of the surface; the `Vec` then moves into the texture's bytes.
+    let pixels = surface.data().ok()?.to_vec();
+    // cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
+    let texture = gtk::gdk::MemoryTexture::new(
+        sw,
+        sh,
         gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-        &bytes,
-        px.stride,
-    )
-    .upcast()
+        &gtk::glib::Bytes::from_owned(pixels),
+        stride,
+    );
+    Some((texture.upcast(), sh as f64 / sw.max(1) as f64))
 }
 
 /// Fraction of the pane width a rendered document occupies at zoom 1.
