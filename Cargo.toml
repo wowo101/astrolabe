@@ -34,7 +34,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Structural previews: Markdown rendered to styled text, JSON pretty-printed.
 # Small pure-Rust parsers (no system deps); the preview renders them itself.
 # serde_json keeps the file's key order (preserve_order) and its numbers' exact
-# digits (arbitrary_precision), so the pretty-print shows what the file says.
+# digits (arbitrary_precision) in the pretty-print.
 pulldown-cmark = { version = "0.12", default-features = false }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 sourceview5 = { version = "0.9", optional = true }

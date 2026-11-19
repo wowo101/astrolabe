@@ -31,12 +31,15 @@ const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// decoding only to fill the preview pane — over the cap the icon shows instead.
 #[cfg(feature = "pdf")]
 const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
+/// How long a render may run before the loading page replaces the previous file's
+/// content (about six frames: long enough that a local file never flashes it).
+const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 /// Content inset, matching the columns' list padding.
 const PAD: i32 = 8;
 
 /// The zoomable image page's widgets + state, bundled so the layout helpers and
-/// the PDF worker's completion closure handle one clonable unit instead of five
-/// parallel clones.
+/// an asynchronous render handle one clonable unit instead of five parallel
+/// clones.
 #[derive(Clone)]
 struct ImagePage {
     picture: gtk::Picture,
@@ -303,9 +306,9 @@ impl SimpleComponent for Preview {
             .build();
         stack.add_named(&icon_scroll, Some("none"));
 
-        // Loading page: a centred spinner + label, shown while an off-thread image
-        // decode or PDF render is in flight. The spinner animates only while this
-        // page is mapped.
+        // Loading page: a centred spinner + label, shown while a PDF render is in
+        // flight or any render runs past `LOADING_DELAY`. The spinner animates only
+        // while this page is mapped.
         let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
         loading.set_halign(gtk::Align::Center);
         loading.set_valign(gtk::Align::Center);
@@ -461,6 +464,7 @@ impl Render {
     }
 
     async fn run(self, file: gio::File, at_line: Option<u32>) {
+        let _loading = self.loading_soon();
         let p = gtk::glib::Priority::DEFAULT;
         let info = file
             .query_info_future(
@@ -495,7 +499,6 @@ impl Render {
         let size = info.as_ref().map(|i| i.size().max(0) as u64).unwrap_or(0);
 
         if content_type.starts_with("image/") && size <= MAX_IMAGE_BYTES {
-            panes.stack.set_visible_child_name("loading");
             let texture = self.off_thread(file.clone(), |f| gtk::gdk::Texture::from_file(&f).ok()).await;
             if self.stale() {
                 return;
@@ -570,6 +573,22 @@ impl Render {
         panes.stack.set_visible_child_name("none");
     }
 
+    /// Switch to the loading page if this render is still running after
+    /// `LOADING_DELAY`, until the returned guard drops (when `run` returns). A slow
+    /// file then never leaves the previous file's content showing under the new
+    /// file's details, while a quick one doesn't flash a spinner.
+    fn loading_soon(&self) -> LoadingGuard {
+        let done = Rc::new(Cell::new(false));
+        let (flag, stack) = (done.clone(), self.panes.stack.clone());
+        let (current, gen) = (self.current.clone(), self.gen);
+        gtk::glib::timeout_add_local_once(LOADING_DELAY, move || {
+            if !flag.get() && current.load(Ordering::Relaxed) == gen {
+                stack.set_visible_child_name("loading");
+            }
+        });
+        LoadingGuard(done)
+    }
+
     /// Run `work(input)` on a worker thread, unless this render is already stale
     /// by the time the worker picks it up (then `None`, without the work).
     async fn off_thread<I, T>(&self, input: I, work: impl FnOnce(I) -> Option<T> + Send + 'static) -> Option<T>
@@ -588,6 +607,15 @@ impl Render {
         .await
         .ok()
         .flatten()
+    }
+}
+
+/// Marks a render finished when dropped (see [`Render::loading_soon`]).
+struct LoadingGuard(Rc<Cell<bool>>);
+
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        self.0.set(true);
     }
 }
 
@@ -850,8 +878,7 @@ fn defer_doc_layout(page: &ImagePage) {
 
 /// Show `texture` on the zoomable image page. `aspect` is `Some(height/width)` for
 /// a rendered document (75%-width, scrolling) or `None` for an image (fit). Shared
-/// by the image and PDF paths; the latter calls it from its worker-completion
-/// closure, which holds an `ImagePage` clone rather than `&self`.
+/// by the image and PDF paths of a render.
 fn show_texture(
     page: &ImagePage,
     stack: &gtk::Stack,
@@ -940,9 +967,10 @@ enum MdStyle {
 /// list bullets) are unit-testable; [`render_markdown`] inserts the runs.
 ///
 /// Blocks are separated by a blank line. A list item's bullet is *buffered* until
-/// the item produces content: an empty or image-only item (no `Text`/`Code`
-/// event) leaves no bare "• " behind, and the item's first block — the paragraph
-/// of a loose list — starts on the bullet's line instead of a blank line below it.
+/// the item produces content: an item with no `Text`/`Code` event (empty, or an
+/// image without alt text) leaves no bare "• " behind, and the item's first block
+/// — the paragraph of a loose list — starts on the bullet's line instead of a
+/// blank line below it.
 fn markdown_runs(text: &str) -> Vec<(String, Vec<MdStyle>)> {
     use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
@@ -1071,7 +1099,8 @@ fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
     }
 }
 
-fn set_text_margins(view: &impl IsA<gtk::TextView>) {    let view = view.as_ref();
+fn set_text_margins(view: &impl IsA<gtk::TextView>) {
+    let view = view.as_ref();
     view.set_top_margin(PAD);
     view.set_bottom_margin(PAD);
     view.set_left_margin(PAD);
