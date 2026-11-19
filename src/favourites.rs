@@ -1,9 +1,11 @@
 //! Favourites: a small persisted list of folder shortcuts shown in a left rail
 //! (the `console` feature). Each is a `{icon, label, path}`; clicking one jumps the
-//! browser there. The list is stored as tab-separated lines in the user config dir,
-//! so it survives across sessions; missing/empty falls back to sensible defaults
-//! (Home and Trash).
+//! browser there. The list is stored as escaped tab-separated lines in the user
+//! config dir, so it survives across sessions; with no saved file yet it starts
+//! from sensible defaults (Home and Trash). A saved empty list stays empty.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use relm4::gtk::glib;
@@ -53,82 +55,177 @@ fn config_path() -> PathBuf {
 
 /// The starting set when nothing is saved yet: Home and the user's Trash.
 pub fn defaults() -> Vec<Favourite> {
-    let home = glib::home_dir();
     vec![
         Favourite {
-            path: home.clone(),
+            path: glib::home_dir(),
             icon: "user-home-symbolic".into(),
             label: "Home".into(),
         },
         Favourite {
-            // The freedesktop user trash's files live here — a real path under `/`,
-            // so it navigates like any folder.
-            path: home.join(".local/share/Trash/files"),
+            // The freedesktop user trash's files live here (under
+            // `$XDG_DATA_HOME`) — a real path, so it navigates like any folder.
+            path: glib::user_data_dir().join("Trash/files"),
             icon: "user-trash-symbolic".into(),
             label: "Trash".into(),
         },
     ]
 }
 
-/// Load the saved favourites, or [`defaults`] if the file is missing/empty.
+/// Load the saved favourites; [`defaults`] only when nothing has been saved (or
+/// the file can't be read).
 pub fn load() -> Vec<Favourite> {
-    let Ok(text) = std::fs::read_to_string(config_path()) else {
-        return defaults();
-    };
-    let favs: Vec<Favourite> = text.lines().filter_map(parse_line).collect();
-    if favs.is_empty() {
-        defaults()
-    } else {
-        favs
+    from_file(std::fs::read_to_string(config_path()))
+}
+
+/// The favourites a read of the saved file yields: its contents, even if empty
+/// (the user removed them all), or [`defaults`] when there is no readable file.
+fn from_file(read: std::io::Result<String>) -> Vec<Favourite> {
+    match read {
+        Ok(text) => parse(&text),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("favourites unreadable, using defaults: {e}");
+            }
+            defaults()
+        }
     }
 }
 
-/// Persist `favs` (best-effort; a write failure is silent — favourites are a
-/// convenience, not state we can't lose).
+/// Persist `favs` (best-effort: a failure is logged, not fatal — favourites are a
+/// convenience). Written to a temporary file and renamed into place, so a crash
+/// mid-write can't leave a truncated list.
 pub fn save(favs: &[Favourite]) {
     let path = config_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let tmp = path.with_extension("tmp");
+    let result = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, serialise(favs)))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = result {
+        tracing::warn!(?path, "saving favourites failed: {e}");
     }
-    let body: String = favs
-        .iter()
-        .map(|f| format!("{}\t{}\t{}\n", f.icon, f.label, f.path.display()))
-        .collect();
-    let _ = std::fs::write(path, body);
+}
+
+/// One `icon<TAB>label<TAB>path` line per favourite, label and path [`escape`]d.
+fn serialise(favs: &[Favourite]) -> String {
+    favs.iter()
+        .map(|f| {
+            format!(
+                "{}\t{}\t{}\n",
+                f.icon,
+                escape(f.label.as_bytes()),
+                escape(f.path.as_os_str().as_bytes())
+            )
+        })
+        .collect()
+}
+
+/// Parse the saved file: one favourite per valid line (see [`parse_line`]).
+fn parse(text: &str) -> Vec<Favourite> {
+    text.lines().filter_map(parse_line).collect()
 }
 
 /// Parse one `icon<TAB>label<TAB>path` line (label may be empty; icon/path not).
+/// The path is taken exactly as written — no trimming — after unescaping.
 fn parse_line(line: &str) -> Option<Favourite> {
     let mut parts = line.splitn(3, '\t');
     let icon = parts.next()?.trim().to_string();
-    let label = parts.next()?.to_string();
-    let path = parts.next()?.trim();
-    if icon.is_empty() || path.is_empty() {
+    let label = String::from_utf8_lossy(&unescape(parts.next()?)).into_owned();
+    let path = PathBuf::from(OsString::from_vec(unescape(parts.next()?)));
+    if icon.is_empty() || path.as_os_str().is_empty() {
         return None;
     }
-    Some(Favourite {
-        icon,
-        label,
-        path: PathBuf::from(path),
-    })
+    Some(Favourite { icon, label, path })
+}
+
+/// Escape a field so it can't break the line format and survives any bytes:
+/// backslash, tab, newline and carriage return become `\\`, `\t`, `\n`, `\r`,
+/// and bytes that aren't valid UTF-8 (possible in a path) become `\xHH`.
+fn escape(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                c => out.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    out
+}
+
+/// Reverse [`escape`]. A backslash not starting a known escape is kept as is, so
+/// a line with no escapes at all reads back verbatim.
+fn unescape(field: &str) -> Vec<u8> {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let decoded = match (bytes[i], bytes.get(i + 1)) {
+            (b'\\', Some(b'\\')) => Some((b'\\', 2)),
+            (b'\\', Some(b't')) => Some((b'\t', 2)),
+            (b'\\', Some(b'n')) => Some((b'\n', 2)),
+            (b'\\', Some(b'r')) => Some((b'\r', 2)),
+            (b'\\', Some(b'x')) => field
+                .get(i + 2..i + 4)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                .map(|b| (b, 4)),
+            _ => None,
+        };
+        match decoded {
+            Some((b, len)) => {
+                out.push(b);
+                i += len;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn fav(icon: &str, label: &str, path: PathBuf) -> Favourite {
+        Favourite {
+            icon: icon.into(),
+            label: label.into(),
+            path,
+        }
+    }
+
     #[test]
-    fn round_trips_a_line() {
-        let line = "user-home-symbolic\tHome\t/home/me";
-        let f = parse_line(line).unwrap();
-        assert_eq!(f.icon, "user-home-symbolic");
-        assert_eq!(f.label, "Home");
-        assert_eq!(f.path, PathBuf::from("/home/me"));
-        // serialised form matches what `save` writes (minus the trailing newline).
-        assert_eq!(
-            format!("{}\t{}\t{}", f.icon, f.label, f.path.display()),
-            line
-        );
+    fn round_trips_awkward_labels_and_paths() {
+        let favs = vec![
+            fav("folder-symbolic", "tab\there, new\nline, back\\slash", PathBuf::from("/srv/a\tb")),
+            fav("folder-symbolic", "spaces", PathBuf::from("/srv/ padded ")),
+            fav(
+                "folder-symbolic",
+                "not utf-8",
+                PathBuf::from(OsString::from_vec(b"/srv/caf\xe9".to_vec())),
+            ),
+            fav("folder-symbolic", "", PathBuf::from("/srv/x\\ty")),
+        ];
+        let text = serialise(&favs);
+        assert_eq!(text.lines().count(), favs.len(), "one line per favourite: {text:?}");
+        assert_eq!(parse(&text), favs);
+    }
+
+    #[test]
+    fn reads_unescaped_lines() {
+        let f = parse_line("user-home-symbolic\tHome\t/home/me").unwrap();
+        assert_eq!(f, fav("user-home-symbolic", "Home", PathBuf::from("/home/me")));
     }
 
     #[test]
@@ -136,5 +233,12 @@ mod tests {
         assert!(parse_line("only-icon").is_none());
         assert!(parse_line("\tlabel\t/path").is_none()); // empty icon
         assert!(parse_line("icon\tlabel\t").is_none()); // empty path
+    }
+
+    #[test]
+    fn an_empty_saved_list_stays_empty() {
+        assert_eq!(from_file(Ok(String::new())), Vec::new());
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(from_file(Err(missing)), defaults());
     }
 }
