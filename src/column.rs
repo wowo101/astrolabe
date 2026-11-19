@@ -136,9 +136,10 @@ pub struct Column {
     /// via the create-then-rename ("atomic write") pattern that sync tools (Syncthing,
     /// rsync) and many editors use: the create and the rename coalesce within one
     /// monitor cycle and the new name never lands in the model. This monitor is only a
-    /// *trigger* — on any change it schedules a `ReconcileIfStale`, whose on-disk-vs-
-    /// model count check re-enumerates whatever the built-in monitor missed. `None` if
-    /// the directory couldn't be monitored (a no-op, as before).
+    /// *trigger* — when an entry is added, removed or renamed it schedules a
+    /// `ReconcileIfStale`, whose on-disk-vs-model count check re-enumerates whatever
+    /// the built-in monitor missed. `None` if the directory couldn't be monitored
+    /// (the built-in monitor alone applies then). Cancelled in `shutdown`.
     _dir_monitor: Option<gio::FileMonitor>,
     /// This column's directory (drop target when a drag lands on empty space; also
     /// the path the stale-reconcile re-enumerates).
@@ -206,7 +207,8 @@ pub enum ColumnInput {
     /// file monitor missed a change (a mutating action, or an external write the
     /// built-in monitor coalesced away, e.g. a sync tool's create-then-rename). A
     /// no-op (no flicker) when the monitor already updated. Fired by the column's own
-    /// `_dir_monitor` on any change, and by the app after its own actions.
+    /// `_dir_monitor` when an entry is added, removed or renamed, and by the app after
+    /// its own actions.
     ReconcileIfStale,
     /// Highlight the row for this child path *without* emitting (used when
     /// navigation is driven from outside the column — a console `cd` or a
@@ -358,18 +360,24 @@ impl FactoryComponent for Column {
         // already has a built-in monitor, but it drops files written via create-then-
         // rename (the atomic-write pattern Syncthing/rsync/editors use): the create and
         // rename coalesce within one monitor cycle and the new name never enters the
-        // model. On any change we schedule a `ReconcileIfStale`, whose on-disk-vs-model
-        // count check re-enumerates whatever the built-in monitor missed. WATCH_MOVES so
-        // a rename-into-place fires too. Best-effort — `None` if monitoring fails (then
-        // we simply behave as before, relying on the built-in monitor).
+        // model. On an event that can change the entry count we schedule a
+        // `ReconcileIfStale`, whose on-disk-vs-model count check re-enumerates whatever
+        // the built-in monitor missed. WATCH_MOVES so a rename-into-place fires too.
+        // Content and attribute changes are ignored: they can't change the count, and
+        // a file being appended to (a log) would otherwise keep a check running every
+        // `RECONCILE_DELAY_MS`. Best-effort — `None` if monitoring fails (then we
+        // simply behave as before, relying on the built-in monitor).
         let dir_monitor = init
             .dir
             .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
             .ok();
         if let Some(monitor) = &dir_monitor {
             let sender = sender.clone();
-            monitor.connect_changed(move |_, _, _, _| {
-                sender.input(ColumnInput::ReconcileIfStale);
+            monitor.connect_changed(move |_, _, _, event| {
+                use gio::FileMonitorEvent as E;
+                if matches!(event, E::Created | E::Deleted | E::MovedIn | E::MovedOut | E::Renamed) {
+                    sender.input(ColumnInput::ReconcileIfStale);
+                }
             });
         }
 
@@ -1391,59 +1399,28 @@ impl FactoryComponent for Column {
             // for a drop and re-enumerates needlessly, which (a) double-adds a
             // just-moved file (the queued monitor event then fires against the fresh
             // model) and (b) resets the scroll to top. So *defer* the check: let the
-            // event land, and only a genuine miss survives the delay. Cheap: one
-            // `read_dir` (a `getdents`, no per-entry `stat`) vs the model's count,
+            // event land, and only a genuine miss survives the delay. The count is one
+            // `read_dir` (a `getdents`, no per-entry `stat`) on a worker thread,
             // once per column (coalesced), and a no-op when the monitor worked (the
             // common case). The raw `directory_list` count is comparable to
             // `read_dir` (both list all entries; the hidden-files filter sits above).
+            // While the model is still loading its count is partial, so the check
+            // re-arms instead of comparing — otherwise a big or slow directory under
+            // churn would be re-enumerated before it ever finished loading.
             ColumnInput::ReconcileIfStale => {
                 if self.reconcile_timer.borrow().is_some() {
                     return; // a check is already pending
                 }
                 let dir = self.dir.clone();
-                let list = self.directory_list.clone();
+                let list = self.directory_list.downgrade();
                 let vadj = self.list_view.as_ref().and_then(|lv| lv.vadjustment());
                 let timer = self.reconcile_timer.clone();
+                let sender = _sender.clone();
                 let id = gtk::glib::timeout_add_local_once(
                     Duration::from_millis(RECONCILE_DELAY_MS),
                     move || {
                         timer.borrow_mut().take();
-                        let stale = std::fs::read_dir(&dir)
-                            .map(|it| it.count())
-                            .is_ok_and(|n| n != list.n_items() as usize);
-                        if !stale {
-                            return; // the monitor caught up — no genuine miss
-                        }
-                        // A genuine miss: re-enumerate. Preserve the vertical scroll
-                        // so this rare rebuild doesn't jump to top — restore it once
-                        // the async reload settles (a one-shot on `loading`).
-                        if let Some(vadj) = vadj {
-                            let keep = vadj.value();
-                            let handler = Rc::new(RefCell::new(None));
-                            let handler2 = handler.clone();
-                            let list2 = list.clone();
-                            let h = list.connect_loading_notify(move |l| {
-                                if l.is_loading() {
-                                    return;
-                                }
-                                // Defer the restore to idle: when `loading` flips
-                                // false the ListView may not have re-laid-out yet, so
-                                // `vadj.upper()` can still be stale and the clamp would
-                                // undershoot. One idle tick later the extent is settled.
-                                let vadj = vadj.clone();
-                                gtk::glib::idle_add_local_once(move || {
-                                    let max = (vadj.upper() - vadj.page_size()).max(0.0);
-                                    vadj.set_value(keep.min(max));
-                                });
-                                if let Some(id) = handler2.borrow_mut().take() {
-                                    list2.disconnect(id);
-                                }
-                            });
-                            *handler.borrow_mut() = Some(h);
-                        }
-                        let file = gio::File::for_path(&dir);
-                        list.set_file(None::<&gio::File>);
-                        list.set_file(Some(&file));
+                        gtk::glib::spawn_future_local(reconcile_if_stale(dir, list, vadj, sender));
                     },
                 );
                 *self.reconcile_timer.borrow_mut() = Some(id);
@@ -1599,6 +1576,72 @@ impl LeakTripwire {
             }
         });
     }
+}
+
+/// The deferred body of `ReconcileIfStale`: count the directory's entries on a
+/// worker thread, and re-enumerate the model only if it has finished loading and
+/// its count still disagrees. A model still loading re-arms the check (via
+/// `sender`) rather than being judged on a partial count. A closed column (its
+/// model gone, or detached by `shutdown`) is left alone.
+async fn reconcile_if_stale(
+    dir: PathBuf,
+    list: gtk::glib::WeakRef<gtk::DirectoryList>,
+    vadj: Option<gtk::Adjustment>,
+    sender: FactorySender<Column>,
+) {
+    match list.upgrade().filter(|l| l.file().is_some()) {
+        None => return,
+        Some(l) if l.is_loading() => {
+            sender.input(ColumnInput::ReconcileIfStale);
+            return;
+        }
+        Some(_) => {}
+    }
+    let count_dir = dir.clone();
+    let on_disk = gio::spawn_blocking(move || std::fs::read_dir(&count_dir).map(|it| it.count()).ok())
+        .await
+        .ok()
+        .flatten();
+    let Some(list) = list.upgrade().filter(|l| l.file().is_some()) else {
+        return;
+    };
+    if list.is_loading() {
+        sender.input(ColumnInput::ReconcileIfStale);
+        return;
+    }
+    let in_model = list.n_items() as usize;
+    tracing::debug!(?dir, ?on_disk, in_model, "reconcile check");
+    if on_disk.is_none_or(|n| n == in_model) {
+        return; // the monitor caught up — no genuine miss (or the dir is unreadable)
+    }
+    // A genuine miss: re-enumerate. Preserve the vertical scroll so this rare
+    // rebuild doesn't jump to top — restore it once the async reload settles (a
+    // one-shot on `loading`).
+    if let Some(vadj) = vadj {
+        let keep = vadj.value();
+        let handler = Rc::new(RefCell::new(None));
+        let handler2 = handler.clone();
+        let h = list.connect_loading_notify(move |l| {
+            if l.is_loading() {
+                return;
+            }
+            // Defer the restore to idle: when `loading` flips false the ListView may
+            // not have re-laid-out yet, so `vadj.upper()` can still be stale and the
+            // clamp would undershoot. One idle tick later the extent is settled.
+            let vadj = vadj.clone();
+            gtk::glib::idle_add_local_once(move || {
+                let max = (vadj.upper() - vadj.page_size()).max(0.0);
+                vadj.set_value(keep.min(max));
+            });
+            if let Some(id) = handler2.borrow_mut().take() {
+                l.disconnect(id);
+            }
+        });
+        *handler.borrow_mut() = Some(h);
+    }
+    let file = gio::File::for_path(&dir);
+    list.set_file(None::<&gio::File>);
+    list.set_file(Some(&file));
 }
 
 /// Pop down `w`'s enclosing popover(s) up the chain — so a click in a submenu
