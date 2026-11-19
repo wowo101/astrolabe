@@ -151,9 +151,9 @@ pub struct Column {
     desired: Rc<RefCell<Option<PathBuf>>>,
     /// How `desired` was chosen — decides whether re-applying it emits.
     cause: Rc<Cell<SelectionCause>>,
-    /// Currently-bound rows by path — for cross-modal hover highlight (we hold
-    /// the child box we own, never the GTK-managed row node).
-    hover_rows: Rc<RefCell<Vec<(PathBuf, gtk::Box)>>>,
+    /// Currently-bound rows with their paths and listing entries (see
+    /// [`RowRegistry`]). Holds the child box we own, never the GTK-managed row node.
+    rows: SharedRows,
     /// Path highlighted by an external (map) hover, if any.
     hover: Rc<RefCell<Option<PathBuf>>>,
     /// Paths "cut" (held for a move) — dimmed until pasted or cancelled.
@@ -406,7 +406,7 @@ impl FactoryComponent for Column {
             list_view: None,
             desired: Rc::new(RefCell::new(None)),
             cause: Rc::new(Cell::new(SelectionCause::User)),
-            hover_rows: Rc::new(RefCell::new(Vec::new())),
+            rows: SharedRows::default(),
             hover: Rc::new(RefCell::new(None)),
             cut: Rc::new(RefCell::new(HashSet::new())),
             pending_rename: Rc::new(RefCell::new(None)),
@@ -429,7 +429,7 @@ impl FactoryComponent for Column {
     ) -> Self::Widgets {
         let factory = gtk::SignalListItemFactory::new();
 
-        let setup_rows = self.hover_rows.clone();
+        let setup_rows = self.rows.clone();
         let setup_sender = sender.clone();
         let setup_scrolling = self.scrolling.clone();
         let setup_selection = self.selection.clone();
@@ -516,11 +516,7 @@ impl FactoryComponent for Column {
                     stack.set_visible_child_name("view");
                     // The old path is the *edited row's* path — not the selection
                     // (a just-created folder is edited without being selected).
-                    let old = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_ref)
-                        .map(|(p, _)| p.clone());
+                    let old = rows.borrow().path_of(&row_ref);
                     if let (Some(old), Some(new_name)) = (old, rename_target(&original, &typed)) {
                         let _ = sender.output(ColumnOutput::Renamed {
                             old_path: old,
@@ -565,11 +561,7 @@ impl FactoryComponent for Column {
                         return;
                     }
                     let Some(row) = row.upgrade() else { return };
-                    let path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row)
-                        .map(|(p, _)| p.clone());
+                    let path = rows.borrow().path_of(&row);
                     let _ = sender.output(ColumnOutput::Hovered(path));
                 });
             }
@@ -624,11 +616,7 @@ impl FactoryComponent for Column {
                     }
                     // Only when this row is *already* the sole selection (a fresh
                     // click changes the selection → handled by selection-changed).
-                    let clicked = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_ref)
-                        .map(|(p, _)| p.clone());
+                    let clicked = rows.borrow().path_of(&row_ref);
                     let already = selection.selection().size() == 1
                         && selected_path(&selection).as_deref()
                             == clicked.as_deref();
@@ -703,11 +691,7 @@ impl FactoryComponent for Column {
                 let row_src = row.downgrade();
                 drag.connect_prepare(move |_, _, _| {
                     let row_src = row_src.upgrade()?;
-                    let path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_src)
-                        .map(|(p, _)| p.clone())?;
+                    let path = rows.borrow().path_of(&row_src)?;
                     // If the dragged row is part of a multi-selection, drag the set.
                     let sel = selected_paths(&selection);
                     let paths = if sel.len() > 1 && sel.contains(&path) {
@@ -748,16 +732,13 @@ impl FactoryComponent for Column {
                     let Ok(joined) = value.get::<String>() else {
                         return false;
                     };
-                    let row_path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_dst)
-                        .map(|(p, _)| p.clone());
                     // Into the row if it's a directory, else into the column's dir.
-                    let dest = match row_path {
-                        Some(p) if p.is_dir() => p,
-                        _ => col_dir.clone(),
-                    };
+                    let dest = rows
+                        .borrow()
+                        .of_row(&row_dst)
+                        .filter(|r| r.is_dir())
+                        .map(|r| r.path.clone())
+                        .unwrap_or_else(|| col_dir.clone());
                     let _ = sender.output(ColumnOutput::Dropped {
                         srcs: split_paths(&joined),
                         dest,
@@ -765,7 +746,7 @@ impl FactoryComponent for Column {
                     });
                     true
                 });
-                // Default to move; Alt switches to copy (drives the cursor too).
+                // Default to move; Ctrl switches to copy (drives the cursor too).
                 drop.connect_motion(move |_, _, _| drop_action());
                 // While a drag hovers a directory row: highlight it as a drop target,
                 // and spring-load it — after a short blink (`.spring-pending`), open it
@@ -784,10 +765,9 @@ impl FactoryComponent for Column {
                     };
                     let dir_path = rows_hl
                         .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_hl)
-                        .map(|(p, _)| p.clone())
-                        .filter(|p| p.is_dir());
+                        .of_row(&row_hl)
+                        .filter(|r| r.is_dir())
+                        .map(|r| r.path.clone());
                     if let Some(path) = dir_path {
                         row_hl.add_css_class("drop-target");
                         if !selected_paths(&spring_sel).contains(&path) {
@@ -831,7 +811,7 @@ impl FactoryComponent for Column {
             }
         });
 
-        let bind_rows = self.hover_rows.clone();
+        let bind_rows = self.rows.clone();
         let bind_hover = self.hover.clone();
         let bind_cut = self.cut.clone();
         let bind_pending = self.pending_rename.clone();
@@ -901,9 +881,7 @@ impl FactoryComponent for Column {
             }
             // Register this row by path; reflect any active external hover.
             if let Some(path) = crate::util::file_of(&info).and_then(|f| f.path()) {
-                let mut rows = bind_rows.borrow_mut();
-                rows.retain(|(_, b)| *b != row);
-                rows.push((path.clone(), row.clone()));
+                bind_rows.borrow_mut().bind(path.clone(), info.clone(), &row);
                 if bind_hover.borrow().as_deref() == Some(path.as_path()) {
                     row.add_css_class("hover-hl");
                 } else {
@@ -929,11 +907,11 @@ impl FactoryComponent for Column {
             }
         });
 
-        let unbind_rows = self.hover_rows.clone();
+        let unbind_rows = self.rows.clone();
         factory.connect_unbind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             if let Some(row) = item.child().and_downcast::<gtk::Box>() {
-                unbind_rows.borrow_mut().retain(|(_, b)| *b != row);
+                unbind_rows.borrow_mut().unbind(&row);
                 row.remove_css_class("hover-hl");
                 // A row leaving its item drops any inline edit in progress, so a
                 // recycled row can never carry an open entry over to another file
@@ -1041,7 +1019,7 @@ impl FactoryComponent for Column {
             let selection = self.selection.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
-            let rows = self.hover_rows.clone();
+            let rows = self.rows.clone();
             let sender = sender.clone();
             let index = self.index.clone();
             let click = gtk::GestureClick::new();
@@ -1052,19 +1030,14 @@ impl FactoryComponent for Column {
                 // any of our row boxes is it (or an ancestor of it).
                 let on_row = list_view
                     .pick(x, y, gtk::PickFlags::DEFAULT)
-                    .map(|w| {
-                        rows.borrow().iter().any(|(_, b)| {
-                            b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b)
-                        })
-                    })
-                    .unwrap_or(false);
+                    .is_some_and(|w| rows.borrow().under(&w).is_some());
                 if on_row {
                     return;
                 }
                 // Empty space: cancel any in-progress inline rename (a click here
                 // doesn't move focus, so the entry's focus-out cancel won't fire).
-                for (_, b) in rows.borrow().iter() {
-                    if let Some(stack) = name_stack(b) {
+                for r in rows.borrow().iter() {
+                    if let Some(stack) = name_stack(&r.row) {
                         stack.set_visible_child_name("view");
                     }
                 }
@@ -1113,7 +1086,7 @@ impl FactoryComponent for Column {
         // the applicable items (object actions only on a row; Paste only if held).
         #[cfg(feature = "console")]
         {
-            let rows = self.hover_rows.clone();
+            let rows = self.rows.clone();
             let selection = self.selection.clone();
             let cause = self.cause.clone();
             let desired = self.desired.clone();
@@ -1125,12 +1098,14 @@ impl FactoryComponent for Column {
             click.set_button(gtk::gdk::BUTTON_SECONDARY);
             click.connect_pressed(move |gesture, _, x, y| {
                 let Some(list_view) = gesture.widget() else { return };
-                let on_path = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
+                // The clicked row's path and kind come from the bound listing entry —
+                // no filesystem query on the right-click.
+                let on_row = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
                     rows.borrow()
-                        .iter()
-                        .find(|(_, b)| b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b))
-                        .map(|(p, _)| p.clone())
+                        .under(&w)
+                        .map(|r| (r.path.clone(), r.is_dir(), r.is_regular()))
                 });
+                let on_path = on_row.as_ref().map(|(p, _, _)| p.clone());
                 // Target the right-clicked row for the menu. If it's already part
                 // of a multi-selection, act on the whole set; otherwise make it the
                 // single target — highlighting it *programmatically* so it doesn't
@@ -1154,8 +1129,9 @@ impl FactoryComponent for Column {
                 }
                 // "Add to Favourites" targets the clicked row only when it's a
                 // directory (favourites are folders); Open/Open-With only for a file.
-                let fav_dir = on_path.as_ref().filter(|p| p.is_dir()).cloned();
-                let clicked_file = on_path.as_ref().filter(|p| p.is_file()).cloned();
+                let fav_dir = on_row.as_ref().filter(|(_, dir, _)| *dir).map(|(p, _, _)| p.clone());
+                let clicked_file =
+                    on_row.as_ref().filter(|(_, _, file)| *file).map(|(p, _, _)| p.clone());
                 let menu = build_context_menu(
                     on_path.is_some(),
                     held.get(),
@@ -1367,7 +1343,7 @@ impl FactoryComponent for Column {
             let click = gtk::GestureClick::new();
             let root = root.downgrade();
             let list_view = widgets.list_view.downgrade();
-            let rows = self.hover_rows.clone();
+            let rows = self.rows.clone();
             click.connect_pressed(move |_, n, _, _| {
                 let (Some(root), Some(list_view)) = (root.upgrade(), list_view.upgrade()) else {
                     return;
@@ -1376,7 +1352,7 @@ impl FactoryComponent for Column {
                     let labels: Vec<gtk::Label> = rows
                         .borrow()
                         .iter()
-                        .filter_map(|(_, b)| row_name_label(b))
+                        .filter_map(|r| row_name_label(&r.row))
                         .collect();
                     for l in &labels {
                         l.set_ellipsize(pango::EllipsizeMode::None);
@@ -1502,19 +1478,19 @@ impl FactoryComponent for Column {
                 // The shared hits changed — re-apply badges/highlight to realized
                 // rows (newly-bound rows already read the hits in `bind`).
                 let hits = self.search.borrow();
-                for (path, row) in self.hover_rows.borrow().iter() {
-                    if let Some(badge) = row_badge(row) {
-                        apply_search_marks(row, &badge, Some(path), &hits);
+                for r in self.rows.borrow().iter() {
+                    if let Some(badge) = row_badge(&r.row) {
+                        apply_search_marks(&r.row, &badge, Some(&r.path), &hits);
                     }
                 }
             }
             ColumnInput::SetHover(path) => {
                 *self.hover.borrow_mut() = path.clone();
-                for (p, row) in self.hover_rows.borrow().iter() {
-                    if Some(p.as_path()) == path.as_deref() {
-                        row.add_css_class("hover-hl");
+                for r in self.rows.borrow().iter() {
+                    if Some(r.path.as_path()) == path.as_deref() {
+                        r.row.add_css_class("hover-hl");
                     } else {
-                        row.remove_css_class("hover-hl");
+                        r.row.remove_css_class("hover-hl");
                     }
                 }
             }
@@ -1522,11 +1498,11 @@ impl FactoryComponent for Column {
             ColumnInput::SetCut(paths) => {
                 let set: HashSet<PathBuf> = paths.into_iter().collect();
                 // Update the currently-realized rows; future binds read `self.cut`.
-                for (p, row) in self.hover_rows.borrow().iter() {
-                    if set.contains(p) {
-                        row.add_css_class("cut");
+                for r in self.rows.borrow().iter() {
+                    if set.contains(&r.path) {
+                        r.row.add_css_class("cut");
                     } else {
-                        row.remove_css_class("cut");
+                        r.row.remove_css_class("cut");
                     }
                 }
                 *self.cut.borrow_mut() = set;
@@ -1540,18 +1516,18 @@ impl FactoryComponent for Column {
                 if let Some(list_view) = &self.list_view {
                     scroll_to_selected(list_view, &self.selection);
                 }
-                let rows = self.hover_rows.borrow();
-                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
-                    begin_edit(row);
+                let row = self.rows.borrow().row_for(&path);
+                if let Some(row) = row {
+                    begin_edit(&row);
                 }
             }
             #[cfg(feature = "console")]
             ColumnInput::RenamePath(path) => {
                 // The row may not exist yet (a just-created folder arrives via the
                 // monitor) — start now if it's here, else let `bind` start it.
-                let rows = self.hover_rows.borrow();
-                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
-                    begin_edit(row);
+                let row = self.rows.borrow().row_for(&path);
+                if let Some(row) = row {
+                    begin_edit(&row);
                 } else {
                     *self.pending_rename.borrow_mut() = Some(path);
                 }
@@ -1582,7 +1558,7 @@ impl FactoryComponent for Column {
         self.directory_list.set_file(None::<&gio::File>);
         widgets.list_view.set_model(None::<&gtk::SelectionModel>);
         widgets.list_view.set_factory(None::<&gtk::ListItemFactory>);
-        self.hover_rows.borrow_mut().clear();
+        self.rows.borrow_mut().clear();
         self.list_view = None;
 
         #[cfg(debug_assertions)]
@@ -1621,6 +1597,82 @@ impl LeakTripwire {
                 tracing::debug!(dir = ?self.dir, "closed column freed");
             }
         });
+    }
+}
+
+/// One realised row: its widget and the listing entry it is bound to.
+#[derive(Debug)]
+struct BoundRow {
+    path: PathBuf,
+    // Read by the console-only drop target and context menu.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    info: gio::FileInfo,
+    row: gtk::Box,
+}
+
+#[cfg_attr(not(feature = "console"), allow(dead_code))]
+impl BoundRow {
+    /// A directory, or a working symlink to one (see `util::is_dir`).
+    fn is_dir(&self) -> bool {
+        crate::util::is_dir(&self.info)
+    }
+
+    /// A regular file (following a working symlink) — what Open/Open With act on.
+    fn is_regular(&self) -> bool {
+        self.info.file_type() == gio::FileType::Regular
+    }
+}
+
+/// The currently-bound rows, kept in step by the factory's bind/unbind. Closures
+/// that start from a row widget (or a widget picked under the pointer) look up its
+/// file here, and per-path updates (hover, cut, search marks) walk it — only the
+/// realised rows, never the whole model.
+#[derive(Debug, Default)]
+struct RowRegistry(Vec<BoundRow>);
+
+/// Shared between the column and its row/controller closures.
+type SharedRows = Rc<RefCell<RowRegistry>>;
+
+impl RowRegistry {
+    fn bind(&mut self, path: PathBuf, info: gio::FileInfo, row: &gtk::Box) {
+        self.unbind(row);
+        self.0.push(BoundRow {
+            path,
+            info,
+            row: row.clone(),
+        });
+    }
+
+    fn unbind(&mut self, row: &gtk::Box) {
+        self.0.retain(|r| r.row != *row);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &BoundRow> {
+        self.0.iter()
+    }
+
+    fn of_row(&self, row: &gtk::Box) -> Option<&BoundRow> {
+        self.0.iter().find(|r| r.row == *row)
+    }
+
+    fn path_of(&self, row: &gtk::Box) -> Option<PathBuf> {
+        self.of_row(row).map(|r| r.path.clone())
+    }
+
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    fn row_for(&self, path: &Path) -> Option<gtk::Box> {
+        self.0.iter().find(|r| r.path == path).map(|r| r.row.clone())
+    }
+
+    /// The row a picked widget belongs to (the row itself or a descendant).
+    fn under(&self, picked: &gtk::Widget) -> Option<&BoundRow> {
+        self.0
+            .iter()
+            .find(|r| r.row.upcast_ref::<gtk::Widget>() == picked || picked.is_ancestor(&r.row))
     }
 }
 
@@ -1691,7 +1743,7 @@ async fn reconcile_if_stale(
 }
 
 /// Pop down `w`'s enclosing popover(s) up the chain — so a click in a submenu
-/// closes both it and the parent menu.
+/// closes both it and the parent menu. The one way every menu item closes its menu.
 #[cfg(feature = "console")]
 fn popdown_menu(w: &impl IsA<gtk::Widget>) {
     let mut cur = w.as_ref().ancestor(gtk::Popover::static_type());
@@ -1703,9 +1755,44 @@ fn popdown_menu(w: &impl IsA<gtk::Widget>) {
     }
 }
 
+/// A fresh menu popover that unparents itself once closed, so menus built per
+/// right-click don't pile up as hidden children of the widget they point at. The
+/// unparent waits for an idle: `closed` fires inside the clicked item's handler,
+/// which shouldn't have its popover torn down underneath it.
+#[cfg(feature = "console")]
+fn menu_popover(content: &gtk::Box) -> gtk::Popover {
+    let pop = gtk::Popover::new();
+    pop.add_css_class("menu");
+    content.add_css_class("context-menu");
+    pop.set_child(Some(content));
+    pop.connect_closed(|pop| {
+        let pop = pop.clone();
+        gtk::glib::idle_add_local_once(move || pop.unparent());
+    });
+    pop
+}
+
+/// A left-aligned flat menu button that runs `on_click`, then closes its menu
+/// (and any parent menu).
+#[cfg(feature = "console")]
+fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
+    let b = gtk::Button::with_label(label);
+    b.add_css_class("flat");
+    if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
+        lbl.set_xalign(0.0);
+    }
+    b.connect_clicked(move |btn| {
+        on_click();
+        popdown_menu(btn);
+    });
+    b
+}
+
 /// Build the right-click context menu. Open/Open-With (for a file) lead; object
 /// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
-/// held; New Folder always.
+/// held; New Folder always. Building it does no filesystem I/O: the caller passes
+/// what the row's listing entry already knows, and Open With resolves the file's
+/// content type only when it's chosen.
 #[cfg(feature = "console")]
 fn build_context_menu(
     on_row: bool,
@@ -1715,35 +1802,18 @@ fn build_context_menu(
     clicked_file: Option<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
-    let pop = gtk::Popover::new();
-    pop.add_css_class("menu");
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    menu.add_css_class("context-menu");
-    // A left-aligned flat menu button.
-    let menu_button = |label: &str| {
-        let b = gtk::Button::with_label(label);
-        b.add_css_class("flat");
-        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
-            lbl.set_xalign(0.0);
-        }
-        b
-    };
-    let item = |label: &str, action: MenuAction| {
-        let b = menu_button(label);
+    // An item that emits a `Menu` output for `dir`.
+    let action_item = |label: &str, action: MenuAction, dir: PathBuf| {
         let s = sender.clone();
-        let dir = dir.to_path_buf();
-        b.connect_clicked(move |btn| {
+        menu_button(label, move || {
             let _ = s.output(ColumnOutput::Menu {
                 action,
                 dir: dir.clone(),
             });
-            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()
-            {
-                p.popdown();
-            }
-        });
-        menu.append(&b);
+        })
     };
+    let item = |label: &str, action: MenuAction| menu.append(&action_item(label, action, dir.to_path_buf()));
 
     // Open / Open With — top of the menu (where macOS and GNOME agree), for a file.
     // Launches are leaf actions (not filesystem mutations), so they run here rather
@@ -1751,54 +1821,49 @@ fn build_context_menu(
     if let Some(file) = clicked_file {
         use gio::prelude::AppInfoExt;
         let gfile = gio::File::for_path(&file);
-        let open = menu_button("Open");
-        {
-            let uri = gfile.uri();
-            open.connect_clicked(move |btn| {
-                let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
-                popdown_menu(btn);
-            });
-        }
-        menu.append(&open);
+        let uri = gfile.uri();
+        menu.append(&menu_button("Open", move || {
+            let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
+        }));
 
-        let open_with = menu_button("Open With…");
-        {
-            let ct = gfile
-                .query_info(
-                    "standard::content-type",
-                    gio::FileQueryInfoFlags::NONE,
-                    gio::Cancellable::NONE,
-                )
-                .ok()
-                .and_then(|i| i.content_type())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "application/octet-stream".into());
+        // Not a `menu_button`: choosing it opens a submenu rather than closing the menu.
+        let open_with = gtk::Button::with_label("Open With…");
+        open_with.add_css_class("flat");
+        if let Some(lbl) = open_with.child().and_downcast::<gtk::Label>() {
+            lbl.set_xalign(0.0);
+        }
+        open_with.connect_clicked(move |btn| {
+            // Sniff the content type asynchronously, then list the apps for it in a
+            // child popover; each launches the file.
+            let btn = btn.clone();
             let gfile = gfile.clone();
-            open_with.connect_clicked(move |btn| {
-                // A child popover listing the apps for this type; each launches the file.
-                let sub = gtk::Popover::new();
-                sub.add_css_class("menu");
-                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                list.add_css_class("context-menu");
-                for app in gio::AppInfo::all_for_type(&ct) {
-                    let ab = gtk::Button::with_label(&app.display_name());
-                    ab.add_css_class("flat");
-                    if let Some(lbl) = ab.child().and_downcast::<gtk::Label>() {
-                        lbl.set_xalign(0.0);
-                    }
-                    let app = app.clone();
-                    let gfile = gfile.clone();
-                    ab.connect_clicked(move |inner| {
-                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
-                        popdown_menu(inner);
-                    });
-                    list.append(&ab);
+            gtk::glib::spawn_future_local(async move {
+                let ct = gfile
+                    .query_info_future(
+                        "standard::content-type",
+                        gio::FileQueryInfoFlags::NONE,
+                        gtk::glib::Priority::DEFAULT,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|i| i.content_type())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "application/octet-stream".into());
+                if !btn.is_mapped() {
+                    return; // the menu closed meanwhile
                 }
-                sub.set_child(Some(&list));
-                sub.set_parent(btn);
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                for app in gio::AppInfo::all_for_type(&ct) {
+                    let gfile = gfile.clone();
+                    list.append(&menu_button(&app.display_name(), move || {
+                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
+                    }));
+                }
+                let sub = menu_popover(&list);
+                sub.set_parent(&btn);
                 sub.popup();
             });
-        }
+        });
         menu.append(&open_with);
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
@@ -1818,44 +1883,23 @@ fn build_context_menu(
         item("Paste", MenuAction::Paste);
     }
     item("New Folder", MenuAction::NewFolder);
-    // Open a terminal (Kitty running fish) in this location — a directory row's own
-    // directory, else the column's. A leaf launch like Open/Open-With, so it spawns
-    // here rather than routing through the action path.
+    // Open the user's terminal in this location — a directory row's own directory,
+    // else the column's. A leaf launch like Open/Open-With, so it spawns here
+    // rather than routing through the action path.
     {
         let target = fav_dir.clone().unwrap_or_else(|| dir.to_path_buf());
-        let b = menu_button("Open Terminal Here");
-        b.connect_clicked(move |btn| {
-            let _ = std::process::Command::new("kitty")
-                .arg("--directory")
-                .arg(&target)
-                .arg("fish")
-                .spawn();
-            popdown_menu(btn);
-        });
-        menu.append(&b);
+        menu.append(&menu_button("Open Terminal Here", move || {
+            if let Err(e) = crate::util::open_terminal(&target) {
+                tracing::warn!(dir = ?target, "open terminal: {e}");
+            }
+        }));
     }
     // Only for a directory row: favourite *that* directory (the generic `item`
     // would send the column's dir, so this one carries `fav_dir` explicitly).
     if let Some(fav) = fav_dir {
-        let b = gtk::Button::with_label("Add to Favourites");
-        b.add_css_class("flat");
-        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
-            lbl.set_xalign(0.0);
-        }
-        let s = sender.clone();
-        b.connect_clicked(move |btn| {
-            let _ = s.output(ColumnOutput::Menu {
-                action: MenuAction::AddFavourite,
-                dir: fav.clone(),
-            });
-            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
-                p.popdown();
-            }
-        });
-        menu.append(&b);
+        menu.append(&action_item("Add to Favourites", MenuAction::AddFavourite, fav));
     }
-    pop.set_child(Some(&menu));
-    pop
+    menu_popover(&menu)
 }
 
 /// A bound row's child widgets, in the layout order `setup` builds them: icon ·

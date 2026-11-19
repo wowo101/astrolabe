@@ -132,6 +132,49 @@ pub fn scroll_to_end(adj: &gtk::Adjustment) {
     gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
 }
 
+/// Terminal emulators `open_terminal` falls back to, in order, when neither
+/// `$TERMINAL` nor `xdg-terminal-exec` is available. Each opens its shell in the
+/// working directory it was started in.
+#[cfg(feature = "console")]
+const FALLBACK_TERMINALS: &[&str] = &[
+    "kitty",
+    "ghostty",
+    "foot",
+    "alacritty",
+    "wezterm",
+    "kgx",
+    "gnome-terminal",
+    "konsole",
+    "xterm",
+];
+
+/// Open the user's terminal in `dir`: `$TERMINAL` if set (split on whitespace, so
+/// it may carry arguments), else `xdg-terminal-exec` (the freedesktop default-
+/// terminal launcher), else the first of [`FALLBACK_TERMINALS`] on `PATH`. The
+/// terminal starts with `dir` as its working directory and runs the user's own
+/// shell. It is spawned as a `GSubprocess`, whose child watch reaps it on exit, so
+/// a closed terminal never lingers as a zombie.
+#[cfg(feature = "console")]
+pub fn open_terminal(dir: &std::path::Path) -> Result<(), String> {
+    let from_env = std::env::var("TERMINAL")
+        .ok()
+        .map(|t| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|argv| !argv.is_empty());
+    let argv = from_env
+        .into_iter()
+        .chain(
+            std::iter::once("xdg-terminal-exec")
+                .chain(FALLBACK_TERMINALS.iter().copied())
+                .map(|t| vec![t.to_owned()]),
+        )
+        .find(|argv| gtk::glib::find_program_in_path(&argv[0]).is_some())
+        .ok_or("no terminal emulator found ($TERMINAL, xdg-terminal-exec or a known one)")?;
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+    launcher.set_cwd(dir);
+    let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    launcher.spawn(&argv).map(drop).map_err(|e| e.to_string())
+}
+
 /// Human-readable byte size (e.g. `1.5 MB`).
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
