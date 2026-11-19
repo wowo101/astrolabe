@@ -505,7 +505,14 @@ impl FactoryComponent for Column {
                     let (Some(stack), Some(row_ref)) = (stack.upgrade(), row_ref.upgrade()) else {
                         return;
                     };
-                    let new_name = entry_ref.text().to_string();
+                    let typed = entry_ref.text();
+                    // The edit started from the row's display name (`begin_edit`), so
+                    // that is what "unchanged" is measured against.
+                    let original = stack
+                        .child_by_name("view")
+                        .and_downcast::<gtk::Label>()
+                        .map(|l| l.label())
+                        .unwrap_or_default();
                     stack.set_visible_child_name("view");
                     // The old path is the *edited row's* path — not the selection
                     // (a just-created folder is edited without being selected).
@@ -514,15 +521,11 @@ impl FactoryComponent for Column {
                         .iter()
                         .find(|(_, b)| *b == row_ref)
                         .map(|(p, _)| p.clone());
-                    if let Some(old) = old {
-                        let trimmed = new_name.trim();
-                        let current = old.file_name().and_then(|n| n.to_str());
-                        if !trimmed.is_empty() && Some(trimmed) != current {
-                            let _ = sender.output(ColumnOutput::Renamed {
-                                old_path: old,
-                                new_name: trimmed.to_string(),
-                            });
-                        }
+                    if let (Some(old), Some(new_name)) = (old, rename_target(&original, &typed)) {
+                        let _ = sender.output(ColumnOutput::Renamed {
+                            old_path: old,
+                            new_name,
+                        });
                     }
                 });
                 let stack_esc = name_stack.downgrade();
@@ -646,6 +649,10 @@ impl FactoryComponent for Column {
                     // We don't claim the event, so the ListView still sees the
                     // double-click and emits `activate`.
                     if !crate::util::is_dir(&info) {
+                        // The timer is cancelled by a selection change (arrowing
+                        // away) or a drag starting; on fire it still checks that
+                        // the clicked row is the sole selection, so it can only ever
+                        // rename the file that was clicked.
                         #[cfg(feature = "console")]
                         {
                             if let Some(id) = timer.borrow_mut().take() {
@@ -653,11 +660,16 @@ impl FactoryComponent for Column {
                             }
                             let timer2 = timer.clone();
                             let sender2 = sender.clone();
+                            let selection = selection.clone();
                             let id = gtk::glib::timeout_add_local_once(
                                 Duration::from_millis(400),
                                 move || {
                                     timer2.borrow_mut().take();
-                                    sender2.input(ColumnInput::RenameSelected);
+                                    if selection.selection().size() == 1
+                                        && selected_path(&selection) == clicked
+                                    {
+                                        sender2.input(ColumnInput::RenameSelected);
+                                    }
                                 },
                             );
                             *timer.borrow_mut() = Some(id);
@@ -704,6 +716,13 @@ impl FactoryComponent for Column {
                         vec![path]
                     };
                     Some(gtk::gdk::ContentProvider::for_value(&join_paths(&paths).to_value()))
+                });
+                // A drag is not a slow click: drop any pending click-to-rename.
+                let drag_timer = setup_timer.clone();
+                drag.connect_drag_begin(move |_, _| {
+                    if let Some(id) = drag_timer.borrow_mut().take() {
+                        id.remove();
+                    }
                 });
                 row.add_controller(drag);
 
@@ -916,6 +935,12 @@ impl FactoryComponent for Column {
             if let Some(row) = item.child().and_downcast::<gtk::Box>() {
                 unbind_rows.borrow_mut().retain(|(_, b)| *b != row);
                 row.remove_css_class("hover-hl");
+                // A row leaving its item drops any inline edit in progress, so a
+                // recycled row can never carry an open entry over to another file
+                // (whose Enter would then rename the wrong one).
+                if let Some(stack) = name_stack(&row) {
+                    stack.set_visible_child_name("view");
+                }
             }
         });
 
@@ -1148,8 +1173,13 @@ impl FactoryComponent for Column {
             let index = self.index.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
+            let rename_timer = self.rename_timer.clone();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
+                    // The selection moved on: a pending slow-click rename is void.
+                    if let Some(id) = rename_timer.borrow_mut().take() {
+                        id.remove();
+                    }
                     let set = selection.selection();
                     let count = set.size();
                     if count == 0 {
@@ -1854,6 +1884,22 @@ fn row_name_label(row: &gtk::Box) -> Option<gtk::Label> {
         .and_downcast::<gtk::Label>()
 }
 
+/// The name an inline rename commits, or `None` when there is nothing to do.
+/// `original` is the text the edit started from — the row's *display* name — so
+/// pressing Enter on an untouched entry is a no-op even for a name with
+/// surrounding spaces, or one that isn't valid UTF-8 (whose display name differs
+/// from its on-disk bytes). An edited name is trimmed, and must stay a single
+/// path component: not empty, `.` or `..`, and free of `/` and NUL.
+#[cfg(feature = "console")]
+fn rename_target(original: &str, typed: &str) -> Option<String> {
+    if typed == original {
+        return None;
+    }
+    let name = typed.trim();
+    let invalid = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']);
+    (!invalid && name != original).then(|| name.to_string())
+}
+
 /// Flip a row's name slot to its edit entry, focused, with the name stem
 /// pre-selected (so a quick retype replaces the name but keeps the extension).
 fn begin_edit(row: &gtk::Box) {
@@ -2130,4 +2176,34 @@ fn file_sorter(mode: Rc<Cell<SortMode>>) -> gtk::Sorter {
         ord.into()
     })
     .upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "console")]
+    use super::rename_target;
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn unedited_rename_is_a_no_op() {
+        // Surrounding spaces are part of the name; Enter on the untouched entry
+        // must not strip them.
+        assert_eq!(rename_target(" foo", " foo"), None);
+        assert_eq!(rename_target("foo ", "foo "), None);
+        // A non-UTF-8 name's display form (with a replacement char) is what the
+        // entry starts from — unchanged, it must not rename to that lossy form.
+        assert_eq!(rename_target("caf\u{fffd}", "caf\u{fffd}"), None);
+    }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn edited_rename_is_trimmed_and_validated() {
+        assert_eq!(rename_target("a.txt", "b.txt"), Some("b.txt".into()));
+        assert_eq!(rename_target("a.txt", "  b.txt "), Some("b.txt".into()));
+        // Trimming back to the original is no change.
+        assert_eq!(rename_target("a.txt", "a.txt "), None);
+        for bad in ["", "   ", ".", "..", "x/y", "../up", "nul\0byte"] {
+            assert_eq!(rename_target("a.txt", bad), None, "{bad:?}");
+        }
+    }
 }
