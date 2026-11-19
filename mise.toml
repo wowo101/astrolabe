@@ -7,15 +7,11 @@
 usage = "4"
 
 [tasks.run]
-description = "Run the navigator (no terminal pane)"
+description = "Run the bare navigator (no optional features)"
 run = "cargo run"
 
-[tasks.run-term]
-description = "Run with terminal + syntax highlighting (needs: pacman -S vte4 gtksourceview5)"
-run = "cargo run --features terminal,syntax"
-
 [tasks.run-console]
-description = "Run with the chat-style command surface (WIP) + syntax highlighting"
+description = "Run with the command surface + syntax highlighting"
 run = "cargo run --features console,syntax"
 
 [tasks.run-map]

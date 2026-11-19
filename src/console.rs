@@ -1,5 +1,4 @@
-//! Chat-style command surface (the `console` feature) — the planned replacement
-//! for the embedded VTE terminal.
+//! Chat-style command surface (the `console` feature).
 //!
 //! A fixed-height region: a scrolling history transcript on top (entries
 //! bottom-anchored, chat-style), the path/git/time bar (placeholder for now),

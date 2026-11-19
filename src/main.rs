@@ -1,9 +1,7 @@
 //! astrolabe — a Miller-column file navigator for Linux/Wayland.
 //!
-//! Goal of this spike: validate the GTK4 + relm4 stack for a Miller-column file
-//! navigator, and in particular confirm that **native kinetic scroll feel on
-//! Wayland** is good (the thing that set GPUI aside). The optional `terminal`
-//! feature embeds a VTE pane to prove terminal embedding works in the same window.
+//! GTK4 + relm4 + libadwaita. The shipping build enables `console,syntax,treemap,pdf`:
+//! columns, a command surface, a disk-usage treemap and rich previews.
 
 #[cfg(feature = "console")]
 mod actions;
@@ -23,13 +21,9 @@ mod favourites;
 mod results;
 mod powerline;
 mod preview;
-#[cfg(all(feature = "treemap", not(feature = "terminal")))]
+#[cfg(feature = "treemap")]
 mod treemap;
 mod util;
-#[cfg(feature = "terminal")]
-mod ghostty;
-#[cfg(feature = "terminal")]
-mod terminal;
 
 use relm4::adw;
 use relm4::gtk::gio;

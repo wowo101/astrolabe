@@ -14,9 +14,11 @@ our habits — whichever restores coherence. Record the change here, and the rea
 
 ## North star
 
-astrolabe is **an explorer for the digital space that is your computer** — not a file
-manager. A file manager is for *operating on files*; an explorer is for *comprehending and
-moving through a space*. Three faculties, unified:
+astrolabe is **an explorer for the digital space that is your computer** that also serves as
+the desktop's file manager. An explorer is for *comprehending and moving through a space*; it
+replaces GNOME Files day to day by treating every file operation as an *action in a place*,
+recorded and reversible, instead of growing a separate file-ops machinery. Three faculties,
+unified:
 
 - **Navigation** — seeing where you are and moving through the hierarchy (later: graphs —
   symlinks, tags, relations). The columns + breadcrumb.
@@ -27,7 +29,9 @@ moving through a space*. Three faculties, unified:
 
 These aren't three tools bolted together; they're three views of one space and one state
 (P2). The test for any feature: does it make the machine's space more *comprehensible and
-navigable*? If it's only file-ops, it probably belongs in the terminal (P3 scope).
+navigable*, or let you act in it the way the rest of the desktop expects of its file manager
+(open, copy/paste and drag between apps, devices, trash, properties)? Bulk or scripted file-ops
+belong in the console or a terminal (P3 scope).
 
 ---
 
@@ -60,10 +64,11 @@ working dir) and *on* a target (the selection).**
   does not. Same *operation*, different *modality* — the transcript logs the command
   modality; the columns log navigation.)
 
-**Scope follows from this cut.** The navigator's job is to *see* and to host *light,
-recorded actions*; heavy file operations are delegated (terminal/yazi). Exactly where that
-line sits is an open question that grows in importance as we add acting-on-selection
-features — revisit it deliberately, don't let it drift.
+**Scope follows from this cut.** The navigator's job is to *see* and to host *recorded
+actions* — every GUI gesture GNOME Files offers for day-to-day use (copy/move/trash/rename,
+extract, permissions, devices), each still a command in the log. Bulk and scripted work stays in
+the console or a terminal. The line was moved deliberately on 2026-11-19 (see `LOG.md`); move it
+again only deliberately.
 
 ### P4 — One working directory, app-owned; each directory is a context
 The columns *are* the working directory. `cd` is **intercepted and navigates the browser**
@@ -415,7 +420,7 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   synthesized enter/leave storm repaints the map and churns every column's CSS dozens of times a
   second and janks the scroll. Two refinements make this precise rather than a heuristic: (1) the
   storm only occurs *under* the pointer, so suppression is gated on the pointer being inside the
-  scroller — a *programmatic* scroll (keyboard nav, breadcrumb/terminal/map-driven selection) with
+  scroller — a *programmatic* scroll (keyboard nav, breadcrumb/console/map-driven selection) with
   the pointer elsewhere moves the adjustment but is not a user scroll, so it neither suppresses
   hover nor clears the highlight. (2) Suppression is lifted by *genuine pointer movement*, **not a
   timer**: on Wayland scroll events arrive with gaps, and a timer expires inside them and re-arms
@@ -427,7 +432,7 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   column's rows. (The treemap likewise resolves the hovered path to a node index once per change,
   so the per-frame draw is an index lookup, not an O(n) path compare.)
 - **Revealing is an explicit act of navigation, not a side effect of width.** Any navigation
-  (drill-in, jump to a favourite/breadcrumb, terminal `cd`, back/forward, result/map selection)
+  (drill-in, jump to a favourite/breadcrumb, console `cd`, back/forward, result/map selection)
   scrolls the **deepest** column into view — the place you navigated to — with its near-context
   filling leftward; a path that fits shows whole. (A first cut scrolled *jumps* to the leading trail
   instead, on the theory that seeing the route in matters more; but it hid the *destination* you
@@ -462,8 +467,5 @@ on close), so it's a mode you enter and leave, not persistent chrome.
   (P5), the breadcrumb as the seam bar, a `❯` input pinned at the seam. Commands run via
   `gio::Subprocess` in the current dir; `cd` is intercepted (P4); FS changes flow back into
   the columns via the directory monitor (P3 — mutations are reflected, not just logged).
-- **Selection model**: `GtkSingleSelection` today; moving to `GtkMultiSelection` (P6),
-  where multi-select is non-navigating and becomes the target for recorded batch mutations
-  (P3).
-- **The `TerminalBackend` seam** (the older embedded-VTE path) remains behind its feature
-  flag as the alternative to the command surface while the surface is validated.
+- **Selection model**: `GtkMultiSelection` (P6); multi-select is non-navigating and is the
+  target for recorded batch mutations (P3).

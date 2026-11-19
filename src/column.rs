@@ -110,7 +110,7 @@ pub struct ColumnInit {
 }
 
 /// How the current `desired` selection was chosen. User selections emit a
-/// navigation; programmatic ones (terminal reverse-sync) are silent so they
+/// navigation; programmatic ones (breadcrumb, map, `cd`) are silent so they
 /// don't loop back as a user action.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SelectionCause {
@@ -209,7 +209,7 @@ pub enum ColumnInput {
     /// `_dir_monitor` on any change, and by the app after its own actions.
     ReconcileIfStale,
     /// Highlight the row for this child path *without* emitting (used when
-    /// navigation is driven from outside the column — terminal `cd` or a
+    /// navigation is driven from outside the column — a console `cd` or a
     /// breadcrumb click — so it doesn't loop back as a user navigation).
     SelectChild(PathBuf),
     /// Clear this column's selection without emitting (used when re-selecting an
@@ -1112,7 +1112,7 @@ impl FactoryComponent for Column {
         }
 
         // Selecting an entry drives navigation. We swallow the echo of our own
-        // programmatic (terminal) selection so it doesn't loop back; everything
+        // programmatic selection so it doesn't loop back; everything
         // else is treated as the user's intent.
         {
             let sender = sender.clone();

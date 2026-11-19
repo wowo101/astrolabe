@@ -1,27 +1,27 @@
 # astrolabe
 
-A sleek & native-feeling **Miller-column file navigator** (macOS Finder "column view") for
-Linux/Wayland, with an **integrated terminal pane** — built to give a coherent mental model
-of the machine, not to be a full file-operations manager.
+A sleek & native-feeling **Miller-column file manager** (macOS Finder "column view") for
+Linux/Wayland, with a **command surface** in place of a terminal pane — built to give a coherent
+mental model of the machine, and to replace GNOME Files for day-to-day use.
 
-> **Status:** Phases 0–6 implemented; the planned roadmap is complete (the remaining "insightful"
-> extras — graph navigation, bookmarks — were deliberately **dropped**). A
-> GTK4/Rust Miller-column navigator with: keyboard (arrows + `hjkl`) and mouse navigation; a rich
-> file preview (image with pinch-zoom, PDF, rendered Markdown, pretty-printed JSON, broad-language
-> syntax highlighting) with a floating metadata panel; a chat-style **command surface** (the
-> `console` feature) with live autocomplete, history recall, and a search→results pane whose hits
-> also **badge the columns**; a co-visible **treemap** disk-usage view; symlink awareness; and an
-> optional embedded **terminal** (the alternative `terminal` feature) that matches the user's
-> Ghostty and stays cwd-synced. Small remaining ideas are in [`BACKLOG.md`](./BACKLOG.md). This file
-> is the *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and
-> [`LOG.md`](./LOG.md) for the reasoning.
+> **Status:** Phases 0–6 implemented. A GTK4/Rust Miller-column navigator with: keyboard (arrows +
+> `hjkl`) and mouse navigation; a rich file preview (image with pinch-zoom, PDF, rendered Markdown,
+> pretty-printed JSON, broad-language syntax highlighting) with a floating metadata panel; a
+> chat-style **command surface** (the `console` feature) with live autocomplete, history recall, and
+> a search→results pane whose hits also **badge the columns**; a co-visible **treemap** disk-usage
+> view; symlink awareness; and recorded, undoable file actions. **Phase 7 — Files replacement** is in
+> progress (see the roadmap). Open follow-ups are in [`BACKLOG.md`](./BACKLOG.md). This file is the
+> *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and [`LOG.md`](./LOG.md)
+> for the reasoning.
 
 ## What it is
 
-The point is **navigation, mental model, and an always-there terminal** — not reimplementing
-file operations (those stay in the terminal / yazi). Miller columns show several levels of the
-hierarchy at once with one scannable list per level, which is exactly the "see where I am"
-affordance missing from Linux GUIs today.
+The point is **navigation, mental model, and recorded action**. Miller columns show several levels
+of the hierarchy at once with one scannable list per level, which is exactly the "see where I am"
+affordance missing from Linux GUIs today. File operations are GUI gestures that run as **recorded,
+undoable commands** (`DESIGN.md` P3, P8), so the app can stand in for GNOME Files — default folder
+handler, devices, clipboard and drag-and-drop with other apps — without becoming a different kind of
+tool. Bulk and scripted work still belongs in the console or a real terminal.
 
 ## Constraints
 
@@ -29,7 +29,6 @@ affordance missing from Linux GUIs today.
 - **Native feel is the soul of the project** — especially smooth, native scrolling. Scrolling
   is the central interaction of a column navigator, so its feel is load-bearing, not cosmetic.
 - **Rust** preferred.
-- **Ghostty** as the eventual embedded terminal (or its engine), ideally sharing Ghostty config.
 
 ## Architecture (current plan)
 
@@ -91,20 +90,13 @@ a **minimum-height-0 scroller** (`External` vertical policy) so, in the treemap 
 bottom pane slides it **flat to the bare seam** — no leftover metadata or preview sliver — whatever the
 file type.
 
-**Terminal:** a pane behind a `TerminalBackend` trait.
-- **MVP backend: VTE4** (`vte4`) — mature, proven in Rust+GTK4.
-- **Later backend: Ghostty** (via `forgetty` / `libghostty-rs`, or a GTK renderer over
-  `libghostty-vt`) once it's mature enough. The terminal `cwd` follows the active column;
-  "open terminal here" and toggle/reveal.
-
-**Out of scope (delegated):** heavy file operations — done in the terminal/yazi. Light ops
-(trash, rename via `gio`) optional, later.
+**Out of scope (delegated):** scripted and bulk work beyond the GUI gestures — done in the
+console or a terminal (yazi, shell).
 
 ### Key decisions
 1. **GTK4 + Rust** for native Wayland scroll feel (the load-bearing requirement).
 2. **Start from `euclio/fm`** (MIT) — Rust + Miller columns already solved; permissive license.
-3. **Terminal behind an abstraction:** VTE4 now, Ghostty later (GTK4+Ghostty is still
-   under-served and immature).
+3. **A command surface in place of an embedded terminal** (`console`; Phase 5).
 4. **`GtkDirectoryList`** for async, self-updating directory models.
 5. Build columns from **`GtkListView`**, not `GtkColumnView`.
 6. **GPUI is a "watch this," not a bet** — revisit if/when its Wayland kinetic-scroll fix
@@ -114,7 +106,6 @@ file type.
 
 ```sh
 mise run run        # navigator only (needs gtk4 + libadwaita, both already present)
-mise run run-term   # + VTE terminal pane (needs: sudo pacman -S vte4)
 mise run check      # type-check
 ```
 
@@ -184,7 +175,7 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
 
 ## Project layout
 
-- `src/app.rs` — root component; coordinates the column stack, preview, and terminal. Owns
+- `src/app.rs` — root component; coordinates the column stack, console, preview, and treemap. Owns
   `NavState` (the single source of truth: one directory per column + focused index); columns are
   kept in sync with it.
 - `src/actions.rs` — action plumbing for the command surface (`console` feature): the
@@ -202,8 +193,6 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
 - `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
   with a metadata panel floating over the top of the scrolling content.
-- `src/terminal.rs` — `TerminalBackend` trait + the VTE implementation (`terminal` feature).
-- `src/ghostty.rs` — reads the user's Ghostty config/theme (`syntax`/`terminal` look).
 - `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`, `set_row_icon`). Row icons
   derive from the cheap `fast-content-type` at bind time; **file** MIME icons resolve against a fuller
   icon theme (Papirus, if installed) so specific types get real icons where the base theme (Adwaita)
@@ -211,7 +200,7 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
   theme is present.
 - `src/main.rs` — boot.
 
-Tests: `mise exec -- cargo test` (and `--features terminal,syntax` for the gated ones) — pure
+Tests: `mise exec -- cargo test --features console,syntax,treemap,pdf` — pure
 logic only (path chains, config parsing, formatting), no display server needed.
 
 ## Roadmap
@@ -219,8 +208,6 @@ logic only (path chains, config parsing, formatting), no display server needed.
 **Phase 0 — Spike / de-risk**
 - [x] `gtk4-rs` + `relm4` window; columns are `GtkListView`s backed by `GtkDirectoryList`.
 - [x] Assessed `euclio/fm` (sub-agents) for the column/nav patterns.
-- [x] Embed a VTE4 terminal with **bidirectional cwd sync** (browse ⇄ shell), behind the
-      `terminal` feature. Builds, renders, sync wired (verified via niri screenshot).
 - [x] **Native kinetic scroll feel on Wayland confirmed good** (the thing that set GPUI
       aside) → the GTK4 bet is validated.
 - [x] **Decided: build fresh, borrowing from `euclio/fm`** (not a fork).
@@ -231,7 +218,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       deeper columns) without tearing down and reloading that column. Clicking a column's empty
       space deselects it and collapses the columns to its right.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
-      scoped to the columns so it never intercepts terminal typing. Selection scrolls into view.
+      scoped to the columns so it never intercepts console typing. Selection scrolls into view.
 - [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
       default** (revealed by the eye toggle, and automatically when you navigate into a
       dot-directory), and **dimmed** when shown. A **sort switch** in the view section of the action
@@ -264,23 +251,14 @@ logic only (path chains, config parsing, formatting), no display server needed.
       line numbers (`syntax` feature) — broad language coverage by name/content-type, with a
       **shebang fallback** so extensionless scripts still highlight.
 
-**Phase 2 — Integrated terminal** (prototyped in the Phase 0 spike)
-- [x] VTE pane with bidirectional `cwd` sync; terminal-driven moves are **incremental** (only
-      changed columns mutate) and the followed path is **highlighted** in each column.
-- [x] Ghostty-matched look (font, colors, padding) via a runtime Ghostty-config reader
-      (`ghostty.rs`); clean fish prompt (CachyOS fastfetch greeting suppressed).
-- [x] Cohesive chrome: opaque window, explorer pane shares the terminal's background.
-- [x] Resizable vertical split (`gtk::Paned`) with a 1px divider matching the column
+**Phase 2 — Seam bar & split**
+- [x] Resizable vertical splits (`gtk::Paned`) with a 1px divider matching the column
       separators; list padding (horizontal inset + top).
-- [x] Smarter cd: skip the auto-cd while the command line has unsubmitted input.
-- [x] Terminal "catch up" action (header-bar button): discard current input and jump to the
-      navigator's dir — the manual override for when smart-cd is holding back.
-- [x] `TerminalBackend` trait (the VTE→Ghostty seam); `App` holds `Box<dyn TerminalBackend>`.
-- [x] Breadcrumb path bar at the columns/terminal seam: clickable segments built from `NavState`,
-      so it updates from clicks / `hjkl` / terminal `cd`; clicking a crumb navigates and cd's the
-      shell. (Below the columns when there's no terminal.) Each segment shows its **full path** as a
-      tooltip and **copies that path on right-click** (any depth — the deepest is the current dir),
-      confirmed by a transient "Copied" flash.
+- [x] Breadcrumb path bar at the console/columns seam: clickable segments built from `NavState`,
+      so it updates from clicks / `hjkl` / console `cd`; clicking a crumb navigates. (Below the
+      columns without the console.) Each segment shows its **full path** as a tooltip and **copies
+      that path on right-click** (any depth — the deepest is the current dir), confirmed by a
+      transient "Copied" flash.
 
 **Phase 3 — Polish & feel**
 - [x] **Ownership / sudo awareness**: items the current user can't write show a **padlock** in the
@@ -291,7 +269,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
       base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
       `@accent_*` — resolve and the system **accent** flows in), with the colour scheme **forced
-      dark** to match Ghostty via `StyleManager`.
+      dark** via `StyleManager`.
 
 (Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
 preview bullet. The **icon-theme** half of the once-dropped "thumbnails/icon-theme" item is now
@@ -365,7 +343,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       `/sys`, `/dev`, `/run` are skipped (virtual, not storage, and the slow part of a root walk — real
       mounts like a separate `/home` are still counted).
 
-**Phase 5 — Command surface (replaces the embedded VTE terminal)** — see LOG for the design
+**Phase 5 — Command surface** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
       top, browser below; scrolling transcript (entries bottom-anchored, chat-style), the path
       **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt — now the **log
@@ -538,13 +516,22 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 (Once-listed but **dropped**: a full-screen-TUI guard for the console. See `LOG.md`.)
 
+**Phase 7 — Files replacement** (scope moved 2026-11-19; `DESIGN.md` North star, P3)
+- [ ] **Review fixes**: the 2026-11-19 code review's correctness and performance findings.
+- [ ] **System integration**: single-instance app with new windows, `org.freedesktop.FileManager1`
+      on D-Bus ("Show in folder" from other apps), launch-by-URI.
+- [ ] **Clipboard & drag-and-drop with other apps** (`text/uri-list`, `x-special/gnome-copied-files`).
+- [ ] **Standard shortcuts**: Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+L, Alt+←/→/↑,
+      Ctrl+Shift+N, Ctrl+H, type-ahead find.
+- [ ] **Devices & trash**: mounted volumes in the rail with mount/eject; trash view with Restore
+      and Empty Trash.
+- [ ] **Extract archives**, **properties & permissions**, **progress & cancel** for long
+      transfers, **thumbnails**.
+
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**
 - [`gtk4-rs`](https://github.com/gtk-rs/gtk4-rs), [`relm4`](https://relm4.org), [`libadwaita`](https://gnome.pages.gitlab.gnome.org/libadwaita/)
 - [`GtkDirectoryList`](https://docs.gtk.org/gtk4/class.DirectoryList.html), [`GtkListView`](https://docs.gtk.org/gtk4/class.ListView.html)
-- `vte4` crate — terminal widget for the MVP
-- [`forgetty`](https://github.com/vikgmdev/forgetty) — GTK4 + Ghostty (future terminal backend)
-- [`libghostty-rs`](https://github.com/Uzaaft/libghostty-rs) — Rust Ghostty VT bindings (renders via macroquad, no GTK)
 - [Pantheon Files](https://github.com/elementary/files) — behavior reference (Vala/GTK3)
 - [Miller columns](https://en.wikipedia.org/wiki/Miller_columns) — background + usability
 - GPUI watch: [zed#55857](https://github.com/zed-industries/zed/pull/55857)

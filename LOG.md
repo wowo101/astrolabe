@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-19 — Scope moves to a Files replacement; the VTE terminal is removed
+
+**Which layer gave: the principle.** The north star said "an explorer, not a file manager", with
+heavy file-ops delegated to the terminal, and P3 flagged the line as an open question to revisit
+deliberately. After a system re-install Wolfgang wants Astrolabe to replace GNOME Files day to day.
+The three options weighed were integration-only (default folder handler, nothing else), day-to-day
+replacement, and full Nautilus parity (tabs, batch rename, templates, network browsing). He chose
+the middle one. What keeps it the same tool: every new gesture is still an *action in a place*,
+run as a recorded, reversible command (P3, P8) — so the north star is revised, not abandoned.
+Bulk and scripted work stays in the console or a real terminal.
+
+**The `terminal` feature (embedded VTE, `terminal.rs`, `ghostty.rs`) is removed.** The console
+replaced it in Phase 5; neither CI nor the release built it; `vte4` isn't installed on the
+re-installed machine, so it couldn't be kept compiling; and its 49 `cfg` sites in `app.rs` would
+have taxed every Phase-7 feature. `ghostty.rs` went with it (only the VTE pane read the Ghostty
+config — the README's claim that it also styled `syntax` was wrong). git keeps both if a
+Ghostty-backed terminal pane is ever wanted.
+
+**Review.** Three independent read-only reviews found ~60 issues — several destructive (rename
+clobbers silently; a map click leaves trash targeting the previous selection; dropping *text* from
+another app moves the files it names; Replace on a directory copy merges, then undo trashes the
+pre-existing files) and some hangs (a search with >64 KiB of stderr deadlocks; `yes` freezes the
+app). They are being fixed as Phase 7's first step.
+
+
 ## 2026-07-07 — Columns didn't live-update for synced files (Syncthing's atomic writes)
 
 **Experience.** Files syncing from a Mac into `~/Downloads/DT-Migration` (a Syncthing folder) didn't

@@ -1,14 +1,10 @@
-//! Root component: the horizontal stack of Miller columns, optionally synced
-//! with an embedded terminal.
+//! Root component: the horizontal stack of Miller columns plus the command
+//! surface, preview and treemap panes around it.
 //!
 //! `NavState` (one directory per column + the focused index) is the single
 //! source of truth for "where am I"; the column widgets are kept in sync with
 //! it. Selecting an entry truncates the path to that column and, for a
 //! directory, appends a new one.
-//!
-//! With the `terminal` feature the deepest directory is kept in sync with the
-//! shell in both directions, and terminal-driven moves mutate only the columns
-//! that differ (no full rebuild — see `navigate_to`).
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -37,9 +33,9 @@ impl NavState {
         &self.path[0]
     }
 
-    /// Deepest directory currently shown — the sync anchor for the terminal, the
-    /// working directory for console commands, and the treemap's subject.
-    #[cfg(any(feature = "terminal", feature = "console", feature = "treemap"))]
+    /// Deepest directory currently shown — the working directory for console
+    /// commands, and the treemap's subject.
+    #[cfg(any(feature = "console", feature = "treemap"))]
     fn deepest(&self) -> Option<PathBuf> {
         self.path.last().cloned()
     }
@@ -151,32 +147,30 @@ pub struct App {
     /// Shared with every column: whether a copy/move set is held (the context
     /// menu shows Paste only when it is).
     clipboard_held: Rc<Cell<bool>>,
-    #[cfg(feature = "terminal")]
-    terminal: Box<dyn crate::terminal::TerminalBackend>,
     /// Treemap "insight" view: a third, co-visible pane below the browser.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     treemap: crate::treemap::Treemap,
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     treemap_visible: Cell<bool>,
     /// Resizable split holding the columns (top) and the bottom pane.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     split: Option<gtk::Paned>,
     /// Bottom pane: a stack switching between the map (a directory's contents)
     /// and the file preview (a file's contents). Same pane, two views of "what's
     /// in the selection" — so the columns stay free of file-preview chrome.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     bottom_stack: Option<gtk::Stack>,
     /// The map's expand/collapse toggle in the always-visible seam bar (its arrow
     /// tracks open/closed).
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     map_toggle: Option<gtk::Button>,
     /// The split divider position to restore when the map is re-expanded (0 = none
     /// yet, fall back to a balanced 50%).
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     map_expanded_pos: Cell<i32>,
     /// The in-flight expand/collapse animation of the split divider (kept alive
     /// while it plays; replaced on each toggle).
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     map_anim: RefCell<Option<adw::TimedAnimation>>,
 }
 
@@ -244,12 +238,6 @@ pub enum AppMsg {
     /// build's action bar.
     #[cfg(feature = "console")]
     SetSort(SortMode),
-    /// The shell reported a new working directory (terminal → navigator).
-    #[cfg(feature = "terminal")]
-    TerminalCd(PathBuf),
-    /// Force the terminal to the current folder (discard input + cd).
-    #[cfg(feature = "terminal")]
-    CatchUp,
     /// Action bar: step back/forward through navigation history.
     #[cfg(feature = "console")]
     NavBack,
@@ -374,13 +362,13 @@ pub enum AppMsg {
     #[cfg(feature = "console")]
     CloseResults,
     /// Expand/collapse the map area (the seam-bar toggle) — flips the current state.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     ToggleMap,
     /// Set the map area expanded (`true`) or collapsed (`false`).
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     ToggleTreemap(bool),
     /// An entry was clicked in the treemap.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     TreemapActivate(PathBuf, bool),
 }
 
@@ -535,7 +523,7 @@ impl App {
         self.rebuild_breadcrumb(sender);
 
         // Navigation always lands on a directory → show the map.
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        #[cfg(feature = "treemap")]
         self.show_map_pane();
     }
 
@@ -586,10 +574,10 @@ impl App {
         self.nav.path.truncate(keep);
         self.nav.focused = keep.saturating_sub(1);
 
-        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+        #[cfg(not(feature = "treemap"))]
         self.preview.emit(PreviewMsg::Hide);
         self.rebuild_breadcrumb(sender);
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        #[cfg(feature = "treemap")]
         self.show_map_pane();
     }
 
@@ -651,7 +639,7 @@ impl App {
     /// area, and the seam bar (with its toggle) riding above it, slide rather than
     /// jump. `set_position` clamps each frame, so an over-target collapse settles at
     /// the seam floor.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     fn animate_split_to(&self, target: i32) {
         use adw::prelude::AnimationExt;
         let Some(split) = &self.split else {
@@ -670,7 +658,7 @@ impl App {
     /// Frame the current directory in the treemap (one level, zoomable). When the
     /// map is collapsed, still update the seam header's name/size (cheap) so the
     /// chrome tracks the current directory — but skip the area layout/`du` work.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     fn refresh_treemap(&self) {
         if let Some(dir) = self.nav.deepest() {
             if self.treemap_visible.get() {
@@ -683,7 +671,7 @@ impl App {
 
     /// Show the map (a directory's contents) in the bottom pane and sync it.
     /// Clears any multi-selection highlight (the caller re-sets it if needed).
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     fn show_map_pane(&self) {
         if let Some(stack) = &self.bottom_stack {
             stack.set_visible_child_name("map");
@@ -698,7 +686,7 @@ impl App {
 
     /// Show the file preview (a file's contents) in the bottom pane. The preview
     /// content is set by the caller via `PreviewMsg::Show`/`Summary`.
-    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+    #[cfg(feature = "treemap")]
     fn show_preview_pane(&self) {
         if let Some(stack) = &self.bottom_stack {
             stack.set_visible_child_name("preview");
@@ -1333,9 +1321,8 @@ impl SimpleComponent for App {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        // The terminal is always Ghostty-dark, so force the whole app dark for a
-        // cohesive surface (and to avoid dark-theme text on our dark panes under
-        // a light system theme).
+        // Force the whole app dark for a cohesive surface (and to avoid dark-theme
+        // text on our dark panes under a light system theme).
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
         // Slightly translucent window. Backdrop *blur* needs a compositor protocol
@@ -1398,16 +1385,6 @@ impl SimpleComponent for App {
                 }
             });
 
-        #[cfg(feature = "terminal")]
-        let look = crate::ghostty::load();
-        #[cfg(feature = "terminal")]
-        let terminal = {
-            let input = sender.input_sender().clone();
-            crate::terminal::backend(&root_path, &look, move |path| {
-                let _ = input.send(AppMsg::TerminalCd(path));
-            })
-        };
-
         let preview = Preview::builder().launch(()).detach();
 
         let powerline = {
@@ -1452,7 +1429,7 @@ impl SimpleComponent for App {
             )
         };
 
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        #[cfg(feature = "treemap")]
         let treemap = {
             let input = sender.input_sender().clone();
             let hinput = sender.input_sender().clone();
@@ -1530,21 +1507,19 @@ impl SimpleComponent for App {
             show_hidden_toggle: None,
             sort_mode: Rc::new(Cell::new(SortMode::default())),
             clipboard_held: Rc::new(Cell::new(false)),
-            #[cfg(feature = "terminal")]
-            terminal,
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             treemap,
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             treemap_visible: Cell::new(true),
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             split: None,
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             bottom_stack: None,
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             map_toggle: None,
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             map_expanded_pos: Cell::new(0),
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             map_anim: RefCell::new(None),
         };
 
@@ -1568,7 +1543,7 @@ impl SimpleComponent for App {
         // (hidden until a file is selected). In the treemap build it instead
         // lives in the bottom pane (set up below), so the columns stay free of
         // file-preview chrome.
-        #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+        #[cfg(not(feature = "treemap"))]
         widgets.stack_box.append(model.preview.widget());
 
         // Keep the columns scroller's horizontal adjustment so navigation can
@@ -1577,8 +1552,8 @@ impl SimpleComponent for App {
         // snapped to the right edge on *every* width change (including collapse).
         model.columns_hadj = Some(widgets.columns_scroller.hadjustment());
 
-        // Without a terminal/console, the powerline sits below the columns.
-        #[cfg(all(not(feature = "terminal"), not(feature = "console")))]
+        // Without the console, the powerline sits below the columns.
+        #[cfg(not(feature = "console"))]
         widgets.outer.append(&model.powerline.widget);
 
         // The console command surface sits above the browser (fixed height), and
@@ -1746,8 +1721,8 @@ impl SimpleComponent for App {
 
         // Treemap insight view: a third, co-visible pane below the browser in a
         // resizable split (so columns + map are seen *together*). Hidden until
-        // toggled. Not wired into the terminal layout (columns live in a Paned).
-        #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+        // toggled.
+        #[cfg(feature = "treemap")]
         {
             widgets.outer.remove(&widgets.columns_scroller);
             let split = gtk::Paned::new(gtk::Orientation::Vertical);
@@ -1840,46 +1815,6 @@ impl SimpleComponent for App {
             }
         }
 
-        // Resizable vertical split: columns on top, terminal below.
-        #[cfg(feature = "terminal")]
-        {
-            // The explorer + preview panes share the terminal's background.
-            relm4::set_global_css(&format!(
-                ".columns-pane, .column, .column listview, .preview {{ background-color: {}; color: {}; }}",
-                look.background, look.foreground
-            ));
-
-            widgets.outer.remove(&widgets.columns_scroller);
-            let paned = gtk::Paned::new(gtk::Orientation::Vertical);
-            paned.add_css_class("split");
-            paned.set_vexpand(true);
-            paned.set_wide_handle(false);
-            paned.set_resize_start_child(true);
-            paned.set_resize_end_child(false);
-            paned.set_shrink_end_child(false);
-            paned.set_start_child(Some(&widgets.columns_scroller));
-
-            // Terminal pane = powerline (the seam) on top of the terminal.
-            let term_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            term_pane.append(&model.powerline.widget);
-            term_pane.append(&model.terminal.widget());
-            paned.set_end_child(Some(&term_pane));
-
-            // A button to force-sync the terminal to the current folder, even
-            // when smart-cd is holding back because the user is mid-typing.
-            let catch_up = gtk::Button::from_icon_name("go-jump-symbolic");
-            catch_up.set_tooltip_text(Some("Sync terminal to this folder"));
-            let input = sender.input_sender().clone();
-            catch_up.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::CatchUp);
-            });
-            // Catch-up is an action, not a view toggle — keep it out of the
-            // toggle group (so the active/inactive dimming doesn't apply to it).
-            widgets.header_bar.pack_end(&catch_up);
-            paned.set_position(440);
-            widgets.outer.append(&paned);
-        }
-
         // Show-hidden eye toggle. In console builds it lives at the end of the action
         // bar (above); without the console there's no action bar, so it sits in the
         // header's view-controls instead.
@@ -1948,7 +1883,7 @@ impl SimpleComponent for App {
         }
 
         // Keyboard navigation, scoped to the columns area so it never intercepts
-        // typing in the terminal pane (which lives outside `main_area`).
+        // typing in the console input (which lives outside it).
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
@@ -2102,23 +2037,17 @@ impl SimpleComponent for App {
                 // directory; in the treemap build it's the bottom pane (so we
                 // never hide it — the bottom stack just switches to the map).
                 if is_dir {
-                    #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+                    #[cfg(not(feature = "treemap"))]
                     self.preview.emit(PreviewMsg::Hide);
                 } else {
                     self.preview.emit(PreviewMsg::Show(file.clone()));
-                }
-
-                // The deepest shown directory is the terminal's sync anchor.
-                #[cfg(feature = "terminal")]
-                if let Some(dir) = self.nav.deepest() {
-                    self.terminal.set_directory(&dir);
                 }
 
                 self.rebuild_breadcrumb(&sender);
 
                 // Bottom pane follows the selection: map for a directory, file
                 // preview for a file.
-                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                #[cfg(feature = "treemap")]
                 if is_dir {
                     self.show_map_pane();
                 } else {
@@ -2167,7 +2096,7 @@ impl SimpleComponent for App {
                 // In the treemap build the set becomes spatial: the map highlights
                 // it (rest dimmed) with a count·size overlay (P7). Elsewhere it's a
                 // summary in the preview pane.
-                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                #[cfg(feature = "treemap")]
                 {
                     self.show_map_pane(); // frames the set's dir; clears prior selection
                     let summary = format!("{count} items · {}", crate::util::format_size(total_size));
@@ -2176,7 +2105,7 @@ impl SimpleComponent for App {
                     // the always-visible bar headers the selection, collapsed or not.
                     self.treemap.set_header_summary(count, total_size);
                 }
-                #[cfg(not(all(feature = "treemap", not(feature = "terminal"))))]
+                #[cfg(not(feature = "treemap"))]
                 {
                     let _ = &paths;
                     self.preview.emit(PreviewMsg::Summary { count, total_size });
@@ -2184,7 +2113,7 @@ impl SimpleComponent for App {
             }
 
             AppMsg::Hover(path) => {
-                #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                #[cfg(feature = "treemap")]
                 self.treemap.set_hover(path.clone());
                 // A hovered entry is a row in the column whose directory is its
                 // parent. Highlight only that column (and clear the previously-
@@ -2213,8 +2142,6 @@ impl SimpleComponent for App {
                 // twice"). A mouse jump leaves focus where it is.
                 self.go_to(&path, &sender);
                 self.preview.emit(PreviewMsg::Hide);
-                #[cfg(feature = "terminal")]
-                self.terminal.set_directory(&path);
             }
 
             AppMsg::SetShowHidden(show) => {
@@ -2253,22 +2180,6 @@ impl SimpleComponent for App {
                             self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
                         }
                     }
-                }
-            }
-
-            #[cfg(feature = "terminal")]
-            AppMsg::CatchUp => {
-                if let Some(dir) = self.nav.deepest() {
-                    self.terminal.catch_up(&dir);
-                }
-            }
-
-            #[cfg(feature = "terminal")]
-            AppMsg::TerminalCd(path) => {
-                // Ignore the echo of a cd we initiated; otherwise follow the shell
-                // (incrementally — navigate_to is a no-op when nothing changed).
-                if Some(&path) != self.nav.deepest().as_ref() {
-                    self.go_to(&path, &sender);
                 }
             }
 
@@ -2887,7 +2798,7 @@ impl SimpleComponent for App {
                     self.update_action_bar();
                     // Show the preview pane *before* rendering, so the view is on
                     // screen when it scrolls to the line (go_to switched to the map).
-                    #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+                    #[cfg(feature = "treemap")]
                     self.show_preview_pane();
                     let file = gio::File::for_path(&path);
                     match line {
@@ -2908,12 +2819,12 @@ impl SimpleComponent for App {
             }
 
             // Flip the map's expanded/collapsed state from the seam-bar toggle.
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             AppMsg::ToggleMap => {
                 sender.input(AppMsg::ToggleTreemap(!self.treemap_visible.get()));
             }
 
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             AppMsg::ToggleTreemap(show) => {
                 self.treemap_visible.set(show);
                 // The seam bar (toggle + dir name/size) stays; only the area below it
@@ -2940,7 +2851,7 @@ impl SimpleComponent for App {
                 self.refresh_treemap();
             }
 
-            #[cfg(all(feature = "treemap", not(feature = "terminal")))]
+            #[cfg(feature = "treemap")]
             AppMsg::TreemapActivate(path, is_dir) => {
                 if self.nav.deepest().as_deref() == Some(path.as_path()) {
                     // Clicked the frame (the current dir) → go up a level, unless
