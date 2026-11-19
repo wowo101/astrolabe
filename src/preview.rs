@@ -869,124 +869,157 @@ fn tag(buffer: &gtk::TextBuffer, name: &str, props: &[(&str, &dyn gtk::glib::val
         .unwrap_or_else(|| buffer.create_tag(Some(name), props).expect("create tag"))
 }
 
-/// Render Markdown into `buffer` as styled text — headings, emphasis, code,
-/// lists, blockquotes, links — reusing the preview's text view (so it scrolls and
-/// honours the floating-meta inset). Block layout is handled by the text view;
-/// we only insert text and apply tags as `pulldown-cmark` walks the document.
-fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
+/// A style a Markdown run carries; [`render_markdown`] maps each to a text tag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MdStyle {
+    H1,
+    H2,
+    H3,
+    Strong,
+    Em,
+    Code,
+    CodeBlock,
+    Quote,
+    Link,
+}
+
+/// Lay Markdown out as styled text runs, in order — headings, emphasis, code,
+/// lists, blockquotes, links. Pure (no GTK), so the layout rules (block breaks,
+/// list bullets) are unit-testable; [`render_markdown`] inserts the runs.
+///
+/// Blocks are separated by a blank line. A list item's bullet is *buffered* until
+/// the item produces content: an empty or image-only item (no `Text`/`Code`
+/// event) leaves no bare "• " behind, and the item's first block — the paragraph
+/// of a loose list — starts on the bullet's line instead of a blank line below it.
+fn markdown_runs(text: &str) -> Vec<(String, Vec<MdStyle>)> {
     use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 
-    buffer.set_text("");
-    let h1 = tag(buffer, "md-h1", &[("weight", &700i32), ("scale", &1.6f64), ("pixels-above-lines", &10i32), ("pixels-below-lines", &4i32)]);
-    let h2 = tag(buffer, "md-h2", &[("weight", &700i32), ("scale", &1.3f64), ("pixels-above-lines", &8i32), ("pixels-below-lines", &3i32)]);
-    let h3 = tag(buffer, "md-h3", &[("weight", &700i32), ("scale", &1.1f64), ("pixels-above-lines", &6i32)]);
-    let strong = tag(buffer, "md-strong", &[("weight", &700i32)]);
-    let em = tag(buffer, "md-em", &[("style", &gtk::pango::Style::Italic)]);
-    let code = tag(buffer, "md-code", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.15)")]);
-    let codeblock = tag(buffer, "md-codeblock", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.10)"), ("left-margin", &24i32)]);
-    let quote = tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32), ("foreground", &"#9aa0a6")]);
-    let link = tag(buffer, "md-link", &[("foreground", &"#5aa2ff"), ("underline", &gtk::pango::Underline::Single)]);
-
-    // A list item's bullet is *buffered* until the item actually produces content,
-    // so an empty or image-only item (no `Text`/`Code` event) doesn't leave a bare
-    // "• " behind. Any content insert, nested block, or nested list flushes it.
-    let pending_bullet: std::cell::RefCell<Option<String>> = Default::default();
-    let flush_bullet = || {
-        if let Some(bullet) = pending_bullet.borrow_mut().take() {
-            if buffer.char_count() > 0 {
-                let mut end = buffer.end_iter();
-                buffer.insert(&mut end, "\n");
+    struct Layout {
+        runs: Vec<(String, Vec<MdStyle>)>,
+        pending_bullet: Option<String>,
+    }
+    impl Layout {
+        fn is_empty(&self) -> bool {
+            self.runs.iter().all(|(s, _)| s.is_empty())
+        }
+        fn push(&mut self, s: &str, styles: &[MdStyle]) {
+            self.flush_bullet();
+            self.runs.push((s.to_owned(), styles.to_vec()));
+        }
+        /// Emit a buffered bullet on a new line; returns whether there was one.
+        fn flush_bullet(&mut self) -> bool {
+            let Some(bullet) = self.pending_bullet.take() else {
+                return false;
+            };
+            if !self.is_empty() {
+                self.runs.push(("\n".into(), Vec::new()));
             }
-            let mut end = buffer.end_iter();
-            buffer.insert(&mut end, &bullet);
+            self.runs.push((bullet, Vec::new()));
+            true
         }
-    };
+        /// Start a block: on a pending bullet's line, else after a blank line.
+        fn block_break(&mut self) {
+            if !self.flush_bullet() && !self.is_empty() {
+                self.runs.push(("\n\n".into(), Vec::new()));
+            }
+        }
+    }
 
-    // Insert `s`, applying the currently-active tags to it.
-    let insert = |active: &[gtk::TextTag], s: &str| {
-        flush_bullet();
-        let off = buffer.end_iter().offset();
-        let mut end = buffer.end_iter();
-        buffer.insert(&mut end, s);
-        let start = buffer.iter_at_offset(off);
-        let end = buffer.end_iter();
-        for t in active {
-            buffer.apply_tag(t, &start, &end);
-        }
+    let mut out = Layout {
+        runs: Vec::new(),
+        pending_bullet: None,
     };
-    // Ensure a blank line separates the previous block from the next.
-    let block_break = || {
-        flush_bullet();
-        if buffer.char_count() > 0 {
-            let mut end = buffer.end_iter();
-            buffer.insert(&mut end, "\n\n");
-        }
-    };
-
-    let mut active: Vec<gtk::TextTag> = Vec::new();
+    let mut active: Vec<MdStyle> = Vec::new();
     let mut list_depth: usize = 0;
     for event in Parser::new(text) {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                block_break();
+                out.block_break();
                 active.push(match level {
-                    HeadingLevel::H1 => h1.clone(),
-                    HeadingLevel::H2 => h2.clone(),
-                    _ => h3.clone(),
+                    HeadingLevel::H1 => MdStyle::H1,
+                    HeadingLevel::H2 => MdStyle::H2,
+                    _ => MdStyle::H3,
                 });
             }
             Event::End(TagEnd::Heading(_)) => {
                 active.pop();
             }
-            Event::Start(Tag::Paragraph) => block_break(),
-            Event::Start(Tag::Strong) => active.push(strong.clone()),
-            Event::Start(Tag::Emphasis) => active.push(em.clone()),
-            Event::Start(Tag::Link { .. }) => active.push(link.clone()),
+            Event::Start(Tag::Paragraph) => out.block_break(),
+            Event::Start(Tag::Strong) => active.push(MdStyle::Strong),
+            Event::Start(Tag::Emphasis) => active.push(MdStyle::Em),
+            Event::Start(Tag::Link { .. }) => active.push(MdStyle::Link),
             Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Link) => {
                 active.pop();
             }
             Event::Start(Tag::CodeBlock(_)) => {
-                block_break();
-                active.push(codeblock.clone());
+                out.block_break();
+                active.push(MdStyle::CodeBlock);
             }
             Event::End(TagEnd::CodeBlock) => {
                 active.pop();
             }
-            Event::Start(Tag::BlockQuote(_)) => active.push(quote.clone()),
+            Event::Start(Tag::BlockQuote(_)) => active.push(MdStyle::Quote),
             Event::End(TagEnd::BlockQuote(_)) => {
                 active.pop();
             }
             Event::Start(Tag::List(_)) => {
                 // A list nested directly in an item flushes the item's bullet first
                 // (the outer item had only this sub-list as its content).
-                flush_bullet();
+                out.flush_bullet();
                 list_depth += 1;
             }
             Event::End(TagEnd::List(_)) => list_depth = list_depth.saturating_sub(1),
             Event::Start(Tag::Item) => {
                 // Buffer the bullet; the first content event flushes it.
-                *pending_bullet.borrow_mut() =
+                out.pending_bullet =
                     Some(format!("{}• ", "    ".repeat(list_depth.saturating_sub(1))));
             }
             Event::End(TagEnd::Item) => {
                 // No content arrived → drop the bullet rather than render a bare one.
-                pending_bullet.borrow_mut().take();
+                out.pending_bullet = None;
             }
-            Event::Code(s) => insert(std::slice::from_ref(&code), &s),
-            Event::Text(s) => insert(&active, &s),
-            Event::SoftBreak => insert(&active, " "),
-            Event::HardBreak => insert(&active, "\n"),
+            Event::Code(s) => out.push(&s, &[MdStyle::Code]),
+            Event::Text(s) => out.push(&s, &active),
+            Event::SoftBreak => out.push(" ", &active),
+            Event::HardBreak => out.push("\n", &active),
             Event::Rule => {
-                block_break();
-                insert(&[], "──────────");
+                out.block_break();
+                out.push("──────────", &[]);
             }
             _ => {}
         }
     }
+    out.runs
 }
 
-fn set_text_margins(view: &impl IsA<gtk::TextView>) {
-    let view = view.as_ref();
+/// Render Markdown into `buffer` as styled text (see [`markdown_runs`]), reusing
+/// the preview's text view (so it scrolls and honours the floating-meta inset).
+fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
+    buffer.set_text("");
+    let tag_for = |style: MdStyle| match style {
+        MdStyle::H1 => tag(buffer, "md-h1", &[("weight", &700i32), ("scale", &1.6f64), ("pixels-above-lines", &10i32), ("pixels-below-lines", &4i32)]),
+        MdStyle::H2 => tag(buffer, "md-h2", &[("weight", &700i32), ("scale", &1.3f64), ("pixels-above-lines", &8i32), ("pixels-below-lines", &3i32)]),
+        MdStyle::H3 => tag(buffer, "md-h3", &[("weight", &700i32), ("scale", &1.1f64), ("pixels-above-lines", &6i32)]),
+        MdStyle::Strong => tag(buffer, "md-strong", &[("weight", &700i32)]),
+        MdStyle::Em => tag(buffer, "md-em", &[("style", &gtk::pango::Style::Italic)]),
+        MdStyle::Code => tag(buffer, "md-code", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.15)")]),
+        MdStyle::CodeBlock => tag(buffer, "md-codeblock", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.10)"), ("left-margin", &24i32)]),
+        MdStyle::Quote => tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32), ("foreground", &"#9aa0a6")]),
+        MdStyle::Link => tag(buffer, "md-link", &[("foreground", &"#5aa2ff"), ("underline", &gtk::pango::Underline::Single)]),
+    };
+    for (s, styles) in markdown_runs(text) {
+        let off = buffer.end_iter().offset();
+        let mut end = buffer.end_iter();
+        buffer.insert(&mut end, &s);
+        let start = buffer.iter_at_offset(off);
+        let end = buffer.end_iter();
+        for style in styles {
+            buffer.apply_tag(&tag_for(style), &start, &end);
+        }
+    }
+}
+
+fn set_text_margins(view: &impl IsA<gtk::TextView>) {    let view = view.as_ref();
     view.set_top_margin(PAD);
     view.set_bottom_margin(PAD);
     view.set_left_margin(PAD);
@@ -1050,8 +1083,25 @@ fn read_text(file: &gio::File) -> Option<String> {
     let handle = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     handle.take(MAX_TEXT_BYTES).read_to_end(&mut buf).ok()?;
-    // Strict UTF-8: binary or mid-char truncation falls through to the icon page.
-    String::from_utf8(buf).ok()
+    let truncated = buf.len() as u64 == MAX_TEXT_BYTES;
+    decode_text(buf, truncated)
+}
+
+/// Decode a file's leading bytes as strict UTF-8 (binary falls through to the icon
+/// page). When the read was cut at the size cap (`truncated`), an incomplete
+/// character at the very end is the cut's doing, not the file's: drop it and keep
+/// the text. Invalid bytes anywhere else still reject the whole read.
+fn decode_text(buf: Vec<u8>, truncated: bool) -> Option<String> {
+    match String::from_utf8(buf) {
+        Ok(text) => Some(text),
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 fn add_meta_row(parent: &gtk::Box, key: &str, value: &str) {
@@ -1078,7 +1128,51 @@ fn add_meta_row(parent: &gtk::Box, key: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_textual;
+    use super::{decode_text, is_textual, markdown_runs, pretty_json};
+
+    fn plain(md: &str) -> String {
+        markdown_runs(md).into_iter().map(|(s, _)| s).collect()
+    }
+
+    #[test]
+    fn markdown_bullets_share_a_line_with_their_text() {
+        assert_eq!(plain("- a\n- b\n"), "• a\n• b");
+        // Loose list: each item is a paragraph, which must start on the bullet's line.
+        assert_eq!(plain("- a\n\n- b\n"), "• a\n• b");
+        assert_eq!(plain("- a\n\n  more\n"), "• a\n\nmore");
+        assert_eq!(plain("Intro\n\n- a\n"), "Intro\n• a");
+        // An empty item leaves no bare bullet.
+        assert_eq!(plain("- a\n-\n- b\n"), "• a\n• b");
+    }
+
+    #[test]
+    fn markdown_blocks_are_separated() {
+        assert_eq!(plain("# T\n\nBody *em*\n"), "T\n\nBody em");
+    }
+
+    #[test]
+    fn text_cut_mid_character_keeps_the_text() {
+        let mut bytes = b"abc".to_vec();
+        bytes.extend("é".as_bytes()); // two bytes
+        let cut = bytes[..4].to_vec(); // ends inside 'é'
+        assert_eq!(decode_text(cut.clone(), true).as_deref(), Some("abc"));
+        // Not cut by us → the file itself ends mid-character: not text.
+        assert_eq!(decode_text(cut, false), None);
+        // Invalid bytes before the end are binary, cut or not.
+        assert_eq!(decode_text(vec![b'a', 0xff, b'b'], true), None);
+        assert_eq!(decode_text("ok é".into(), false).as_deref(), Some("ok é"));
+    }
+
+    #[test]
+    fn json_keeps_key_order_and_number_precision() {
+        let pretty =
+            pretty_json(r#"{"zeta":1,"alpha":12345678901234567890123,"pi":3.14159265358979323846}"#);
+        assert_eq!(
+            pretty.as_deref(),
+            Some("{\n  \"zeta\": 1,\n  \"alpha\": 12345678901234567890123,\n  \"pi\": 3.14159265358979323846\n}")
+        );
+        assert_eq!(pretty_json("{not json"), None);
+    }
 
     #[test]
     fn recognises_text_types() {
