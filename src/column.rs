@@ -1069,10 +1069,13 @@ impl FactoryComponent for Column {
                     }
                 }
                 // Clear this column's selection (and the desired re-apply), then
-                // have the app collapse the columns to its right.
+                // have the app collapse the columns to its right. The unselect is
+                // marked programmatic so the selection handler doesn't emit a
+                // second `Deselected` for it.
                 *desired.borrow_mut() = None;
-                cause.set(SelectionCause::User);
+                cause.set(SelectionCause::Programmatic);
                 selection.unselect_all();
+                cause.set(SelectionCause::User);
                 let _ = sender.output(ColumnOutput::Deselected {
                     index: index.current_index(),
                 });
@@ -1136,9 +1139,12 @@ impl FactoryComponent for Column {
                     let already_in_set =
                         selection.selection().size() > 1 && selected_paths(&selection).contains(path);
                     if !already_in_set {
+                        // Exclusive select, even over a multi-selection
+                        // (`apply_desired` leaves a set alone): the highlight must
+                        // show exactly what the menu's actions will act on.
                         *desired.borrow_mut() = Some(path.clone());
                         cause.set(SelectionCause::Programmatic);
-                        apply_desired(&selection, &desired);
+                        select_path(&selection, path);
                         cause.set(SelectionCause::User);
                         let _ = sender.output(ColumnOutput::ContextTarget {
                             index: index.current_index(),
@@ -1183,6 +1189,16 @@ impl FactoryComponent for Column {
                     let set = selection.selection();
                     let count = set.size();
                     if count == 0 {
+                        // The user emptied the selection (Ctrl-click on the only
+                        // selected row): forget `desired`, or the next live refresh
+                        // re-selects it, and have the app collapse the columns to
+                        // the right — the same as clicking empty space.
+                        if cause.get() == SelectionCause::User {
+                            *desired.borrow_mut() = None;
+                            let _ = sender.output(ColumnOutput::Deselected {
+                                index: index.current_index(),
+                            });
+                        }
                         return;
                     }
                     if count > 1 {
