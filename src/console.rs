@@ -1,10 +1,12 @@
 //! Chat-style command surface (the `console` feature).
 //!
-//! A fixed-height region: a scrolling history transcript on top (entries
-//! bottom-anchored, chat-style), the path/git/time bar (placeholder for now),
-//! and a growable multi-line input pinned at the bottom (the seam with the
-//! browser). Enter submits; Shift+Enter inserts a newline. Submitted commands
-//! and their output are appended to the transcript.
+//! Top to bottom: the current directory's history transcript (one per directory,
+//! revealed and hidden by the prompt button; entries bottom-anchored, chat-style),
+//! the seam bar carrying the powerline (`powerline.rs`: path breadcrumb, runtimes,
+//! git, clock) and a spinner while a command runs, and a growable multi-line input
+//! pinned at the bottom (the seam with the browser). Enter submits; Shift+Enter
+//! inserts a newline. Submitted commands and their output are appended to the
+//! transcript.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -105,7 +107,7 @@ impl Console {
                 glib::idle_add_local_once(move || adj.set_value(adj.upper()));
             });
 
-        // Seam bar carrying the path (and later git/time) — the app's breadcrumb,
+        // Seam bar carrying the powerline (path, runtimes, git, clock),
         // plus a spinner shown while a command runs (feedback for slow searches).
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("console-bar");
@@ -552,52 +554,181 @@ fn recall_step(older: bool, cur: Option<usize>, len: usize) -> RecallStep {
     }
 }
 
-/// Strip ANSI/VT escape sequences so captured output reads as plain text.
+/// Strip ANSI/VT escape sequences and apply carriage returns, so a whole captured
+/// output reads as plain text (a `\r`-redrawn progress line keeps its last state).
+/// For output arriving in chunks, keep one [`AnsiStripper`] per stream and feed its
+/// output through [`append_with_cr`], so sequences and `\r\n` split across chunks
+/// are handled too.
 pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            match chars.peek() {
-                // CSI: ESC [ … <final byte 0x40–0x7E>
-                Some('[') => {
-                    chars.next();
-                    for n in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&n) {
-                            break;
-                        }
+    let mut stripper = AnsiStripper::default();
+    let mut text = stripper.push(s);
+    text.push_str(&stripper.finish());
+    let mut out = String::with_capacity(text.len());
+    append_with_cr(&mut out, &text);
+    out
+}
+
+/// Append stripped output to `acc`, applying each lone `\r` (as emitted by
+/// [`AnsiStripper`]) as "back to the start of the line": the current line so far
+/// is dropped, so the text after it replaces it.
+pub fn append_with_cr(acc: &mut String, text: &str) {
+    for (i, part) in text.split('\r').enumerate() {
+        if i > 0 {
+            acc.truncate(acc.rfind('\n').map_or(0, |n| n + 1));
+        }
+        acc.push_str(part);
+    }
+}
+
+/// Where [`AnsiStripper`] is within an escape sequence.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Esc {
+    #[default]
+    Ground,
+    /// After ESC.
+    Escape,
+    /// ESC followed by intermediate bytes (e.g. `ESC ( B`), awaiting the final byte.
+    Intermediate,
+    /// CSI: `ESC [` params … final byte 0x40–0x7E.
+    Csi,
+    /// OSC / DCS / SOS / PM / APC string, ended by BEL or ST (`ESC \`).
+    Str,
+    /// ESC inside a string — `\` completes the ST.
+    StrEscape,
+}
+
+/// Streaming ANSI/VT escape stripper: state carries across [`push`](Self::push)
+/// calls, so a sequence split between two chunks is still removed. Drops C0
+/// controls other than `\t`/`\n`; turns `\r\n` into `\n` (also when split across
+/// chunks) and passes a lone `\r` through for [`append_with_cr`].
+#[derive(Default)]
+pub struct AnsiStripper {
+    state: Esc,
+    /// A `\r` ended the previous chunk; whether it is a lone CR depends on the
+    /// next char.
+    cr: bool,
+}
+
+impl AnsiStripper {
+    pub fn push(&mut self, chunk: &str) -> String {
+        let mut out = String::with_capacity(chunk.len());
+        for c in chunk.chars() {
+            self.step(c, &mut out);
+        }
+        out
+    }
+
+    /// End of stream: a pending `\r` with nothing after it changes nothing.
+    pub fn finish(&mut self) -> String {
+        self.cr = false;
+        self.state = Esc::Ground;
+        String::new()
+    }
+
+    fn step(&mut self, c: char, out: &mut String) {
+        match self.state {
+            Esc::Ground => {
+                if std::mem::take(&mut self.cr) {
+                    if c == '\n' {
+                        out.push('\n');
+                        return;
                     }
+                    out.push('\r');
                 }
-                // OSC: ESC ] … BEL or ESC \
-                Some(']') => {
-                    chars.next();
-                    while let Some(&n) = chars.peek() {
-                        chars.next();
-                        if n == '\u{7}' {
-                            break;
-                        }
-                    }
+                match c {
+                    '\u{1b}' => self.state = Esc::Escape,
+                    '\r' => self.cr = true,
+                    '\n' | '\t' => out.push(c),
+                    c if c.is_control() => {} // BEL, backspace, C1, DEL…
+                    c => out.push(c),
                 }
-                // Other two-byte escapes: drop the next char.
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
             }
-        } else {
-            out.push(c);
+            Esc::Escape => {
+                self.state = match c {
+                    '[' => Esc::Csi,
+                    ']' | 'P' | 'X' | '^' | '_' => Esc::Str,
+                    '\u{20}'..='\u{2f}' => Esc::Intermediate,
+                    '\u{1b}' => Esc::Escape,
+                    _ => Esc::Ground, // a two-byte escape: drop its final char
+                }
+            }
+            Esc::Intermediate => {
+                if !('\u{20}'..='\u{2f}').contains(&c) {
+                    self.state = Esc::Ground;
+                }
+            }
+            Esc::Csi => {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    self.state = Esc::Ground;
+                }
+            }
+            Esc::Str => match c {
+                '\u{7}' => self.state = Esc::Ground,
+                '\u{1b}' => self.state = Esc::StrEscape,
+                _ => {}
+            },
+            Esc::StrEscape => {
+                if c == '\\' {
+                    self.state = Esc::Ground;
+                } else {
+                    // Not an ST: the ESC began a new sequence.
+                    self.state = Esc::Escape;
+                    self.step(c, out);
+                }
+            }
         }
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{recall_step, strip_ansi, RecallStep};
+    use super::{append_with_cr, recall_step, strip_ansi, AnsiStripper, RecallStep};
 
     #[test]
     fn strips_csi_color_codes() {
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m text"), "red text");
+    }
+
+    #[test]
+    fn strips_osc_with_st_terminator() {
+        assert_eq!(strip_ansi("\u{1b}]0;title\u{1b}\\text"), "text");
+    }
+
+    #[test]
+    fn strips_charset_designation() {
+        assert_eq!(strip_ansi("\u{1b}(Bplain"), "plain");
+    }
+
+    #[test]
+    fn carriage_return_rewrites_the_line() {
+        assert_eq!(strip_ansi("50%\r100%\ndone\r\n"), "100%\ndone\n");
+        assert_eq!(strip_ansi("progress\r"), "progress");
+    }
+
+    #[test]
+    fn strips_dcs_and_drops_stray_controls() {
+        assert_eq!(strip_ansi("a\u{1b}P1$r0m\u{1b}\\b\u{7}c\u{8}"), "abc");
+        // An ESC inside a string that isn't ST starts a new sequence.
+        assert_eq!(strip_ansi("\u{1b}]0;t\u{1b}[31mx"), "x");
+        assert_eq!(strip_ansi("\u{1b}]0;t\u{7}\u{1b}[1mx\u{1b}[0m"), "x");
+    }
+
+    #[test]
+    fn sequences_split_across_chunks() {
+        let whole = "\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{1b}\\ok\r\nnext 1%\r2%\n";
+        let expected = strip_ansi(whole);
+        assert_eq!(expected, "red ok\n2%\n"); // the CR drops the line so far
+        let chars: Vec<char> = whole.chars().collect();
+        for cut in 0..=chars.len() {
+            let (a, b): (String, String) =
+                (chars[..cut].iter().collect(), chars[cut..].iter().collect());
+            let mut s = AnsiStripper::default();
+            let mut acc = String::new();
+            append_with_cr(&mut acc, &s.push(&a));
+            append_with_cr(&mut acc, &s.push(&b));
+            append_with_cr(&mut acc, &s.finish());
+            assert_eq!(acc, expected, "cut at {cut}");
+        }
     }
 
     #[test]
