@@ -2686,6 +2686,8 @@ impl SimpleComponent for App {
             AppMsg::CommandDone { success, commit } => {
                 self.command_finished();
                 self.console.finish_output();
+                // A command may have committed, switched branch or installed a tool.
+                self.powerline.refresh();
                 // If a command removed a directory we were inside (trash, `rm`, a
                 // move), drop the now-dangling columns and cwd (items the monitor
                 // can't fix on its own — `nav.path` has no monitor). Runs for typed
