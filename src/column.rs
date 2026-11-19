@@ -485,12 +485,18 @@ impl FactoryComponent for Column {
             // is only ever shown via `RenameSelected` (the action button).
             #[cfg(feature = "console")]
             {
+                // Widget captures are weak throughout `setup`: each closure lives on a
+                // controller or signal of the row (or a descendant), so a strong
+                // capture would be a row → closure → row cycle that keeps every row of
+                // a closed column alive.
                 let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
-                let stack = name_stack.clone();
-                let entry_ref = entry.clone();
-                let row_ref = row.clone();
-                entry.connect_activate(move |_| {
+                let stack = name_stack.downgrade();
+                let row_ref = row.downgrade();
+                entry.connect_activate(move |entry_ref| {
+                    let (Some(stack), Some(row_ref)) = (stack.upgrade(), row_ref.upgrade()) else {
+                        return;
+                    };
                     let new_name = entry_ref.text().to_string();
                     stack.set_visible_child_name("view");
                     // The old path is the *edited row's* path — not the selection
@@ -511,21 +517,25 @@ impl FactoryComponent for Column {
                         }
                     }
                 });
-                let stack_esc = name_stack.clone();
+                let stack_esc = name_stack.downgrade();
                 let key = gtk::EventControllerKey::new();
                 key.connect_key_pressed(move |_, keyval, _, _| {
                     if keyval == gtk::gdk::Key::Escape {
-                        stack_esc.set_visible_child_name("view");
+                        if let Some(stack) = stack_esc.upgrade() {
+                            stack.set_visible_child_name("view");
+                        }
                         gtk::glib::Propagation::Stop
                     } else {
                         gtk::glib::Propagation::Proceed
                     }
                 });
                 entry.add_controller(key);
-                let stack_focus = name_stack.clone();
+                let stack_focus = name_stack.downgrade();
                 let focus = gtk::EventControllerFocus::new();
                 focus.connect_leave(move |_| {
-                    stack_focus.set_visible_child_name("view");
+                    if let Some(stack) = stack_focus.upgrade() {
+                        stack.set_visible_child_name("view");
+                    }
                 });
                 entry.add_controller(focus);
             }
@@ -536,13 +546,14 @@ impl FactoryComponent for Column {
                 let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
                 let scrolling = setup_scrolling.clone();
-                let row = row.clone();
+                let row = row.downgrade();
                 motion.connect_enter(move |_, _, _| {
                     // Ignore crossings synthesized by rows sliding under the pointer
                     // during a scroll — they're not pointer intent.
                     if scrolling.get() {
                         return;
                     }
+                    let Some(row) = row.upgrade() else { return };
                     let path = rows
                         .borrow()
                         .iter()
@@ -577,11 +588,12 @@ impl FactoryComponent for Column {
                 let cause = setup_cause.clone();
                 #[cfg(feature = "console")]
                 let timer = setup_timer.clone();
-                let row_ref = row.clone();
+                let row_ref = row.downgrade();
                 let click = gtk::GestureClick::new();
                 click.set_button(gtk::gdk::BUTTON_PRIMARY);
                 click.set_propagation_phase(gtk::PropagationPhase::Capture);
                 click.connect_pressed(move |gesture, _, _, _| {
+                    let Some(row_ref) = row_ref.upgrade() else { return };
                     // A real pointer press is unambiguously a *user* selection — assert
                     // it at the source. Otherwise, if any programmatic path (a coalesced
                     // reselect, a map/result-driven select) left `cause` on
@@ -668,8 +680,9 @@ impl FactoryComponent for Column {
                 drag.set_actions(gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY);
                 let rows = setup_rows.clone();
                 let selection = setup_selection.clone();
-                let row_src = row.clone();
+                let row_src = row.downgrade();
                 drag.connect_prepare(move |_, _, _| {
+                    let row_src = row_src.upgrade()?;
                     let path = rows
                         .borrow()
                         .iter()
@@ -691,11 +704,14 @@ impl FactoryComponent for Column {
                     gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
                 );
                 let rows = setup_rows.clone();
-                let row_dst = row.clone();
+                let row_dst = row.downgrade();
                 let sender = setup_sender.clone();
                 let col_dir = setup_dir.clone();
                 let spring_drop = setup_spring.clone();
                 drop.connect_drop(move |_, value, _, _| {
+                    let Some(row_dst) = row_dst.upgrade() else {
+                        return false;
+                    };
                     // A drop landed here — cancel any pending spring-open (no point
                     // descending into the folder we just dropped onto).
                     if let Some(id) = spring_drop.borrow_mut().take() {
@@ -731,11 +747,14 @@ impl FactoryComponent for Column {
                 // already the open child: re-selecting it would collapse its column
                 // mid-drag.
                 let rows_hl = setup_rows.clone();
-                let row_hl = row.clone();
+                let row_hl = row.downgrade();
                 let spring_arm = setup_spring.clone();
                 let spring_sel = setup_selection.clone();
                 let spring_cause = setup_cause.clone();
                 drop.connect_enter(move |_, _, _| {
+                    let Some(row_hl) = row_hl.upgrade() else {
+                        return drop_action();
+                    };
                     let dir_path = rows_hl
                         .borrow()
                         .iter()
@@ -770,11 +789,13 @@ impl FactoryComponent for Column {
                     }
                     drop_action()
                 });
-                let row_hl2 = row.clone();
+                let row_hl2 = row.downgrade();
                 let spring_leave = setup_spring.clone();
                 drop.connect_leave(move |_| {
-                    row_hl2.remove_css_class("drop-target");
-                    row_hl2.remove_css_class("spring-pending");
+                    if let Some(row) = row_hl2.upgrade() {
+                        row.remove_css_class("drop-target");
+                        row.remove_css_class("spring-pending");
+                    }
                     if let Some(id) = spring_leave.borrow_mut().take() {
                         id.remove();
                     }
@@ -990,10 +1011,10 @@ impl FactoryComponent for Column {
             let rows = self.hover_rows.clone();
             let sender = sender.clone();
             let index = self.index.clone();
-            let list_view = widgets.list_view.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_PRIMARY);
-            click.connect_pressed(move |_, _, x, y| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let Some(list_view) = gesture.widget() else { return };
                 // Did the click land on a row? Pick the widget under it and see if
                 // any of our row boxes is it (or an ancestor of it).
                 let on_row = list_view
@@ -1064,10 +1085,10 @@ impl FactoryComponent for Column {
             let index = self.index.clone();
             let col_dir = self.dir.clone();
             let sender = sender.clone();
-            let list_view = widgets.list_view.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_SECONDARY);
-            click.connect_pressed(move |_, _, x, y| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let Some(list_view) = gesture.widget() else { return };
                 let on_path = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
                     rows.borrow()
                         .iter()
@@ -1200,8 +1221,9 @@ impl FactoryComponent for Column {
             let header = widgets.header.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
-            let selection = self.selection.clone();
-            let list_view = widgets.list_view.clone();
+            // Weak: the list view holds the selection as its model, so a strong
+            // capture here (a handler *on* the selection) would be a cycle.
+            let list_view = widgets.list_view.downgrade();
             let counts = Rc::new(Cell::new(seed));
             let pending = Rc::new(Cell::new(false));
             self.selection
@@ -1224,7 +1246,9 @@ impl FactoryComponent for Column {
                     }
                     let desired = desired.clone();
                     let cause = cause.clone();
-                    let selection = selection.clone();
+                    let Ok(selection) = model.clone().downcast::<gtk::MultiSelection>() else {
+                        return;
+                    };
                     let list_view = list_view.clone();
                     let pending = pending.clone();
                     gtk::glib::idle_add_local_once(move || {
@@ -1240,7 +1264,7 @@ impl FactoryComponent for Column {
                         // it back into view. A steady-state persistence re-apply
                         // doesn't change the selection, so this won't fire (and won't
                         // fight the user's scroll during an async load).
-                        if changed {
+                        if let (true, Some(list_view)) = (changed, list_view.upgrade()) {
                             scroll_to_selected(&list_view, &selection);
                         }
                     });
@@ -1261,11 +1285,15 @@ impl FactoryComponent for Column {
             // motion (the "rubber-band" feel) and the columns to the right vibrate.
             // Translating the pointer into the column root's frame (whose left edge
             // doesn't move) cancels that shift, so width tracks the pointer 1:1.
+            // Root and handle are captured weakly: the controllers live on the handle
+            // inside the root, so strong captures would keep a closed column alive.
             let drag = gtk::GestureDrag::new();
             {
-                let root = root.clone();
-                let handle = widgets.resize_handle.clone();
+                let root = root.downgrade();
                 drag.connect_drag_update(move |g, _, _| {
+                    let (Some(root), Some(handle)) = (root.upgrade(), g.widget()) else {
+                        return;
+                    };
                     if let Some((x, _)) = g.point(None) {
                         let p = gtk::graphene::Point::new(x as f32, 0.0);
                         if let Some(rp) = handle.compute_point(&root, &p) {
@@ -1283,10 +1311,13 @@ impl FactoryComponent for Column {
             // width (now the full filename widths, incl. icon + insets), then restore.
             // Synchronous, so no intermediate frame flashes.
             let click = gtk::GestureClick::new();
-            let root = root.clone();
-            let list_view = widgets.list_view.clone();
+            let root = root.downgrade();
+            let list_view = widgets.list_view.downgrade();
             let rows = self.hover_rows.clone();
             click.connect_pressed(move |_, n, _, _| {
+                let (Some(root), Some(list_view)) = (root.upgrade(), list_view.upgrade()) else {
+                    return;
+                };
                 if n == 2 {
                     let labels: Vec<gtk::Label> = rows
                         .borrow()
@@ -1503,6 +1534,70 @@ impl FactoryComponent for Column {
                 }
             }
         }
+    }
+
+    /// The column is closing (popped off the stack): stop everything that would
+    /// outlive it. The directory model stops monitoring and enumerating, our own
+    /// monitor is cancelled, pending timers are removed, the list view drops its
+    /// model and factory, and the row registry is cleared. In debug builds a
+    /// tripwire then checks, a moment later, that the model and list view were
+    /// actually freed — a capture cycle that keeps either alive shows up as a
+    /// warning.
+    fn shutdown(&mut self, widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
+        #[cfg(debug_assertions)]
+        let tripwire = LeakTripwire::arm(self, widgets);
+
+        for timer in [&self.rename_timer, &self.reconcile_timer, &self.spring_timer] {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+        }
+        if let Some(monitor) = self._dir_monitor.take() {
+            monitor.cancel();
+        }
+        self.directory_list.set_monitored(false);
+        self.directory_list.set_file(None::<&gio::File>);
+        widgets.list_view.set_model(None::<&gtk::SelectionModel>);
+        widgets.list_view.set_factory(None::<&gtk::ListItemFactory>);
+        self.hover_rows.borrow_mut().clear();
+        self.list_view = None;
+
+        #[cfg(debug_assertions)]
+        tripwire.check_later();
+    }
+}
+
+/// Debug-only check that a closed column is really freed: weak references to its
+/// directory model and list view, upgraded a second after `shutdown`. A survivor
+/// means a strong capture cycle somewhere in the column's closures (the list view
+/// owns the selection chain, the rows' factory and the column's controllers).
+#[cfg(debug_assertions)]
+struct LeakTripwire {
+    dir: PathBuf,
+    model: gtk::glib::WeakRef<gtk::DirectoryList>,
+    list_view: gtk::glib::WeakRef<gtk::ListView>,
+}
+
+#[cfg(debug_assertions)]
+impl LeakTripwire {
+    fn arm(column: &Column, widgets: &ColumnWidgets) -> Self {
+        LeakTripwire {
+            dir: column.dir.clone(),
+            model: column.directory_list.downgrade(),
+            list_view: widgets.list_view.downgrade(),
+        }
+    }
+
+    fn check_later(self) {
+        gtk::glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            let model = self.model.upgrade().is_some();
+            let list_view = self.list_view.upgrade().is_some();
+            if model || list_view {
+                tracing::warn!(dir = ?self.dir, model, list_view, "closed column leaked");
+            } else {
+                tracing::debug!(dir = ?self.dir, "closed column freed");
+            }
+        });
     }
 }
 
