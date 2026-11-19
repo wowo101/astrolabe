@@ -244,18 +244,20 @@ pub(crate) const MAX_SEARCH_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
 /// Read a subprocess stream to the end (or `max_bytes`, whichever comes first) as
 /// a lossy-UTF-8 string. Returns `(text, truncated)`; on truncation the stream is
 /// closed so the producer gets `EPIPE` and stops rather than blocking on a full pipe.
+/// The bytes are decoded once at the end, so a character split across two reads
+/// stays whole; a truncated read is cut back to a character boundary.
 pub(crate) async fn read_stream_capped(
     stream: Option<gio::InputStream>,
     max_bytes: usize,
 ) -> (String, bool) {
-    let mut out = String::new();
+    let mut buf: Vec<u8> = Vec::new();
     let mut truncated = false;
     if let Some(stream) = stream {
         loop {
             match stream.read_bytes_future(8192, glib::Priority::DEFAULT).await {
                 Ok(bytes) if !bytes.is_empty() => {
-                    out.push_str(&String::from_utf8_lossy(&bytes));
-                    if out.len() >= max_bytes {
+                    buf.extend_from_slice(&bytes);
+                    if buf.len() >= max_bytes {
                         truncated = true;
                         break;
                     }
@@ -267,7 +269,64 @@ pub(crate) async fn read_stream_capped(
         // blocking once the pipe buffer fills) — this is what bounds the search.
         let _ = stream.close(gio::Cancellable::NONE);
     }
+    let mut carry = Utf8Carry::default();
+    let mut out = carry.push(&buf);
+    if !truncated {
+        out.push_str(&carry.finish()); // a genuinely incomplete tail → U+FFFD
+    }
     (out, truncated)
+}
+
+/// Incremental UTF-8 decoding for a byte stream read in chunks: a character split
+/// across two chunks is held back and completed by the next, instead of each half
+/// becoming U+FFFD. Invalid bytes still decode to U+FFFD.
+#[derive(Default)]
+pub(crate) struct Utf8Carry {
+    pending: Vec<u8>,
+}
+
+impl Utf8Carry {
+    /// Decode `bytes` (after any held-back partial character), holding back an
+    /// incomplete character at the end.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let (valid, after) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(valid).expect("validated prefix"));
+                    match e.error_len() {
+                        // Invalid bytes: replace and carry on.
+                        Some(n) => {
+                            out.push('\u{fffd}');
+                            rest = &after[n..];
+                        }
+                        // An incomplete character at the end: keep it for later.
+                        None => {
+                            rest = after;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending = rest.to_vec();
+        out
+    }
+
+    /// End of stream: a held-back partial character is invalid → U+FFFD.
+    pub(crate) fn finish(&mut self) -> String {
+        let out = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        out
+    }
 }
 
 /// If `cmd` is a recognised search, return the shell command to run for it
@@ -310,17 +369,26 @@ pub(crate) fn mise_on_path() -> bool {
         .unwrap_or(false)
 }
 
-/// Recognise a `cd` command and resolve its target against `cwd`, so the console
-/// can navigate the browser instead of running a subprocess. Returns `None` for
-/// anything that isn't a `cd`.
+/// Recognise a plain `cd` — bare, or with exactly one literal word (unquoted with
+/// optional backslash escapes, or wholly '…'/"…" quoted) — and resolve its target
+/// against `cwd`, so the console can navigate the browser instead of running a
+/// subprocess. Returns `None` for anything else, which then runs in `sh` as typed:
+/// a compound line (`cd build && make`), several words, expansions (`$HOME`,
+/// globs, `~user`), `cd -` and options.
 pub(crate) fn parse_cd(cmd: &str, cwd: &Path) -> Option<PathBuf> {
     let cmd = cmd.trim();
-    let arg = if cmd == "cd" {
+    let rest = cmd.strip_prefix("cd")?;
+    if rest.is_empty() {
         return Some(glib::home_dir());
-    } else {
-        cmd.strip_prefix("cd ")?.trim()
-    };
-    let arg = arg.trim_matches(|c| c == '\'' || c == '"');
+    }
+    if !rest.starts_with([' ', '\t']) {
+        return None; // `cdrom`, `cd;…`
+    }
+    let arg = cd_word(rest.trim())?;
+    if arg.starts_with('-') || (arg.starts_with('~') && arg != "~" && !arg.starts_with("~/")) {
+        return None;
+    }
+    let arg = arg.as_str();
     let target = if arg == "~" {
         glib::home_dir()
     } else if let Some(rest) = arg.strip_prefix("~/") {
@@ -335,6 +403,30 @@ pub(crate) fn parse_cd(cmd: &str, cwd: &Path) -> Option<PathBuf> {
     Some(target.canonicalize().unwrap_or(target))
 }
 
+/// `word` as one literal shell word, or `None` if it is several words or holds
+/// anything the shell would expand or treat as syntax. A leading bare `~` is kept
+/// for the caller to resolve.
+fn cd_word(word: &str) -> Option<String> {
+    for q in ['\'', '"'] {
+        if let Some(inner) = word.strip_prefix(q) {
+            let inner = inner.strip_suffix(q)?;
+            let special: &[char] = if q == '"' { &['"', '$', '`', '\\'] } else { &['\''] };
+            return (!inner.contains(special)).then(|| inner.to_string());
+        }
+    }
+    let mut out = String::new();
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next()?),
+            ' ' | '\t' | '\n' | '\'' | '"' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '('
+            | ')' | '*' | '?' | '[' | ']' | '{' | '}' | '#' | '!' => return None,
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +438,72 @@ mod tests {
         assert!(parse_cd("grep cd foo", Path::new("/tmp")).is_none());
         assert!(parse_cd("cd", Path::new("/tmp")).is_some());
         assert!(parse_cd("cd ..", Path::new("/tmp")).is_some());
+    }
+
+    #[test]
+    fn cd_with_more_than_one_word_runs_in_sh() {
+        assert_eq!(parse_cd("cd build && make", Path::new("/tmp")), None);
+    }
+
+    #[test]
+    fn stream_read_keeps_a_char_split_across_reads() {
+        // `read_stream_capped` reads 8192 bytes at a time; put a 2-byte `é` across
+        // the first boundary.
+        let mut data = vec![b'a'; 8191];
+        data.extend_from_slice("é".as_bytes());
+        let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
+        let (text, truncated) = glib::MainContext::new()
+            .block_on(read_stream_capped(Some(stream.upcast()), 1 << 20));
+        assert!(!truncated);
+        let tail: String = text.chars().rev().take(2).collect();
+        assert!(text.ends_with('é') && !text.contains('\u{fffd}'), "tail: {tail:?}");
+        assert_eq!(text.len(), 8193);
+    }
+
+    #[test]
+    fn stream_read_cap_cuts_at_a_char_boundary() {
+        let data = "é".repeat(10_000).into_bytes(); // 20 000 bytes
+        let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(data));
+        let (text, truncated) =
+            glib::MainContext::new().block_on(read_stream_capped(Some(stream.upcast()), 8193));
+        assert!(truncated);
+        assert!(!text.contains('\u{fffd}'));
+        assert!(text.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn utf8_carry_joins_split_chars() {
+        let bytes = "aé€😀b".as_bytes();
+        // Every split point, including mid-char ones, decodes to the same text.
+        for cut in 0..=bytes.len() {
+            let mut carry = Utf8Carry::default();
+            let mut out = carry.push(&bytes[..cut]);
+            out.push_str(&carry.push(&bytes[cut..]));
+            out.push_str(&carry.finish());
+            assert_eq!(out, "aé€😀b", "cut at {cut}");
+        }
+        // Invalid bytes still become U+FFFD, and a dangling lead byte at the end
+        // is flushed by `finish`.
+        let mut carry = Utf8Carry::default();
+        assert_eq!(carry.push(b"a\xffb\xe2\x82"), "a\u{fffd}b");
+        assert_eq!(carry.finish(), "\u{fffd}");
+    }
+
+    #[test]
+    fn cd_takes_one_plain_word() {
+        let cwd = Path::new("/tmp");
+        assert_eq!(parse_cd("cd a; ls", cwd), None);
+        assert_eq!(parse_cd("cd a b", cwd), None);
+        assert_eq!(parse_cd("cd $HOME", cwd), None);
+        assert_eq!(parse_cd("cd -", cwd), None);
+        assert_eq!(parse_cd("cd ~other", cwd), None);
+        assert_eq!(parse_cd("cd \"a\"b", cwd), None);
+        assert_eq!(parse_cd("cd\tnope-dir", cwd), Some(PathBuf::from("/tmp/nope-dir")));
+        assert_eq!(parse_cd("cd 'my dir'", cwd), Some(PathBuf::from("/tmp/my dir")));
+        assert_eq!(parse_cd("cd \"my dir\"", cwd), Some(PathBuf::from("/tmp/my dir")));
+        assert_eq!(parse_cd("cd my\\ dir", cwd), Some(PathBuf::from("/tmp/my dir")));
+        assert_eq!(parse_cd("cd ~", cwd), Some(glib::home_dir()));
+        assert_eq!(parse_cd("cdrom", cwd), None);
     }
 
     #[test]
