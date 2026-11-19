@@ -374,8 +374,8 @@ impl FactoryComponent for Column {
         // the built-in monitor missed. WATCH_MOVES so a rename-into-place fires too.
         // Content and attribute changes are ignored: they can't change the count, and
         // a file being appended to (a log) would otherwise keep a check running every
-        // `RECONCILE_DELAY_MS`. Best-effort — `None` if monitoring fails (then we
-        // simply behave as before, relying on the built-in monitor).
+        // `RECONCILE_DELAY_MS`. Best-effort — `None` if monitoring fails (then the
+        // built-in monitor alone applies).
         let dir_monitor = init
             .dir
             .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
@@ -662,8 +662,12 @@ impl FactoryComponent for Column {
                             let timer2 = timer.clone();
                             let sender2 = sender.clone();
                             let selection = selection.clone();
+                            // Wait out the system double-click time, so a double-
+                            // click (open) always cancels it first.
+                            let delay = gtk::Settings::default()
+                                .map_or(400, |s| s.gtk_double_click_time().max(1) as u64);
                             let id = gtk::glib::timeout_add_local_once(
-                                Duration::from_millis(400),
+                                Duration::from_millis(delay),
                                 move || {
                                     timer2.borrow_mut().take();
                                     if selection.selection().size() == 1
@@ -1578,6 +1582,15 @@ impl FactoryComponent for Column {
         }
         self.directory_list.set_monitored(false);
         self.directory_list.set_file(None::<&gio::File>);
+        // A context menu still open (or closed but not yet unparented) is a child of
+        // the list view; detach it now, while the list view exists.
+        let mut child = widgets.list_view.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.is::<gtk::Popover>() {
+                widget.unparent();
+            }
+        }
         widgets.list_view.set_model(None::<&gtk::SelectionModel>);
         widgets.list_view.set_factory(None::<&gtk::ListItemFactory>);
         self.rows.borrow_mut().clear();
@@ -1794,15 +1807,21 @@ fn menu_popover(content: &gtk::Box) -> gtk::Popover {
     pop
 }
 
-/// A left-aligned flat menu button that runs `on_click`, then closes its menu
-/// (and any parent menu).
+/// A left-aligned flat button, styled as a menu item.
 #[cfg(feature = "console")]
-fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
+fn flat_menu_item(label: &str) -> gtk::Button {
     let b = gtk::Button::with_label(label);
     b.add_css_class("flat");
     if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
         lbl.set_xalign(0.0);
     }
+    b
+}
+
+/// A menu item that runs `on_click`, then closes its menu (and any parent menu).
+#[cfg(feature = "console")]
+fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
+    let b = flat_menu_item(label);
     b.connect_clicked(move |btn| {
         on_click();
         popdown_menu(btn);
@@ -1849,11 +1868,7 @@ fn build_context_menu(
         }));
 
         // Not a `menu_button`: choosing it opens a submenu rather than closing the menu.
-        let open_with = gtk::Button::with_label("Open With…");
-        open_with.add_css_class("flat");
-        if let Some(lbl) = open_with.child().and_downcast::<gtk::Label>() {
-            lbl.set_xalign(0.0);
-        }
+        let open_with = flat_menu_item("Open With…");
         open_with.connect_clicked(move |btn| {
             // Sniff the content type asynchronously, then list the apps for it in a
             // child popover; each launches the file.
@@ -2034,12 +2049,7 @@ fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<Pa
 /// path only — a desired re-apply or a spring-load open, never per-frame.
 fn select_path(selection: &gtk::MultiSelection, want: &Path) -> bool {
     for i in 0..selection.n_items() {
-        let path = selection
-            .item(i)
-            .and_downcast::<gio::FileInfo>()
-            .and_then(|info| crate::util::file_of(&info))
-            .and_then(|file| file.path());
-        if path.as_deref() == Some(want) {
+        if path_at(selection, i).as_deref() == Some(want) {
             selection.select_item(i, true);
             return true;
         }
@@ -2047,16 +2057,21 @@ fn select_path(selection: &gtk::MultiSelection, want: &Path) -> bool {
     false
 }
 
+/// The path of the model row at `pos`.
+fn path_at(selection: &gtk::MultiSelection, pos: u32) -> Option<PathBuf> {
+    selection
+        .item(pos)
+        .and_downcast::<gio::FileInfo>()
+        .and_then(|info| crate::util::file_of(&info))
+        .and_then(|file| file.path())
+}
+
 fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
     let set = selection.selection();
     if set.size() == 0 {
         return None;
     }
-    selection
-        .item(set.nth(0))
-        .and_downcast::<gio::FileInfo>()
-        .and_then(|info| crate::util::file_of(&info))
-        .and_then(|file| file.path())
+    path_at(selection, set.nth(0))
 }
 
 /// Scroll the first selected row into view, if there is one — a no-op on an empty or
@@ -2130,13 +2145,7 @@ fn drop_action() -> gtk::gdk::DragAction {
 fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
     let set = selection.selection();
     (0..set.size())
-        .filter_map(|i| {
-            selection
-                .item(set.nth(i as u32))
-                .and_downcast::<gio::FileInfo>()
-                .and_then(|info| crate::util::file_of(&info))
-                .and_then(|file| file.path())
-        })
+        .filter_map(|i| path_at(selection, set.nth(i as u32)))
         .collect()
 }
 
@@ -2223,9 +2232,9 @@ fn ext_of(name: &str) -> String {
 
 /// The column's row order: folders before files in every mode, then the `mode`'s
 /// key, then the case-insensitive name as tiebreaker. Built from GTK's key-based
-/// sorters, so each row's key (casefolded name, extension, timestamp, size) is
-/// computed once per sort instead of being re-derived — four string allocations —
-/// in every comparison. A mode change installs a fresh sorter (`Resort`).
+/// sorters, so each row's keys (folder flag, casefolded name, extension,
+/// timestamp, size) are computed once per item and compared without calling back
+/// into Rust. A mode change installs a fresh sorter (`Resort`).
 fn file_sorter(mode: SortMode) -> gtk::MultiSorter {
     let sorter = gtk::MultiSorter::new();
     // Folders first (`true` sorts above `false` descending).
