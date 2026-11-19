@@ -102,7 +102,7 @@ pub struct ColumnInit {
     pub clipboard_held: Rc<Cell<bool>>,
     /// Shared search hits (badges + match highlight); empty when no search.
     pub search: SharedSearch,
-    /// Shared sort mode — the column's sorter reads it, and a `Resort` re-applies it.
+    /// Shared sort mode — the column sorts by it, and a `Resort` re-sorts by its new value.
     pub sort_mode: Rc<Cell<SortMode>>,
     /// The width this column opens at (see `App::default_col_width`). Sticky: only
     /// a manual drag/double-click on the handle changes it afterward.
@@ -122,11 +122,15 @@ enum SelectionCause {
 pub struct Column {
     selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
-    /// The row comparator (reads the shared `SortMode`); a `Resort` calls
-    /// `changed()` on it so the switch re-sorts every column in place. (The switch is
-    /// console-only; the sorter still sorts by the default in other builds.)
+    /// The sorted model (under the selection); a `Resort` gives it a fresh
+    /// [`file_sorter`] for the shared `sort_mode`, re-sorting the column in place.
+    /// (The switch is console-only; other builds always sort by name.)
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
-    sorter: gtk::Sorter,
+    sort_model: gtk::SortListModel,
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    sort_mode: Rc<Cell<SortMode>>,
+    /// The hidden-files filter's output (under the sort) — the header tallies it.
+    filter_model: gtk::FilterListModel,
     /// The backing directory model (under the filter/sort/selection chain), kept so
     /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
     /// change (see `ReconcileIfStale`).
@@ -259,6 +263,11 @@ pub enum ColumnOutput {
         index: usize,
         file: gio::File,
         is_dir: bool,
+        /// The entry's size from its listing entry (bytes; following a working
+        /// symlink), so a consumer needn't query the file again. The app doesn't
+        /// read it yet (it queries the size itself).
+        #[allow(dead_code)]
+        size: u64,
     },
     /// More than one entry is selected (Ctrl/Shift) — a set to act on, not to
     /// descend into (DESIGN.md P6). Carries the count and total size so the
@@ -389,16 +398,20 @@ impl FactoryComponent for Column {
         });
         let filter_model =
             gtk::FilterListModel::new(Some(directory_list.clone()), Some(filter.clone()));
-        let sorter = file_sorter(init.sort_mode.clone());
-        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(sorter.clone()));
+        let sort_model = gtk::SortListModel::new(
+            Some(filter_model.clone()),
+            Some(file_sorter(init.sort_mode.get())),
+        );
         // Multi-selection so Ctrl/Shift-click can build a set; a plain click
         // still selects one (unselecting the rest) — see the selection handler.
-        let selection = gtk::MultiSelection::new(Some(sort_model));
+        let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
 
         Column {
             selection,
             filter,
-            sorter,
+            sort_model,
+            sort_mode: init.sort_mode,
+            filter_model,
             directory_list,
             _dir_monitor: dir_monitor,
             dir: init.dir.path().unwrap_or_default(),
@@ -674,6 +687,7 @@ impl FactoryComponent for Column {
                         index: index.current_index(),
                         file,
                         is_dir: true,
+                        size: info.size().max(0) as u64,
                     });
                 });
                 row.add_controller(click);
@@ -1231,32 +1245,29 @@ impl FactoryComponent for Column {
                         index: index.current_index(),
                         file,
                         is_dir,
+                        size: info.size().max(0) as u64,
                     });
                 });
         }
 
         // The list loads asynchronously and updates live (file monitor), firing
-        // items-changed in many bursts. Two reactions, each kept O(of the change):
+        // items-changed in bursts. Two reactions, each kept O(of the change):
         //
-        // - The **header** counts are maintained incrementally. The async load only
-        //   ever *appends* (removed == 0), so a burst adds its items' contributions
-        //   in O(added); the full O(n) recount runs only on a *removal* (a filter
-        //   toggle or a deletion — rare). Summed over the load that's O(n) total.
+        // - The **header** counts are maintained incrementally on the *filter* model,
+        //   below the sort. There a load batch is a pure append (removed == 0), so it
+        //   adds its items' contributions in O(added); the full O(n) recount runs
+        //   only on a *removal* (a filter toggle or a deletion — rare). Above the
+        //   sort, a batch reads as a re-sorted range (removed > 0), which would force
+        //   a full recount per batch.
         // - The **reselect** scan is O(n) worst case, so it stays coalesced into a
         //   single idle pass guarded by a flag: a burst schedules it once and the
         //   idle (lower priority than the load I/O) runs after the burst settles.
-        let seed = recount_header(&self.selection);
+        let seed = recount_header(&self.filter_model);
         widgets.header.set_text(&header_text(seed));
         {
             let header = widgets.header.clone();
-            let desired = self.desired.clone();
-            let cause = self.cause.clone();
-            // Weak: the list view holds the selection as its model, so a strong
-            // capture here (a handler *on* the selection) would be a cycle.
-            let list_view = widgets.list_view.downgrade();
-            let counts = Rc::new(Cell::new(seed));
-            let pending = Rc::new(Cell::new(false));
-            self.selection
+            let counts = Cell::new(seed);
+            self.filter_model
                 .connect_items_changed(move |model, pos, removed, added| {
                     let mut c = counts.get();
                     if removed > 0 {
@@ -1270,7 +1281,17 @@ impl FactoryComponent for Column {
                     }
                     counts.set(c);
                     header.set_text(&header_text(c));
-
+                });
+        }
+        {
+            let desired = self.desired.clone();
+            let cause = self.cause.clone();
+            // Weak: the list view holds the selection as its model, so a strong
+            // capture here (a handler *on* the selection) would be a cycle.
+            let list_view = widgets.list_view.downgrade();
+            let pending = Rc::new(Cell::new(false));
+            self.selection
+                .connect_items_changed(move |model, _, _, _| {
                     if pending.replace(true) {
                         return;
                     }
@@ -1412,7 +1433,8 @@ impl FactoryComponent for Column {
             }
             #[cfg(feature = "console")]
             ColumnInput::Resort => {
-                self.sorter.changed(gtk::SorterChange::Different);
+                self.sort_model
+                    .set_sorter(Some(&file_sorter(self.sort_mode.get())));
             }
             // Belt-and-suspenders for a *missed* file-monitor event: if the entry
             // count on disk differs from the model's, the monitor may have dropped a
@@ -2118,7 +2140,6 @@ fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Summarise a column's directory: folder/file counts and total file size.
 /// The search badge label of a row — the child after the lock image (see `setup`).
 /// Only the (console-only) `RefreshSearch` path looks it up after binding.
 #[cfg(feature = "console")]
@@ -2190,7 +2211,6 @@ fn header_text(c: HeaderCounts) -> String {
     )
 }
 
-/// Directories first, then case-insensitive by display name.
 /// The lowercased extension of a filename (empty when there's none) — the key for
 /// `SortMode::Type`.
 fn ext_of(name: &str) -> String {
@@ -2201,41 +2221,58 @@ fn ext_of(name: &str) -> String {
         .to_lowercase()
 }
 
-/// The column's row comparator. Folders always precede files (every mode); among
-/// peers, the shared `mode` picks the key — so re-sorting on a mode change is just
-/// `sorter.changed()` (the closure reads the new `mode`).
-fn file_sorter(mode: Rc<Cell<SortMode>>) -> gtk::Sorter {
-    gtk::CustomSorter::new(move |a, b| {
-        let a = a.downcast_ref::<gio::FileInfo>().unwrap();
-        let b = b.downcast_ref::<gio::FileInfo>().unwrap();
-        // Folders first, in every mode.
-        match (crate::util::is_dir(a), crate::util::is_dir(b)) {
-            (true, false) => return gtk::Ordering::Smaller,
-            (false, true) => return gtk::Ordering::Larger,
-            _ => {}
-        }
-        // Name is the key for `Name` and the tiebreaker for the others.
-        let by_name = || {
-            a.display_name()
-                .to_lowercase()
-                .cmp(&b.display_name().to_lowercase())
-        };
-        let ord = match mode.get() {
-            SortMode::Name => by_name(),
-            SortMode::Type => ext_of(&a.display_name())
-                .cmp(&ext_of(&b.display_name()))
-                .then_with(by_name),
-            // Newest first.
-            SortMode::Date => b
-                .attribute_uint64("time::modified")
-                .cmp(&a.attribute_uint64("time::modified"))
-                .then_with(by_name),
-            // Largest first.
-            SortMode::Size => b.size().cmp(&a.size()).then_with(by_name),
-        };
-        ord.into()
+/// The column's row order: folders before files in every mode, then the `mode`'s
+/// key, then the case-insensitive name as tiebreaker. Built from GTK's key-based
+/// sorters, so each row's key (casefolded name, extension, timestamp, size) is
+/// computed once per sort instead of being re-derived — four string allocations —
+/// in every comparison. A mode change installs a fresh sorter (`Resort`).
+fn file_sorter(mode: SortMode) -> gtk::MultiSorter {
+    let sorter = gtk::MultiSorter::new();
+    // Folders first (`true` sorts above `false` descending).
+    sorter.append(numeric_sorter_desc(crate::util::is_dir));
+    match mode {
+        SortMode::Name => {}
+        SortMode::Type => sorter.append(string_sorter(|info| ext_of(&info.display_name()))),
+        // Newest first.
+        SortMode::Date => sorter.append(numeric_sorter_desc(|info| {
+            info.attribute_uint64("time::modified")
+        })),
+        // Largest first.
+        SortMode::Size => sorter.append(numeric_sorter_desc(|info| info.size())),
+    }
+    // The name: the key for `Name`, the tiebreaker for the others. Casefolded and
+    // compared bytewise (no locale collation), matching a lowercase comparison.
+    sorter.append(string_sorter(|info| info.display_name().to_string()));
+    sorter
+}
+
+/// An expression evaluating `f` on a listing row's `FileInfo`.
+fn info_expression<T: gtk::glib::value::ValueType>(
+    f: impl Fn(&gio::FileInfo) -> T + 'static,
+) -> gtk::ClosureExpression {
+    gtk::ClosureExpression::with_callback(gtk::Expression::NONE, move |args| {
+        let info = args[0]
+            .get::<gio::FileInfo>()
+            .expect("sorted items are FileInfos");
+        f(&info)
     })
-    .upcast()
+}
+
+/// A case-insensitive, non-collating string sorter over `key`.
+fn string_sorter(key: impl Fn(&gio::FileInfo) -> String + 'static) -> gtk::StringSorter {
+    let sorter = gtk::StringSorter::new(Some(info_expression(key)));
+    sorter.set_ignore_case(true);
+    sorter.set_collation(gtk::Collation::None);
+    sorter
+}
+
+/// A numeric sorter over `key`, largest first.
+fn numeric_sorter_desc<T: gtk::glib::value::ValueType>(
+    key: impl Fn(&gio::FileInfo) -> T + 'static,
+) -> gtk::NumericSorter {
+    let sorter = gtk::NumericSorter::new(Some(info_expression(key)));
+    sorter.set_sort_order(gtk::SortType::Descending);
+    sorter
 }
 
 #[cfg(test)]

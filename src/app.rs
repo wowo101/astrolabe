@@ -1337,6 +1337,7 @@ impl SimpleComponent for App {
                     index,
                     file,
                     is_dir,
+                    ..
                 } => AppMsg::ColumnSelected {
                     index,
                     file,
