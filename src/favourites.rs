@@ -93,9 +93,11 @@ fn from_file(read: std::io::Result<String>) -> Vec<Favourite> {
 
 /// Persist `favs` (best-effort: a failure is logged, not fatal — favourites are a
 /// convenience). Written to a temporary file and renamed into place, so a crash
-/// mid-write can't leave a truncated list.
+/// mid-write can't leave a truncated list. A symlinked file (a dotfiles manager's
+/// link) is resolved first, so the link survives and its target is updated.
 pub fn save(favs: &[Favourite]) {
     let path = config_path();
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
     let tmp = path.with_extension("tmp");
     let result = path
         .parent()
@@ -162,7 +164,8 @@ fn escape(bytes: &[u8]) -> String {
 }
 
 /// Reverse [`escape`]. A backslash not starting a known escape is kept as is, so
-/// a line with no escapes at all reads back verbatim.
+/// an unescaped line reads back verbatim unless it happens to contain one of the
+/// escape sequences.
 fn unescape(field: &str) -> Vec<u8> {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -175,6 +178,7 @@ fn unescape(field: &str) -> Vec<u8> {
             (b'\\', Some(b'r')) => Some((b'\r', 2)),
             (b'\\', Some(b'x')) => field
                 .get(i + 2..i + 4)
+                .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
                 .map(|b| (b, 4)),
             _ => None,
@@ -226,6 +230,9 @@ mod tests {
     fn reads_unescaped_lines() {
         let f = parse_line("user-home-symbolic\tHome\t/home/me").unwrap();
         assert_eq!(f, fav("user-home-symbolic", "Home", PathBuf::from("/home/me")));
+        // Backslashes outside an escape sequence are literal.
+        assert_eq!(unescape(r"a\qb\x+f\xZ\"), br"a\qb\x+f\xZ\".to_vec());
+        assert_eq!(unescape(r"\x41\\"), b"A\\".to_vec());
     }
 
     #[test]
