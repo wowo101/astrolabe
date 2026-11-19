@@ -15,14 +15,20 @@
 //!
 //! **Rendering is GPU-composited.** During a transition each layer's squarified
 //! layout is *constant* — only a uniform affine transform and a global opacity
-//! change per frame. So we render each layer **once** into a cached `gsk`
-//! render node (via this widget's `snapshot`) and per frame only push a transform
-//! plus opacity around the cached node. Static (non-animating) frames likewise
-//! cache the cell layer as a render node (`base_cache`) and, on hover, composite
-//! it and redraw only the one hovered cell — so hovering a large directory doesn't
-//! re-run cairo over every cell. Driven by `adw::TimedAnimation`.
+//! change per frame. So each layer is rasterised **once** into a GPU
+//! `gdk::Texture` (`gsk::Renderer::render_texture`, text-free) and per frame this
+//! widget's `snapshot` only pushes a transform plus opacity around the two
+//! textures. Static (non-animating) frames cache the cell layer as a render node
+//! (`base_cache`) and, on hover, composite it and redraw only the one hovered cell
+//! — so hovering a large directory doesn't re-run cairo over every cell. Driven by
+//! `adw::TimedAnimation`.
 //!
-//! Directory sizes are cached so re-walking as you navigate stays cheap.
+//! **Sizing never blocks the main thread.** The framed directory is read on a
+//! worker (`scan_dir`); child directories whose recursive size isn't cached are
+//! walked on one worker thread (`Walker`: allocated size, one filesystem,
+//! hard links once), the map refining in ~100 ms batches. Totals are cached per
+//! directory (LRU-bounded) and revalidated by inode + mtime; `Treemap::invalidate`
+//! drops the ones a mutation made stale.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -50,7 +56,7 @@ const ZOOM_MS: u32 = 200;
 /// `show_computing` — so eviction can't drop a cell mid-walk). ~2^18 ≈ 260k dirs.
 const SIZE_CACHE_CAP: usize = 1 << 18;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Node {
     name: String,
     path: PathBuf,
@@ -264,7 +270,12 @@ impl MapArea {
         *self.imp().base_cache.borrow_mut() = None;
     }
 
+    /// Replace the level's cells. An unchanged level (a re-entrant refresh of the
+    /// same directory) keeps the cached layout and base layer — no re-render.
     fn set_nodes(&self, nodes: Vec<Node>) {
+        if *self.imp().nodes.borrow() == nodes {
+            return;
+        }
         *self.imp().nodes.borrow_mut() = nodes;
         *self.imp().layout_cache.borrow_mut() = None; // nodes changed → relayout
         self.invalidate_base();
@@ -367,7 +378,13 @@ impl MapArea {
     }
 }
 
+/// The treemap component. A cheap handle onto shared state, so the off-thread
+/// scan and walk can hand their results back to it on the main loop.
 pub struct Treemap {
+    inner: Rc<Inner>,
+}
+
+struct Inner {
     /// The drawing area and its seam header — handed to the app via `take_parts`
     /// (the header goes in the always-visible seam bar, the area in the collapsible
     /// pane). The component drives them directly.
@@ -377,30 +394,31 @@ pub struct Treemap {
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Reusable driver for the zoom (replayed per transition).
     animation: adw::TimedAnimation,
-    /// Recursive size per directory, **LRU-bounded** (`SIZE_CACHE_CAP`) so an unbounded
-    /// walk of a huge tree can't grow it without limit. Reads (rendering a level) and
-    /// writes (a completed subtree) both refresh recency, so the directories around
-    /// where you're navigating stay cached.
-    sizes: Rc<RefCell<LruCache<PathBuf, u64>>>,
-    /// Per-directory **direct `(files, subdirs)` count** (the cell's "N files · M
-    /// folders" label), memoised so repeated shows / revisits don't re-scan.
-    /// Populated lazily in [`fill_counts`].
-    counts: Rc<RefCell<HashMap<PathBuf, (usize, usize)>>>,
-    /// Bumped on every `show`; a background sizing job whose generation no longer
-    /// matches has been superseded — its result is discarded and its (now unbounded)
-    /// walk is cancelled mid-flight. An atomic so the worker thread can see the bump.
+    /// Recursive size and direct entry counts per directory, **LRU-bounded**
+    /// (`SIZE_CACHE_CAP`) so an unbounded walk of a huge tree can't grow it without
+    /// limit. Reads (rendering a level) and writes (a completed subtree) both
+    /// refresh recency, so the directories around where you're navigating stay
+    /// cached. An entry is used only while the directory's inode and mtime still
+    /// match (see [`DirInfo::matches`]); [`Treemap::invalidate`] drops the totals a
+    /// mutation made stale.
+    sizes: RefCell<LruCache<PathBuf, DirInfo>>,
+    /// Bumped on every new frame; a background scan or walk whose generation no
+    /// longer matches has been superseded — its result is discarded and its walk is
+    /// cancelled mid-flight. An atomic so the worker thread can see the bump.
     generation: Arc<AtomicU64>,
-    /// The directory currently being sized off-thread — so a re-entrant `show` for the
-    /// same dir doesn't spawn a second walk. Distinct from the widget's `computing`
-    /// badge flag (`MapArea::set_computing`): this is *which dir*, that is *show the
-    /// badge*; they're set and cleared together but named apart so they can't be
-    /// confused at a call site.
-    sizing: Rc<RefCell<Option<PathBuf>>>,
+    /// Bumped by every [`Treemap::invalidate`]; a walk that started under an older
+    /// epoch may have read the tree before the mutation, so its totals aren't cached.
+    epoch: Cell<u64>,
+    /// The directory currently being scanned or sized off-thread — so a re-entrant
+    /// `show` for the same dir doesn't start over. Distinct from the widget's
+    /// `computing` badge flag (`MapArea::set_computing`): this is *which dir*, that
+    /// is *show the badge*.
+    pending: RefCell<Option<PathBuf>>,
     /// The seam header is **pinned** to a file/selection subject (name + size/count)
     /// rather than the framed directory — set when a file or multi-selection is the
     /// current subject, so the dir-tracking writes (`frame_label`, `show`, and the
-    /// async `du` completion) don't clobber it. Cleared by [`unpin_header`].
-    pinned: Rc<Cell<bool>>,
+    /// async `du` completion) don't clobber it. Cleared by [`Treemap::unpin_header`].
+    pinned: Cell<bool>,
 }
 
 impl Treemap {
@@ -537,75 +555,83 @@ impl Treemap {
         // `header` and `area` aren't wrapped in a container here — the app hosts them
         // (header in the seam bar, area in the collapsible pane) via `take_parts`.
         Treemap {
-            area,
-            header,
-            current,
-            animation,
-            sizes: Rc::new(RefCell::new(LruCache::new(
-                NonZeroUsize::new(SIZE_CACHE_CAP).expect("cap is non-zero"),
-            ))),
-            counts: Rc::new(RefCell::new(HashMap::new())),
-            generation: Arc::new(AtomicU64::new(0)),
-            sizing: Rc::new(RefCell::new(None)),
-            pinned: Rc::new(Cell::new(false)),
+            inner: Rc::new(Inner {
+                area,
+                header,
+                current,
+                animation,
+                sizes: RefCell::new(LruCache::new(
+                    NonZeroUsize::new(SIZE_CACHE_CAP).expect("cap is non-zero"),
+                )),
+                generation: Arc::new(AtomicU64::new(0)),
+                epoch: Cell::new(0),
+                pending: RefCell::new(None),
+                pinned: Cell::new(false),
+            }),
         }
     }
 
     /// Pin the seam header to a **single file** subject — its name + size — so the bar
     /// headers the preview (and reads as a status line when collapsed) instead of the
-    /// framed directory. Suppresses the dir-tracking writes until [`unpin_header`].
+    /// framed directory. Suppresses the dir-tracking writes until [`unpin_header`](Self::unpin_header).
     pub fn set_header_file(&self, name: &str, size: u64) {
-        self.pinned.set(true);
-        set_header_markup(&self.header, name, &crate::util::format_size(size));
+        self.inner.pinned.set(true);
+        set_header_markup(&self.inner.header, name, &crate::util::format_size(size));
     }
 
     /// Pin the seam header to a **multi-selection** subject — "N items" + total size.
     pub fn set_header_summary(&self, count: usize, total: u64) {
-        self.pinned.set(true);
+        self.inner.pinned.set(true);
         let items = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
-        set_header_markup(&self.header, &items, &crate::util::format_size(total));
+        set_header_markup(&self.inner.header, &items, &crate::util::format_size(total));
     }
 
     /// Release the header back to tracking the framed directory (the map is the subject
     /// again — a directory selection or a deselect). The next dir write repaints it.
     pub fn unpin_header(&self) {
-        self.pinned.set(false);
+        self.inner.pinned.set(false);
     }
 
     /// Hand out the header label and the map area, so the app can host the **header
     /// in an always-visible seam bar** (with the collapse toggle) and the **area in
-    /// the collapsible pane**. The component keeps driving them via
-    /// `self.header`/`self.area`. Call once, at layout time.
+    /// the collapsible pane**. The component keeps driving them. Call once, at
+    /// layout time.
     pub fn take_parts(&self) -> (gtk::Label, gtk::Widget) {
-        (self.header.clone(), self.area.clone().upcast())
+        (self.inner.header.clone(), self.inner.area.clone().upcast())
     }
 
     /// Update just the seam header (name + cached size if known) without laying out
     /// the area — used while the map is collapsed, so the chrome still tracks the
-    /// current directory.
+    /// current directory. The directory is read off the main thread; the header
+    /// updates when that returns.
     pub fn frame_label(&self, dir: &Path) {
+        let inner = &self.inner;
         // Framing a *different* directory (a collapsed-map navigation) supersedes any
         // in-flight walk — its refine loop would otherwise keep overwriting this seam
         // header with the old dir's name/size for the whole (now unbounded) walk.
         // Collapsing *on the same dir* leaves the walk running (re-expanding wants it).
-        if self.current.borrow().as_deref() != Some(dir) {
-            self.generation.fetch_add(1, Ordering::Relaxed);
-            *self.sizing.borrow_mut() = None;
-            self.area.set_computing(false);
+        if inner.current.borrow().as_deref() != Some(dir) {
+            inner.supersede();
         }
-        let (children, missing) = build_children(dir, &mut self.sizes.borrow_mut());
-        let total: u64 = children.iter().map(|n| n.size as u64).sum();
-        if !self.pinned.get() {
+        *inner.current.borrow_mut() = Some(dir.to_path_buf());
+        let gen = inner.generation.load(Ordering::Relaxed);
+        let this = inner.clone();
+        let dir = dir.to_path_buf();
+        scan_async(dir.clone(), move |scan| {
+            if this.generation.load(Ordering::Relaxed) != gen || this.pinned.get() {
+                return;
+            }
+            let (children, missing) = this.cells(&scan);
+            let total: u64 = children.iter().map(|n| n.size as u64).sum();
             // Collapsed header: sum the cached children — a lower bound (`~`) while any
             // are unsized, "…" when nothing is known yet.
-            write_running_header(&self.header, dir, total, !missing.is_empty());
-        }
-        *self.current.borrow_mut() = Some(dir.to_path_buf());
+            write_running_header(&this.header, &dir, total, !missing.is_empty());
+        });
     }
 
     /// Highlight the cell for `path` (driven by a hover in the browser).
     pub fn set_hover(&self, path: Option<PathBuf>) {
-        self.area.set_hover(path);
+        self.inner.area.set_hover(path);
     }
 
     /// Highlight a multi-selection set (the rest dims) with an overlay label;
@@ -614,47 +640,157 @@ impl Treemap {
         // A selection is a settled-state highlight: stop the zoom timeline too
         // (the MapArea drops the Anim, but the adw animation keeps ticking otherwise).
         if !paths.is_empty() {
-            self.animation.pause();
+            self.inner.animation.pause();
         }
-        self.area.set_selection(paths, overlay);
+        self.inner.area.set_selection(paths, overlay);
     }
 
-    /// Frame `dir` and show its children. If every child directory's recursive
-    /// size is already cached, render immediately (with the zoom animation for a
-    /// single-level move). Otherwise show "Computing…" and walk the missing sizes
-    /// **off the main thread**, rendering once they arrive.
+    /// Frame `dir` and show its children. The directory is read off the main
+    /// thread; then, if every child directory's recursive size is cached, the level
+    /// renders at once (with the zoom animation for a single-level move). Otherwise
+    /// the known cells show with a "Computing…" badge while a worker thread walks
+    /// the missing subtrees, the map refining in ~100 ms batches as they land.
     pub fn show(&self, dir: &Path) {
-        // Already walking exactly this dir: a re-entrant `show` (a single drill
-        // fires several) would otherwise bump the generation and restart the walk.
-        // Let the in-flight job keep refining.
-        if self.sizing.borrow().as_deref() == Some(dir) {
+        let inner = &self.inner;
+        // Already reading or walking exactly this dir: a re-entrant `show` (a single
+        // drill fires several) would otherwise restart it. Let it finish.
+        if inner.pending.borrow().as_deref() == Some(dir) {
             return;
         }
-        // Supersede any in-flight sizing job (we're showing something new): its
-        // worker sees the bump and cancels its walk, and its refine loop stops.
-        self.generation.fetch_add(1, Ordering::Relaxed);
-
-        let (mut children, missing) = build_children(dir, &mut self.sizes.borrow_mut());
-        if missing.is_empty() {
-            // Every size known; if none carries any bytes, show the (equal-area,
-            // hatched) structure rather than a misleading "Empty".
-            if children.is_empty() {
-                children = empty_placeholder_nodes(dir);
+        let gen = inner.supersede();
+        *inner.pending.borrow_mut() = Some(dir.to_path_buf());
+        let this = inner.clone();
+        let dir = dir.to_path_buf();
+        let started = std::time::Instant::now();
+        scan_async(dir.clone(), move |scan| {
+            if this.generation.load(Ordering::Relaxed) != gen {
+                return; // superseded while reading
             }
-            fill_counts(&mut children, &self.counts);
-            self.show_ready(dir, children);
-        } else {
-            self.show_computing(dir, children, missing);
+            tracing::debug!(
+                "treemap: read {} ({} entries) in {:.1} ms",
+                dir.display(),
+                scan.entries.len(),
+                started.elapsed().as_secs_f64() * 1e3
+            );
+            let (mut children, missing) = this.cells(&scan);
+            if missing.is_empty() {
+                // Every size known; if none carries any bytes, show the (equal-area,
+                // hatched) structure rather than a misleading "Empty".
+                if children.is_empty() {
+                    children = this.placeholder_nodes(&scan);
+                }
+                this.show_ready(&dir, children);
+            } else {
+                this.show_computing(dir, scan, children, missing, gen, started);
+            }
+        });
+    }
+
+    /// Drop cached totals made stale by a change in each of `dirs` (a directory
+    /// whose entries were created, removed, renamed or rewritten): the directory's
+    /// own total and every ancestor's. Pass a mutation's written directories (for a
+    /// typed command, its working directory). A child directory replaced or given
+    /// new entries is caught on the next read by its changed inode/mtime; a change
+    /// deeper inside an untouched child directory is not.
+    ///
+    /// Returns whether the framed directory is affected — then any walk for it is
+    /// cancelled, and the caller should re-show it (`show`/`frame_label`).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))] // only commands mutate
+    pub fn invalidate(&self, dirs: &[PathBuf]) -> bool {
+        let inner = &self.inner;
+        {
+            let mut sizes = inner.sizes.borrow_mut();
+            for dir in dirs {
+                for d in dir.ancestors() {
+                    sizes.pop(d);
+                }
+            }
         }
+        inner.epoch.set(inner.epoch.get() + 1);
+        let affected = inner
+            .current
+            .borrow()
+            .as_deref()
+            .is_some_and(|cur| dirs.iter().any(|d| d.starts_with(cur)));
+        if affected {
+            inner.supersede();
+        }
+        affected
+    }
+}
+
+impl Inner {
+    /// Start a new frame: bump the generation (superseding any in-flight scan or
+    /// walk) and drop the in-flight marker and badge. Returns the new generation.
+    fn supersede(&self) -> u64 {
+        let gen = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.pending.borrow_mut() = None;
+        self.area.set_computing(false);
+        gen
+    }
+
+    /// The cells `scan` yields from what's known now: files (sized from the scan)
+    /// and child directories whose cached size is still valid. Returns `(cells,
+    /// missing)` — `missing` are the child directories to walk. A child directory
+    /// on another filesystem (a mount point) is not a cell (see [`walk_sizes`]).
+    /// Zero-size entries are dropped (see [`Inner::placeholder_nodes`]).
+    fn cells(&self, scan: &Scan) -> (Vec<Node>, Vec<PathBuf>) {
+        let mut sizes = self.sizes.borrow_mut();
+        let mut nodes = Vec::new();
+        let mut missing = Vec::new();
+        for e in &scan.entries {
+            let (size, entry_counts) = match e.kind {
+                EntryKind::File => (e.size, None),
+                EntryKind::Mount => continue,
+                EntryKind::Dir => match sizes.get(&e.path) {
+                    Some(info) if info.matches(e) => (info.size, Some(info.counts())),
+                    _ => {
+                        missing.push(e.path.clone());
+                        continue;
+                    }
+                },
+            };
+            if size > 0 {
+                nodes.push(Node {
+                    name: e.name.clone(),
+                    path: e.path.clone(),
+                    is_dir: e.kind == EntryKind::Dir,
+                    size: size as f64,
+                    entry_counts,
+                });
+            }
+        }
+        (nodes, missing)
+    }
+
+    /// One placeholder cell per entry for a directory whose children carry **no**
+    /// disk usage — it holds only empty subfolders, zero-byte files and/or mount
+    /// points. `cells` drops every zero-size entry, so such a directory yields an
+    /// *empty* node list and would otherwise render the bare "Empty" text —
+    /// misreading a folder-of-folders as nothing. These cells (size 0) let the map
+    /// show the *structure* it can't size: laid out equal-area (see [`node_layout`])
+    /// and hatched (see [`draw_cell`]). Returns empty for a **genuinely** empty (or
+    /// unreadable) directory — the one case where the "Empty" placeholder is true.
+    fn placeholder_nodes(&self, scan: &Scan) -> Vec<Node> {
+        let sizes = self.sizes.borrow();
+        scan.entries
+            .iter()
+            .map(|e| Node {
+                name: e.name.clone(),
+                path: e.path.clone(),
+                is_dir: e.kind != EntryKind::File,
+                size: 0.0,
+                entry_counts: sizes.peek(&e.path).map(DirInfo::counts),
+            })
+            .collect()
     }
 
     /// Render `dir` with its (fully-sized) `children`, animating a single-level
     /// parent/child move from the previously-framed dir.
     fn show_ready(&self, dir: &Path, children: Vec<Node>) {
-        *self.sizing.borrow_mut() = None; // settled render, nothing in flight here
+        *self.pending.borrow_mut() = None; // settled render, nothing in flight here
         self.area.set_computing(false); // a fully-cached frame carries no badge
         let old_dir = self.current.borrow().clone();
-        let old_nodes = self.area.nodes_snapshot();
         let total: u64 = children.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
             write_header(&self.header, dir, Some(total), false);
@@ -663,7 +799,8 @@ impl Treemap {
         // Re-entrant / live-refresh call for the dir we already frame: a single
         // drill fires several selection updates (go_to *and* the column's
         // selection echo both refresh the map), so a later same-dir call must
-        // refresh the cells without clobbering an in-flight zoom.
+        // refresh the cells without clobbering an in-flight zoom. (`set_nodes`
+        // ignores an unchanged level, so a no-op refresh doesn't re-render.)
         if old_dir.as_deref() == Some(dir) {
             if self.area.imp().anim.borrow().is_none() {
                 self.area.set_nodes(children);
@@ -674,6 +811,7 @@ impl Treemap {
         // Classify the move against the previously-framed directory, and (if it's
         // a single-level zoom) build the transition's cached layer textures. Needs
         // the GSK renderer (available once realized) to rasterise to GPU textures.
+        let old_nodes = self.area.nodes_snapshot();
         let (w, h) = (self.area.width() as f64, self.area.height() as f64);
         let renderer = self.area.native().and_then(|n| n.renderer());
         let transition = match (&old_dir, renderer) {
@@ -700,21 +838,26 @@ impl Treemap {
     }
 
     /// Frame `dir` but some child-directory sizes aren't cached yet: show what's
-    /// already known immediately with a "Computing…" badge over it, then walk each
-    /// remaining child's subtree **fully** (no time budget) off the main thread,
-    /// **refining the map as each one lands** until every child is exact. `initial`
-    /// is the already-cached children (rendered now); `missing` is what to walk.
-    fn show_computing(&self, dir: &Path, mut initial: Vec<Node>, missing: Vec<PathBuf>) {
-        let gen = self.generation.load(Ordering::Relaxed);
-        let dir = dir.to_path_buf();
+    /// already known immediately with a "Computing…" badge over it, then walk the
+    /// `missing` children's subtrees **fully** (no time budget) on one worker
+    /// thread, **refining the map in ~100 ms batches** as they land until every
+    /// child is exact. `initial` is the already-known cells (rendered now).
+    fn show_computing(
+        self: &Rc<Self>,
+        dir: PathBuf,
+        scan: Scan,
+        initial: Vec<Node>,
+        missing: Vec<PathBuf>,
+        gen: u64,
+        started: std::time::Instant,
+    ) {
         *self.current.borrow_mut() = Some(dir.clone());
-        *self.sizing.borrow_mut() = Some(dir.clone());
 
-        // Render whatever is already cached right away (maybe nothing), badge on top.
-        // `nodes` is the growing render list — the refine loop appends each walked child
-        // to it directly rather than re-deriving from the cache, so the live map never
-        // depends on a cache entry surviving (LRU eviction only costs a future re-walk).
-        fill_counts(&mut initial, &self.counts);
+        // Render whatever is already known right away (maybe nothing), badge on top.
+        // `nodes` is the growing render list — each batch appends the walked
+        // children to it directly rather than re-deriving from the cache, so the
+        // live map never depends on a cache entry surviving (LRU eviction only costs
+        // a future re-walk).
         let seed_total: u64 = initial.iter().map(|n| n.size as u64).sum();
         if !self.pinned.get() {
             write_running_header(&self.header, &dir, seed_total, true);
@@ -723,89 +866,118 @@ impl Treemap {
         self.area.set_nodes(initial.clone());
         self.area.set_computing(true);
 
-        let mut nodes = initial;
-        let sizes = self.sizes.clone();
-        let counts = self.counts.clone();
-        let area = self.area.clone();
-        let header = self.header.clone();
-        let generation = self.generation.clone();
-        let sizing = self.sizing.clone();
-        let pinned = self.pinned.clone();
-        glib::spawn_future_local(async move {
-            let n = missing.len();
-            for (i, child) in missing.into_iter().enumerate() {
-                // A newer frame took over → stop refining and let its walk run.
-                if generation.load(Ordering::Relaxed) != gen {
-                    return;
-                }
-                let gen_worker = generation.clone();
-                let child_walk = child.clone();
-                // Walk this child's whole subtree off-thread (unbounded), but bail the
-                // moment a newer `show` supersedes us — an unbounded walk of a huge
-                // tree must not pin a worker thread after we've navigated away.
-                let (size, sub, done) = gio::spawn_blocking(move || {
-                    let mut sub = HashMap::new();
-                    let (size, done) = walk_sizes(&child_walk, &mut sub, &|| {
-                        gen_worker.load(Ordering::Relaxed) != gen
-                    });
-                    (size, sub, done)
-                })
-                .await
-                .unwrap_or((0, HashMap::new(), false));
+        // The walk: one worker thread for all the missing children, in order,
+        // sending each finished subtree back. It stops the moment a newer frame
+        // supersedes this one — an unbounded walk of a huge tree must not pin a
+        // thread after we've navigated away.
+        let (tx, rx) = std::sync::mpsc::channel::<Walked>();
+        {
+            let generation = self.generation.clone();
+            let dev = scan.dev;
+            let missing = missing.clone();
+            let spawned = std::thread::Builder::new()
+                .name("treemap-walk".into())
+                .spawn(move || {
+                    let cancelled = || generation.load(Ordering::Relaxed) != gen;
+                    for child in missing {
+                        if cancelled() {
+                            return;
+                        }
+                        let mut walker = Walker::new(dev, &cancelled);
+                        let info = walker.walk_root(&child);
+                        let walked = Walked { path: child, info, sub: walker.into_cacheable() };
+                        if tx.send(walked).is_err() {
+                            return;
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                // No thread → nothing will arrive; settle on what's known.
+                *self.pending.borrow_mut() = None;
+                self.area.set_computing(false);
+                return;
+            }
+        }
 
-                // Cache the fully-walked subtree (LRU-bounded) even if we've been
-                // superseded since — it spares the next visit a re-walk. walk_sizes only
-                // records *complete* subtrees, so this never caches a partial total.
-                {
-                    let mut cache = sizes.borrow_mut();
-                    for (path, total) in sub {
-                        cache.put(path, total);
+        let epoch = self.epoch.get();
+        let mut nodes = initial;
+        let mut remaining = missing.len();
+        let this = self.clone();
+        glib::timeout_add_local(REFINE_BATCH, move || {
+            if this.generation.load(Ordering::Relaxed) != gen {
+                return glib::ControlFlow::Break; // superseded — a newer frame owns the render
+            }
+            let mut landed = false;
+            let mut settled = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(walked) => {
+                        landed = true;
+                        remaining -= 1;
+                        // Cache the fully-walked subtree (LRU-bounded) unless the tree
+                        // changed since the walk began. Only complete, exact totals are
+                        // offered (see `Walker::into_cacheable`).
+                        if this.epoch.get() == epoch {
+                            let mut cache = this.sizes.borrow_mut();
+                            for (path, info) in walked.sub {
+                                cache.put(path, info);
+                            }
+                        }
+                        // A zero-byte subtree is dropped, matching `cells`.
+                        match walked.info {
+                            Some(info) if info.size > 0 => nodes.push(Node {
+                                name: name_of(&walked.path),
+                                path: walked.path,
+                                is_dir: true,
+                                size: info.size as f64,
+                                entry_counts: Some(info.counts()),
+                            }),
+                            Some(_) => {}
+                            // Not superseded yet incomplete → the walk failed; settle
+                            // on what's known rather than leave the badge stuck.
+                            None => settled = true,
+                        }
+                        if remaining == 0 {
+                            settled = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    // The worker ended without sending everything (it panicked).
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        settled = true;
+                        break;
                     }
                 }
-                if generation.load(Ordering::Relaxed) != gen {
-                    return; // superseded — a newer frame owns the badge/render
-                }
-                if !done {
-                    // Not superseded yet the walk didn't finish → the worker failed
-                    // (a `spawn_blocking` join error). We still own this frame, so clear
-                    // the badge rather than leave it stuck; the dir stays re-walkable.
-                    *sizing.borrow_mut() = None;
-                    area.set_computing(false);
-                    return;
-                }
-
-                // Refine: append the just-finished child (a zero-byte subtree is dropped,
-                // matching `build_children`) and re-render from our own node list. The
-                // last child completes the walk → exact total, badge off.
-                if size > 0 {
-                    let mut node = Node {
-                        name: name_of(&child),
-                        path: child,
-                        is_dir: true,
-                        size: size as f64,
-                        entry_counts: None,
-                    };
-                    fill_counts(std::slice::from_mut(&mut node), &counts);
-                    nodes.push(node);
-                }
-                let last = i + 1 == n;
-                if last && nodes.is_empty() {
-                    // The whole directory settled with no disk usage — only empty
-                    // folders / zero-byte files. Show that structure (equal-area,
-                    // hatched) rather than "Empty".
-                    nodes = empty_placeholder_nodes(&dir);
-                    fill_counts(&mut nodes, &counts);
-                }
-                let total: u64 = nodes.iter().map(|node| node.size as u64).sum();
-                if !pinned.get() {
-                    write_running_header(&header, &dir, total, !last);
-                }
-                area.set_nodes(nodes.clone());
-                if last {
-                    *sizing.borrow_mut() = None;
-                    area.set_computing(false);
+                if settled {
+                    break;
                 }
             }
+            if !landed && !settled {
+                return glib::ControlFlow::Continue;
+            }
+            if settled && nodes.is_empty() {
+                // The whole directory settled with no disk usage — only empty
+                // folders / zero-byte files. Show that structure (equal-area,
+                // hatched) rather than "Empty".
+                nodes = this.placeholder_nodes(&scan);
+            }
+            let total: u64 = nodes.iter().map(|node| node.size as u64).sum();
+            if !this.pinned.get() {
+                write_running_header(&this.header, &dir, total, !settled);
+            }
+            this.area.set_nodes(nodes.clone());
+            if settled {
+                *this.pending.borrow_mut() = None;
+                this.area.set_computing(false);
+                tracing::debug!(
+                    "treemap: settled {} ({} walked) in {:.0} ms",
+                    dir.display(),
+                    missing.len(),
+                    started.elapsed().as_secs_f64() * 1e3
+                );
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
         });
     }
 }
@@ -843,38 +1015,6 @@ fn set_header_markup(header: &gtk::Label, name: &str, detail: &str) {
         glib::markup_escape_text(name),
         glib::markup_escape_text(detail),
     ));
-}
-
-/// Annotate each **directory** node with its direct `(files, subdirs)` count (the
-/// cell's "N files · M folders" label), memoised in `cache` so repeated shows and
-/// revisits don't re-scan. Files keep `None`. Runs only for the rendered level (not
-/// the collapsed `frame_label` path), so the per-child `read_dir` cost stays off the
-/// cheap path.
-fn fill_counts(nodes: &mut [Node], cache: &Rc<RefCell<HashMap<PathBuf, (usize, usize)>>>) {
-    let mut cache = cache.borrow_mut();
-    for node in nodes.iter_mut().filter(|n| n.is_dir) {
-        let counts = *cache
-            .entry(node.path.clone())
-            .or_insert_with(|| count_dir_entries(&node.path));
-        node.entry_counts = Some(counts);
-    }
-}
-
-/// Count a directory's *direct* children, split into files and sub-directories
-/// (cheap, non-recursive). An unreadable dir reads as empty.
-fn count_dir_entries(dir: &Path) -> (usize, usize) {
-    let mut files = 0;
-    let mut dirs = 0;
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            match entry.file_type() {
-                Ok(ft) if ft.is_dir() => dirs += 1,
-                Ok(_) => files += 1,
-                Err(_) => {}
-            }
-        }
-    }
-    (files, dirs)
 }
 
 /// Build a transition: locate the focal cell and rasterise both layers (text-
@@ -1143,144 +1283,244 @@ fn window_corner_radius() -> f64 {
         .unwrap_or(FALLBACK)
 }
 
-/// Build the child cells for `dir` from **already-cached** directory sizes. Files are
-/// sized cheaply from metadata. Returns `(nodes, missing)`: the cells it could build
-/// now, and the child directories whose recursive size isn't cached yet — the caller
-/// renders `nodes` immediately and walks `missing` off-thread. Takes `&mut` because a
-/// cache hit refreshes the entry's LRU recency (rendering a level keeps its children
-/// hot). An unreadable `dir` yields both empty.
-fn build_children(
-    dir: &Path,
-    sizes: &mut LruCache<PathBuf, u64>,
-) -> (Vec<Node>, Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut nodes = Vec::new();
-    let mut missing = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let is_dir = file_type.is_dir();
-        let path = entry.path();
-        let size = if is_dir {
-            match sizes.get(&path) {
-                Some(&cached) => cached,
-                None => {
-                    missing.push(path);
-                    continue;
-                }
-            }
-        } else {
-            entry.metadata().map(|m| m.len()).unwrap_or(0)
-        };
-        if size == 0 {
-            continue;
-        }
-        nodes.push(Node {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            path,
-            is_dir,
-            size: size as f64,
-            entry_counts: None, // filled in by `fill_counts` for the rendered level
-        });
-    }
-    (nodes, missing)
+/// How long the refine loop waits between applying batches of walked children.
+/// Re-rendering per child made a level of n subdirectories cost O(n²); batching
+/// bounds it to one relayout + base render per tick.
+const REFINE_BATCH: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What the size cache knows about a directory: its recursive allocated size, its
+/// direct entry counts (the cell's "N files · M folders"), and the inode + mtime
+/// it was walked at, to tell whether the entry still describes the directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DirInfo {
+    size: u64,
+    files: usize,
+    dirs: usize,
+    ino: u64,
+    mtime: (i64, i64),
 }
 
-/// One placeholder cell per entry for a directory whose children carry **no** disk
-/// usage — it holds only empty subfolders and/or zero-byte files. `build_children`
-/// drops every zero-size entry, so such a directory yields an *empty* node list and
-/// would otherwise render the bare "Empty" text — misreading a folder-of-folders as
-/// nothing. These cells (size 0) let the map show the *structure* it can't size:
-/// laid out equal-area (see [`node_layout`]) and hatched (see [`draw_cell`]). Returns
-/// empty for a **genuinely** empty (or unreadable) directory — the one case where the
-/// "Empty" placeholder is true.
-fn empty_placeholder_nodes(dir: &Path) -> Vec<Node> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut nodes = Vec::new();
-    for entry in entries.flatten() {
+impl DirInfo {
+    /// Whether this cache entry still describes the directory `e` read now: same
+    /// inode (not replaced) and same mtime (no entry added, removed or renamed).
+    fn matches(&self, e: &ScanEntry) -> bool {
+        self.ino == e.ino && self.mtime == e.mtime
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        (self.files, self.dirs)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EntryKind {
+    File,
+    /// A directory on the framed directory's filesystem.
+    Dir,
+    /// A directory on another filesystem (a mount point), or a pseudo-filesystem.
+    Mount,
+}
+
+/// One entry of a framed directory, read off the main thread.
+#[derive(Debug)]
+struct ScanEntry {
+    name: String,
+    path: PathBuf,
+    kind: EntryKind,
+    /// A file's allocated size (0 for a directory, a symlink or a further link
+    /// to a multiply-linked file already counted in this directory).
+    size: u64,
+    ino: u64,
+    mtime: (i64, i64),
+}
+
+/// A framed directory's entries and the device it lives on.
+#[derive(Debug, Default)]
+struct Scan {
+    dev: u64,
+    entries: Vec<ScanEntry>,
+}
+
+/// Read `dir`'s entries with their metadata (`lstat`; one `stat` per entry, so it
+/// runs off the main thread). An unreadable `dir` yields no entries.
+fn scan_dir(dir: &Path) -> Scan {
+    let dev = std::fs::metadata(dir).map(|m| m.dev()).unwrap_or(0);
+    let mut entries = Vec::new();
+    let mut links = HashSet::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        nodes.push(Node {
+        let path = entry.path();
+        let meta = entry.metadata().ok();
+        let kind = if !file_type.is_dir() {
+            EntryKind::File
+        } else if meta.as_ref().is_some_and(|m| m.dev() != dev) || is_pseudo_fs(&path) {
+            EntryKind::Mount
+        } else {
+            EntryKind::Dir
+        };
+        let size = match &meta {
+            Some(m) if kind == EntryKind::File && !file_type.is_symlink() => {
+                let repeat = m.nlink() > 1 && !links.insert((m.dev(), m.ino()));
+                if repeat { 0 } else { m.blocks() * 512 }
+            }
+            _ => 0,
+        };
+        entries.push(ScanEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
-            path: entry.path(),
-            is_dir: file_type.is_dir(),
-            size: 0.0,
-            entry_counts: None,
+            path,
+            kind,
+            size,
+            ino: meta.as_ref().map_or(0, |m| m.ino()),
+            mtime: meta.as_ref().map_or((0, 0), |m| (m.mtime(), m.mtime_nsec())),
         });
     }
-    nodes
+    Scan { dev, entries }
+}
+
+/// Read `dir` on a worker thread and hand the result to `f` on the main loop.
+fn scan_async(dir: PathBuf, f: impl FnOnce(Scan) + 'static) {
+    glib::spawn_future_local(async move {
+        let scan = gio::spawn_blocking(move || scan_dir(&dir)).await.unwrap_or_default();
+        f(scan);
+    });
 }
 
 /// The standard Linux pseudo-filesystem mount points — never real storage, slow to
-/// walk (`/proc`, `/sys` are huge), and `/proc` reports fake sizes. Excluded from
-/// the disk-usage walk. (Real mounts like a separate `/home` are *not* here, so
-/// they're still counted — only virtual filesystems are dropped.)
+/// walk (`/proc`, `/sys` are huge), and `/proc` reports fake sizes. Treated as
+/// other filesystems even where `st_dev` wouldn't say so.
 fn is_pseudo_fs(path: &Path) -> bool {
     matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run"))
 }
 
-/// Recursive disk usage of `root`, **walked all the way down** (no time budget),
-/// recording **every** directory's total in `out` so one walk populates the whole
-/// subtree cache; skips symlinks (loop-safe). Returns `(total, complete)`: `complete`
-/// is false only if `cancelled()` cut the walk short — a newer frame superseded it.
-/// Pure + `Send` — runs on a worker thread; the caller supplies a cheap `cancelled`
-/// (an atomic generation compare) so an unbounded walk can abandon a subtree the
-/// instant the user navigates away rather than pinning the thread to completion.
+/// One walked child of the framed directory, sent back from the worker: its
+/// total (`None` if the walk was cut short) and the subtree's cacheable entries.
+struct Walked {
+    path: PathBuf,
+    info: Option<DirInfo>,
+    sub: Vec<(PathBuf, DirInfo)>,
+}
+
+/// Recursive disk usage, `du -x` style. One `Walker` walks one child of the
+/// framed directory, **all the way down** (no time budget), recording every
+/// directory's [`DirInfo`] so one walk populates the whole subtree cache. It
 ///
-/// A directory's size is cached in `out` **only when its subtree fully completed**,
-/// so a cancelled (partial) total never poisons the cache — a later visit re-walks
-/// it, and any descendant subtree that *did* finish stays cached.
+/// - sums **allocated** size (`st_blocks * 512`), not apparent `st_size`, like the
+///   framed level's files — so sparse files and `/proc`'s fake sizes (`kcore`
+///   *reports* ~128 TB) don't swamp the map;
+/// - **stays on the framed directory's filesystem**: a directory on another device
+///   (a mount — a NAS, a USB disk, a btrfs subvolume such as `/.snapshots` or a
+///   separate `/home`) contributes nothing, so a size never mixes filesystems and
+///   snapshots aren't counted as copies;
+/// - counts a **multiply-linked file once** (by device + inode), in the first
+///   directory it's met in. A directory that missed such a file because it was
+///   counted elsewhere in the walk has a total that differs from walking it alone,
+///   so it isn't cached (it's re-walked when framed);
+/// - skips symlinks (loop-safe);
+/// - stops at the next entry once `cancelled()` (a newer frame superseded it).
 ///
-/// Reflects **real storage**, two corrections:
-/// - **Allocated size, not apparent.** We sum `blocks * 512` (what each file
-///   actually occupies), not `len()` (the reported `st_size`). Sparse files and
-///   especially `/proc` entries (e.g. `/proc/kcore` *reports* ~128 TB but allocates
-///   nothing) otherwise swamp the map with space that doesn't exist.
-/// - **Skip pseudo-filesystems** (see `is_pseudo_fs`) — virtual, not storage, and
-///   the slow part of a root-level walk.
-fn walk_sizes(
-    root: &Path,
-    out: &mut HashMap<PathBuf, u64>,
-    cancelled: &dyn Fn() -> bool,
-) -> (u64, bool) {
-    if is_pseudo_fs(root) {
-        out.insert(root.to_path_buf(), 0);
-        return (0, true);
+/// Only a **fully walked** directory's total is kept, so a cancelled walk never
+/// poisons the cache.
+struct Walker<'a> {
+    dev: u64,
+    cancelled: &'a dyn Fn() -> bool,
+    out: HashMap<PathBuf, DirInfo>,
+    /// Multiply-linked files seen, by (dev, ino) → the directory counting them.
+    links: HashMap<(u64, u64), PathBuf>,
+    /// Directories whose totals lack a file counted elsewhere in this walk.
+    inexact: HashSet<PathBuf>,
+}
+
+impl<'a> Walker<'a> {
+    fn new(dev: u64, cancelled: &'a dyn Fn() -> bool) -> Self {
+        Walker {
+            dev,
+            cancelled,
+            out: HashMap::new(),
+            links: HashMap::new(),
+            inexact: HashSet::new(),
+        }
     }
-    let mut total = 0u64;
-    let mut complete = true;
-    if let Ok(entries) = std::fs::read_dir(root) {
-        for entry in entries.flatten() {
-            if cancelled() {
+
+    /// Walk `root`; its info, or `None` if cancelled before it completed. A root
+    /// that vanished since it was listed reads as empty.
+    fn walk_root(&mut self, root: &Path) -> Option<DirInfo> {
+        let Ok(meta) = std::fs::symlink_metadata(root) else {
+            return Some(DirInfo::default());
+        };
+        let (info, complete) = self.walk(root, &meta);
+        complete.then_some(info)
+    }
+
+    fn walk(&mut self, dir: &Path, meta: &std::fs::Metadata) -> (DirInfo, bool) {
+        let mut info = DirInfo {
+            ino: meta.ino(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ..DirInfo::default()
+        };
+        let mut complete = true;
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if (self.cancelled)() {
                 complete = false;
                 break;
             }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
+            if file_type.is_dir() {
+                info.dirs += 1;
+            } else {
+                info.files += 1;
+            }
             if file_type.is_symlink() {
                 continue;
             }
+            let Ok(m) = entry.metadata() else {
+                continue;
+            };
             if file_type.is_dir() {
-                let (sub, sub_complete) = walk_sizes(&entry.path(), out, cancelled);
-                total += sub;
-                complete &= sub_complete;
-            } else if let Ok(meta) = entry.metadata() {
-                total += meta.blocks() * 512;
+                if m.dev() == self.dev {
+                    let (sub, sub_complete) = self.walk(&entry.path(), &m);
+                    info.size += sub.size;
+                    complete &= sub_complete;
+                }
+            } else {
+                info.size += self.file_size(dir, &m);
             }
         }
+        if complete {
+            self.out.insert(dir.to_path_buf(), info);
+        }
+        (info, complete)
     }
-    // Cache only an authoritative (fully-walked) total.
-    if complete {
-        out.insert(root.to_path_buf(), total);
+
+    /// A file's allocated size, or 0 for a further link to a file already counted.
+    fn file_size(&mut self, dir: &Path, m: &std::fs::Metadata) -> u64 {
+        if m.nlink() > 1 {
+            match self.links.entry((m.dev(), m.ino())) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(dir.to_path_buf());
+                }
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    // Counted in `o`'s directory: `dir` and its ancestors below the
+                    // common ancestor lack it, unlike a walk of them alone.
+                    for d in dir.ancestors().take_while(|d| !o.get().starts_with(d)) {
+                        self.inexact.insert(d.to_path_buf());
+                    }
+                    return 0;
+                }
+            }
+        }
+        m.blocks() * 512
     }
-    (total, complete)
+
+    /// The walked directories whose totals are exact (complete, and not short of a
+    /// hard-linked file counted elsewhere) — safe to cache.
+    fn into_cacheable(self) -> Vec<(PathBuf, DirInfo)> {
+        let inexact = self.inexact;
+        self.out.into_iter().filter(|(p, _)| !inexact.contains(p)).collect()
+    }
 }
 
 /// The children area — the cells fill the whole drawing area.
@@ -1627,5 +1867,131 @@ mod tests {
         // A genuinely empty directory (no entries) still yields no cells — the caller
         // draws the "Empty folder" text for that, the one case where it's true.
         assert!(node_layout(&[], Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }).is_empty());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("se_tm_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn blocks(p: &Path) -> u64 {
+        std::fs::metadata(p).unwrap().blocks() * 512
+    }
+
+    fn dev(p: &Path) -> u64 {
+        std::fs::metadata(p).unwrap().dev()
+    }
+
+    #[test]
+    fn files_are_sized_by_allocation_at_every_level() {
+        // A sparse file *reports* 1 GiB but allocates (almost) nothing; the framed
+        // level (scan) and the recursive walk must agree on the allocated figure.
+        let dir = scratch("alloc");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        let sparse = std::fs::File::create(dir.join("sub/sparse")).unwrap();
+        sparse.set_len(1 << 30).unwrap();
+        std::fs::write(dir.join("sub/small"), b"x").unwrap();
+        std::fs::write(dir.join("small"), b"x").unwrap();
+        let want = blocks(&dir.join("sub/sparse")) + blocks(&dir.join("sub/small"));
+        assert!(want < 1 << 20, "sparse file should allocate little, got {want}");
+
+        let cancelled = || false;
+        let info = Walker::new(dev(&dir), &cancelled).walk_root(&dir.join("sub")).unwrap();
+        assert_eq!(info.size, want);
+        assert_eq!(info.counts(), (2, 0));
+
+        let scan = scan_dir(&dir);
+        let small = scan.entries.iter().find(|e| e.name == "small").unwrap();
+        assert_eq!(small.size, blocks(&dir.join("small")));
+        let sub = scan.entries.iter().find(|e| e.name == "sub").unwrap();
+        assert_eq!(sub.kind, EntryKind::Dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_links_count_once_and_partial_totals_arent_cached() {
+        // root/a/f and root/b/g are one inode. Walking root counts it once; the
+        // subdirectory that met it second is short of it and must not be cached.
+        let root = scratch("links");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("a/f"), vec![7u8; 64 * 1024]).unwrap();
+        std::fs::hard_link(root.join("a/f"), root.join("b/g")).unwrap();
+        let one = blocks(&root.join("a/f"));
+
+        let cancelled = || false;
+        let mut walker = Walker::new(dev(&root), &cancelled);
+        let info = walker.walk_root(&root).unwrap();
+        assert_eq!(info.size, one, "the shared inode is counted once");
+        let cached: HashMap<PathBuf, DirInfo> = walker.into_cacheable().into_iter().collect();
+        assert_eq!(cached[&root].size, one);
+        let (a, b) = (cached.get(&root.join("a")), cached.get(&root.join("b")));
+        assert!(a.is_some() != b.is_some(), "exactly one subdir holds the counted link");
+        assert_eq!(a.or(b).unwrap().size, one);
+
+        // Walked alone, each subdirectory owns the file.
+        let mut alone = Walker::new(dev(&root), &cancelled);
+        assert_eq!(alone.walk_root(&root.join("b")).unwrap().size, one);
+
+        // Two links in the framed directory itself: the scan counts one.
+        std::fs::hard_link(root.join("a/f"), root.join("h1")).unwrap();
+        std::fs::hard_link(root.join("a/f"), root.join("h2")).unwrap();
+        let scan = scan_dir(&root);
+        let total: u64 = scan.entries.iter().filter(|e| e.name.starts_with('h')).map(|e| e.size).sum();
+        assert_eq!(total, one);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn walk_stays_on_its_filesystem() {
+        // A walker for another device treats every subdirectory as a mount point:
+        // only the root's own files count.
+        let root = scratch("dev");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/f"), vec![1u8; 8192]).unwrap();
+        std::fs::write(root.join("top"), vec![1u8; 8192]).unwrap();
+        let cancelled = || false;
+        let other = dev(&root).wrapping_add(1);
+        let info = Walker::new(other, &cancelled).walk_root(&root).unwrap();
+        assert_eq!(info.size, blocks(&root.join("top")));
+        assert_eq!(info.counts(), (1, 1), "the mount point still counts as an entry");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelled_walk_caches_nothing() {
+        let root = scratch("cancel");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/f"), b"x").unwrap();
+        let cancelled = || true;
+        let mut walker = Walker::new(dev(&root), &cancelled);
+        assert_eq!(walker.walk_root(&root), None);
+        assert!(walker.into_cacheable().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_entry_is_revalidated_by_inode_and_mtime() {
+        let root = scratch("valid");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let cancelled = || false;
+        let info = Walker::new(dev(&root), &cancelled).walk_root(&root.join("sub")).unwrap();
+        let entry = |root: &Path| {
+            scan_dir(root).entries.into_iter().find(|e| e.name == "sub").unwrap()
+        };
+        assert!(info.matches(&entry(&root)));
+        // A new entry in it moves its mtime → the cached total no longer applies.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(root.join("sub/new"), vec![1u8; 4096]).unwrap();
+        assert!(!info.matches(&entry(&root)));
+        // Replaced by a different directory of the same name → new inode.
+        let info = Walker::new(dev(&root), &cancelled).walk_root(&root.join("sub")).unwrap();
+        std::fs::remove_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir(root.join("other")).unwrap(); // keep the old inode from being reused
+        std::fs::create_dir(root.join("sub")).unwrap();
+        assert!(!info.matches(&entry(&root)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

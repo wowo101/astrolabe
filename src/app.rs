@@ -2688,6 +2688,20 @@ impl SimpleComponent for App {
                 self.console.finish_output();
                 // A command may have committed, switched branch or installed a tool.
                 self.powerline.refresh();
+                // The map's cached sizes for what the command wrote are stale: an
+                // action's write dirs, or (a typed command) the current directory.
+                #[cfg(feature = "treemap")]
+                {
+                    let dirs = match &commit {
+                        Some(UndoCommit::Action(r) | UndoCommit::Undo(r) | UndoCommit::Redo(r)) => {
+                            r.write_dirs.clone()
+                        }
+                        None => self.nav.deepest().into_iter().collect(),
+                    };
+                    if self.treemap.invalidate(&dirs) {
+                        self.refresh_treemap();
+                    }
+                }
                 // If a command removed a directory we were inside (trash, `rm`, a
                 // move), drop the now-dangling columns and cwd (items the monitor
                 // can't fix on its own — `nav.path` has no monitor). Runs for typed
