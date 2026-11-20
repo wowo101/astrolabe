@@ -130,6 +130,17 @@ pub fn watch(monitor: &gio::VolumeMonitor, changed: impl Fn() + Clone + 'static)
     monitor.connect_volume_changed(move |_, _| changed());
 }
 
+/// Call `leaving` with a mount's root when it is about to be unmounted (by any
+/// window, or another app), so open folders on it can be left in time — a watched
+/// folder would keep the filesystem busy.
+pub fn watch_unmounts(monitor: &gio::VolumeMonitor, leaving: impl Fn(PathBuf) + 'static) {
+    monitor.connect_mount_pre_unmount(move |_, mount| {
+        if let Some(root) = mount.root().path() {
+            leaving(root);
+        }
+    });
+}
+
 /// Mount `volume`, asking for passwords in a dialog over `parent`; `done` gets the
 /// new root on success or an error message.
 pub fn mount(

@@ -28,8 +28,9 @@ Built in a worktree, merged here.
   relative path and bare launch; Ctrl+N/W/Q; open-on-file selecting a hidden file; all three
   FileManager1 methods, including activation of a stopped instance via the service file; both
   scripts end to end in a sandboxed HOME. `ShowItemProperties` selects the item until the properties
-  dialog lands. Known gap: ejecting a device from one window doesn't move *other* windows off it, so
-  their open folders can keep it busy (the eject then fails with a message).
+  dialog lands. Ejecting from one window: every window also leaves a mount on GIO's
+  `mount-pre-unmount` signal (all windows share the process), so their open folders don't keep it
+  busy — unverified on hardware, like the rest of the device code.
 
 ## 2026-11-20 — Clipboard and drag-and-drop with other apps (merged branch)
 

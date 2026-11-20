@@ -410,6 +410,9 @@ pub enum AppMsg {
     /// Eject (or unmount) the mount whose root is this path.
     #[cfg(feature = "console")]
     EjectMount(PathBuf),
+    /// A mount is about to go away: leave it if this window is inside it.
+    #[cfg(feature = "console")]
+    LeaveMount(PathBuf),
     /// A device operation failed; show why in the log.
     #[cfg(feature = "console")]
     DeviceError(String),
@@ -2509,6 +2512,10 @@ impl SimpleComponent for App {
             crate::devices::watch(&model.volume_monitor, move || {
                 let _ = input.send(AppMsg::DevicesChanged);
             });
+            let input = sender.input_sender().clone();
+            crate::devices::watch_unmounts(&model.volume_monitor, move |root| {
+                let _ = input.send(AppMsg::LeaveMount(root));
+            });
 
             // Favourites are shared by every window through their file: follow it,
             // so another window's change (or a hand edit) shows here too.
@@ -3045,6 +3052,13 @@ impl SimpleComponent for App {
                         }
                     });
                 });
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::LeaveMount(root) => {
+                if self.nav.path.iter().any(|d| d.starts_with(&root)) {
+                    self.go_to(&glib::home_dir());
+                }
             }
 
             #[cfg(feature = "console")]
