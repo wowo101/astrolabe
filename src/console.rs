@@ -536,6 +536,15 @@ impl Console {
         }
     }
 
+    /// Replace the input with `text`, put the cursor at its end and focus it (the
+    /// Ctrl+L location entry: `cd ` ready for a path, with completion).
+    pub fn prefill(&self, text: &str) {
+        let buffer = self.input.buffer();
+        buffer.set_text(text);
+        buffer.place_cursor(&buffer.end_iter());
+        self.input.grab_focus();
+    }
+
     /// Show/hide the history transcript (animated). The command line (path bar +
     /// input) stays; only the scrollback slides in/out.
     pub fn set_history_visible(&self, show: bool) {

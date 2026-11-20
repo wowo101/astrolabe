@@ -200,6 +200,12 @@ pub enum ColumnInput {
     MoveSelection(i32),
     /// Select the first entry if nothing is selected (entering a column).
     SelectFirst,
+    /// Select every entry (Ctrl+A) — a multi-selection, like Ctrl/Shift-clicks.
+    SelectAll,
+    /// Select the first entry whose name matches `text` (the '/' find): a
+    /// case-insensitive prefix match first, then a substring match. With `next`,
+    /// the search starts after the current selection and wraps.
+    Find { text: String, next: bool },
     /// Give the list keyboard focus.
     GrabFocus,
     /// Re-evaluate the hidden-files filter (the global toggle changed).
@@ -1419,6 +1425,37 @@ impl FactoryComponent for Column {
                     list_view.scroll_to(new, gtk::ListScrollFlags::empty(), None);
                 }
             }
+            ColumnInput::SelectAll => {
+                if self.selection.n_items() > 1 {
+                    self.cause.set(SelectionCause::User);
+                    self.selection.select_all();
+                }
+            }
+            ColumnInput::Find { text, next } => {
+                let names: Vec<String> = (0..self.selection.n_items())
+                    .map(|i| {
+                        self.selection
+                            .item(i)
+                            .and_downcast::<gio::FileInfo>()
+                            .map(|info| info.display_name().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let set = self.selection.selection();
+                let current = (set.size() > 0).then(|| set.nth(0) as usize);
+                let start = match (next, current) {
+                    (true, Some(c)) => c + 1,
+                    (false, Some(c)) => c,
+                    _ => 0,
+                };
+                if let Some(pos) = find_match(&names, &text, start) {
+                    self.cause.set(SelectionCause::User);
+                    self.selection.select_item(pos as u32, true);
+                    if let Some(list_view) = &self.list_view {
+                        list_view.scroll_to(pos as u32, gtk::ListScrollFlags::empty(), None);
+                    }
+                }
+            }
             ColumnInput::SelectFirst => {
                 if self.selection.n_items() > 0 && self.selection.selection().size() == 0 {
                     self.cause.set(SelectionCause::User);
@@ -2028,6 +2065,20 @@ fn begin_edit(row: &gtk::Box) {
 /// Returns whether it *changed* the selection (selected a row that wasn't
 /// selected) — so a caller can scroll the newly-selected row into view without
 /// firing on a no-op steady-state re-apply.
+/// The position of the first name matching `text` at or after `start` (wrapping):
+/// a case-insensitive prefix match wins over a substring match anywhere.
+fn find_match(names: &[String], text: &str, start: usize) -> Option<usize> {
+    let needle = text.to_lowercase();
+    if needle.is_empty() || names.is_empty() {
+        return None;
+    }
+    let order = || (0..names.len()).map(|i| (start + i) % names.len());
+    let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    order()
+        .find(|&i| lower[i].starts_with(&needle))
+        .or_else(|| order().find(|&i| lower[i].contains(&needle)))
+}
+
 fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<PathBuf>>>) -> bool {
     // Don't clobber an active multi-selection on a live refresh.
     if selection.selection().size() > 1 {
@@ -2284,6 +2335,19 @@ fn numeric_sorter_desc<T: gtk::glib::value::ValueType>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn find_prefers_prefix_then_substring_and_wraps() {
+        let names: Vec<String> = ["alpha", "Beta", "gamma-beta", "beta2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(super::find_match(&names, "be", 0), Some(1));
+        assert_eq!(super::find_match(&names, "be", 2), Some(3)); // next prefix match
+        assert_eq!(super::find_match(&names, "a-b", 0), Some(2)); // substring fallback
+        assert_eq!(super::find_match(&names, "zz", 0), None);
+        assert_eq!(super::find_match(&names, "alp", 3), Some(0)); // wraps
+    }
+
     #[cfg(feature = "console")]
     use super::rename_target;
 

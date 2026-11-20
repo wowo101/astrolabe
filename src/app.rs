@@ -33,6 +33,11 @@ impl NavState {
         &self.path[0]
     }
 
+    /// Deepest directory currently shown, or the root.
+    fn deepest_dir(&self) -> PathBuf {
+        self.path.last().cloned().unwrap_or_else(|| self.root().to_path_buf())
+    }
+
     /// Deepest directory currently shown — the working directory for console
     /// commands, and the treemap's subject.
     #[cfg(any(feature = "console", feature = "treemap"))]
@@ -139,6 +144,8 @@ pub struct App {
     /// The path the powerline last showed, so a selection that doesn't change the
     /// location (arrowing through files) skips its rebuild and git probes.
     last_crumb: RefCell<Vec<PathBuf>>,
+    /// The columns scroller (the find popover's anchor). `None` until laid out.
+    columns_scroller: Option<gtk::ScrolledWindow>,
     /// Shared with every column: search hits routed into the browser (directory
     /// badges + matched-file highlight). Filled while the results pane is open,
     /// cleared when it closes. Empty in builds without the console/search.
@@ -246,6 +253,27 @@ pub enum AppMsg {
     /// Action bar: move the current selection to the trash (no confirmation).
     #[cfg(feature = "console")]
     ActionTrash,
+    /// Shift+Delete: delete the selection permanently, after a confirmation.
+    #[cfg(feature = "console")]
+    ActionDeletePermanently,
+    /// The user confirmed a permanent delete of these paths.
+    #[cfg(feature = "console")]
+    DeleteConfirmed(Vec<PathBuf>),
+    /// Ctrl+A: select everything in the focused column.
+    SelectAll,
+    /// '/': open the find entry for the focused column.
+    FindOpen,
+    /// The find entry's text changed (`next` = step to the following match).
+    FindText { text: String, next: bool },
+    /// Ctrl+L: put `cd ` in the console input and focus it (the location entry).
+    #[cfg(feature = "console")]
+    FocusLocation,
+    /// Alt+↑: go to the parent of the current folder.
+    NavUp,
+    /// Give keyboard focus to the column at this index.
+    FocusColumn(usize),
+    /// F5 / Ctrl+R: re-check every column against the disk.
+    Reload,
     /// Space: quick-look the selected file in a floating window (GNOME Sushi).
     #[cfg(feature = "console")]
     QuickLook,
@@ -428,6 +456,89 @@ fn path_vanished(p: &Path) -> bool {
     }
 }
 
+/// The browser's keyboard shortcuts (active while focus is in the columns): the
+/// message to send, and whether the key is consumed. GNOME Files' keys where they
+/// exist (Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N), plus vim
+/// movement (hjkl), '/' to find, Space to quick-look, Ctrl+Backspace to trash.
+fn browser_shortcut(keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Option<(AppMsg, bool)> {
+    use gtk::gdk::ModifierType as M;
+    let ctrl = state.contains(M::CONTROL_MASK);
+    let shift = state.contains(M::SHIFT_MASK);
+    let alt = state.contains(M::ALT_MASK);
+    #[cfg(feature = "console")]
+    {
+        use gtk::gdk::Key;
+        let msg = match keyval {
+            // Escape cancels a held copy/move set; it isn't consumed (an open
+            // popover or rename entry may want it too).
+            Key::Escape => return Some((AppMsg::ClipboardCancel, false)),
+            Key::BackSpace if ctrl => AppMsg::ActionTrash,
+            Key::Delete | Key::KP_Delete if shift => AppMsg::ActionDeletePermanently,
+            Key::Delete | Key::KP_Delete => AppMsg::ActionTrash,
+            Key::space if !ctrl => AppMsg::QuickLook,
+            Key::z | Key::Z if ctrl && shift => AppMsg::ActionRedo,
+            Key::z | Key::Z if ctrl => AppMsg::ActionUndo,
+            Key::c | Key::C if ctrl && !shift => AppMsg::ActionCopy,
+            Key::x | Key::X if ctrl => AppMsg::ActionCut,
+            Key::v | Key::V if ctrl => AppMsg::ActionPaste(None),
+            Key::N | Key::n if ctrl && shift => AppMsg::ActionNewFolder(None),
+            Key::F2 => AppMsg::ActionRename,
+            _ => return browser_nav_shortcut(keyval, ctrl, alt),
+        };
+        Some((msg, true))
+    }
+    #[cfg(not(feature = "console"))]
+    {
+        let _ = shift;
+        browser_nav_shortcut(keyval, ctrl, alt)
+    }
+}
+
+/// The browser shortcuts that exist in every build: movement, select-all, find.
+fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<(AppMsg, bool)> {
+    use gtk::gdk::Key;
+    if alt {
+        return None;
+    }
+    let msg = match keyval {
+        Key::a if ctrl => AppMsg::SelectAll,
+        _ if ctrl => return None,
+        Key::slash | Key::KP_Divide => AppMsg::FindOpen,
+        Key::Down | Key::j => AppMsg::Nav(Nav::Down),
+        Key::Up | Key::k => AppMsg::Nav(Nav::Up),
+        Key::Right | Key::l => AppMsg::Nav(Nav::Right),
+        Key::Left | Key::h => AppMsg::Nav(Nav::Left),
+        _ => return None,
+    };
+    Some((msg, true))
+}
+
+/// Window-wide shortcuts (keys no text field uses): Alt+←/→ back/forward, Alt+↑
+/// parent, Alt+Home home, Ctrl+L location, Ctrl+H hidden files, F5/Ctrl+R reload.
+fn window_shortcut(
+    keyval: gtk::gdk::Key,
+    state: gtk::gdk::ModifierType,
+    hidden_shown: bool,
+) -> Option<AppMsg> {
+    use gtk::gdk::{Key, ModifierType as M};
+    let ctrl = state.contains(M::CONTROL_MASK);
+    let alt = state.contains(M::ALT_MASK);
+    match keyval {
+        #[cfg(feature = "console")]
+        Key::Left if alt => Some(AppMsg::NavBack),
+        #[cfg(feature = "console")]
+        Key::Right if alt => Some(AppMsg::NavForward),
+        Key::Up if alt => Some(AppMsg::NavUp),
+        Key::Home if alt => Some(AppMsg::NavigateTo(glib::home_dir())),
+        #[cfg(feature = "console")]
+        Key::l | Key::L if ctrl => Some(AppMsg::FocusLocation),
+        Key::h | Key::H if ctrl => Some(AppMsg::SetShowHidden(!hidden_shown)),
+        Key::F5 => Some(AppMsg::Reload),
+        Key::r | Key::R if ctrl => Some(AppMsg::Reload),
+        _ => None,
+    }
+}
+
 /// The chain of directories from `root` down to `target` (or just `[target]`
 /// if it's outside the root). Pure, so it's unit-testable.
 fn dir_chain(root: &Path, target: &Path) -> Vec<PathBuf> {
@@ -585,6 +696,84 @@ impl App {
         #[cfg(not(feature = "console"))]
         let _ = line;
         self.preview.emit(PreviewMsg::Show(file));
+    }
+
+    /// Open the '/' find entry: a small popover over the columns whose text selects
+    /// the first matching name in the focused column as you type. Enter or Escape
+    /// closes it (the selection stays); ↓ or Ctrl+G steps to the next match.
+    fn open_find(&self, sender: &ComponentSender<Self>) {
+        let Some(anchor) = &self.columns_scroller else {
+            return;
+        };
+        let pop = gtk::Popover::new();
+        pop.set_has_arrow(false);
+        pop.set_position(gtk::PositionType::Top);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(12, anchor.height() - 4, 1, 1)));
+        let entry = gtk::SearchEntry::new();
+        entry.set_placeholder_text(Some("Find in this folder"));
+        entry.set_width_chars(24);
+        {
+            let input = sender.input_sender().clone();
+            entry.connect_search_changed(move |e| {
+                let _ = input.send(AppMsg::FindText {
+                    text: e.text().to_string(),
+                    next: false,
+                });
+            });
+        }
+        {
+            let input = sender.input_sender().clone();
+            entry.connect_next_match(move |e| {
+                let _ = input.send(AppMsg::FindText {
+                    text: e.text().to_string(),
+                    next: true,
+                });
+            });
+        }
+        let keys = gtk::EventControllerKey::new();
+        {
+            let input = sender.input_sender().clone();
+            let entry = entry.clone();
+            keys.connect_key_pressed(move |_, keyval, _, _| {
+                if keyval == gtk::gdk::Key::Down {
+                    let _ = input.send(AppMsg::FindText {
+                        text: entry.text().to_string(),
+                        next: true,
+                    });
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        entry.add_controller(keys);
+        {
+            let pop = pop.downgrade();
+            entry.connect_activate(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+            });
+        }
+        {
+            let pop = pop.downgrade();
+            entry.connect_stop_search(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+            });
+        }
+        pop.set_child(Some(&entry));
+        // Hand focus back to the focused column so arrows and shortcuts continue
+        // from the match.
+        let focused = self.nav.focused;
+        let input = sender.input_sender().clone();
+        pop.connect_closed(move |p| {
+            p.unparent();
+            let _ = input.send(AppMsg::FocusColumn(focused));
+        });
+        pop.set_parent(anchor);
+        pop.popup();
+        entry.grab_focus();
     }
 
     /// Explicitly scroll the columns so the deepest (rightmost) column is visible —
@@ -1549,6 +1738,7 @@ impl SimpleComponent for App {
             default_col_width: crate::column::default_width(),
             last_hover_col: Cell::new(None),
             last_crumb: RefCell::new(Vec::new()),
+            columns_scroller: None,
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             // Hidden files are off by default (the Finder/Nautilus norm); the eye
             // toggle reveals them, and `reveal_hidden_in_path` still switches it on
@@ -1932,19 +2122,17 @@ impl SimpleComponent for App {
             model.rebuild_favourites(&sender);
         }
 
-        // Keyboard navigation, scoped to the columns area so it never intercepts
-        // typing in the console input (which lives outside it).
+        // Keyboard shortcuts for the browser, scoped to the columns area so they
+        // never intercept typing in the console input (which lives outside it).
+        // Capture phase, so they win over the list's own bindings.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let input = sender.input_sender().clone();
             let focus_host = widgets.columns_scroller.clone();
             keys.connect_key_pressed(move |_, keyval, _, state| {
-                use gtk::gdk::Key;
                 // While a text field is focused (the inline rename entry), don't steal
                 // keys: arrows/Backspace/Ctrl+Z belong to the editor, not browser nav.
-                // This controller is in the *capture* phase above the columns, so it
-                // would otherwise eat them before the entry sees them.
                 if focus_host
                     .root()
                     .and_then(|r| r.focus())
@@ -1952,64 +2140,40 @@ impl SimpleComponent for App {
                 {
                     return glib::Propagation::Proceed;
                 }
-                // `state` (modifiers) is only consulted by the console-only shortcuts.
-                #[cfg(not(feature = "console"))]
-                let _ = &state;
-                // Escape cancels a held copy/move set (clears the cut dimming).
-                #[cfg(feature = "console")]
-                if keyval == Key::Escape {
-                    let _ = input.send(AppMsg::ClipboardCancel);
-                }
-                // Ctrl+Backspace moves the current selection to Trash — a deliberate
-                // two-key combo, so a stray Backspace can't delete anything.
-                #[cfg(feature = "console")]
-                if keyval == Key::BackSpace
-                    && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                {
-                    let _ = input.send(AppMsg::ActionTrash);
-                    return glib::Propagation::Stop;
-                }
-                // Space quick-looks the selected file in a floating window (Sushi) —
-                // Finder's space-to-preview. Eaten so it doesn't also toggle the row.
-                #[cfg(feature = "console")]
-                if keyval == Key::space
-                    && !state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                {
-                    let _ = input.send(AppMsg::QuickLook);
-                    return glib::Propagation::Stop;
-                }
-                // Ctrl+Z undoes, Ctrl+Shift+Z redoes. Scoped to the browser (this
-                // controller is on the columns scroller), so they don't shadow text
-                // undo/redo in the console input.
-                #[cfg(feature = "console")]
-                if matches!(keyval, Key::z | Key::Z)
-                    && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                {
-                    let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
-                    let _ = input.send(if shift {
-                        AppMsg::ActionRedo
-                    } else {
-                        AppMsg::ActionUndo
-                    });
-                    return glib::Propagation::Stop;
-                }
-                let nav = match keyval {
-                    Key::Down | Key::j => Some(Nav::Down),
-                    Key::Up | Key::k => Some(Nav::Up),
-                    Key::Right | Key::l => Some(Nav::Right),
-                    Key::Left | Key::h => Some(Nav::Left),
-                    _ => None,
-                };
-                match nav {
-                    Some(direction) => {
-                        let _ = input.send(AppMsg::Nav(direction));
-                        glib::Propagation::Stop
+                match browser_shortcut(keyval, state) {
+                    Some((msg, stop)) => {
+                        let _ = input.send(msg);
+                        if stop {
+                            glib::Propagation::Stop
+                        } else {
+                            glib::Propagation::Proceed
+                        }
                     }
                     None => glib::Propagation::Proceed,
                 }
             });
         }
         widgets.columns_scroller.add_controller(keys);
+        model.columns_scroller = Some(widgets.columns_scroller.clone());
+
+        // Window-wide shortcuts: navigation and view keys that no text field uses,
+        // so they work wherever focus is.
+        let win_keys = gtk::EventControllerKey::new();
+        win_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let input = sender.input_sender().clone();
+            let show_hidden = model.show_hidden.clone();
+            win_keys.connect_key_pressed(move |_, keyval, _, state| {
+                match window_shortcut(keyval, state, show_hidden.get()) {
+                    Some(msg) => {
+                        let _ = input.send(msg);
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            });
+        }
+        root.add_controller(win_keys);
 
         // In console mode the input takes focus (blinking caret, ready to type);
         // otherwise focus the first column so keyboard nav works without a click.
@@ -2149,7 +2313,89 @@ impl SimpleComponent for App {
             AppMsg::SetShowHidden(show) => {
                 if self.show_hidden.replace(show) != show {
                     self.broadcast(ColumnInput::RefreshFilter);
+                    // Keep the eye toggle in step when a shortcut flipped it (its
+                    // own toggled signal re-sends this message, now a no-op).
+                    if let Some(t) = &self.show_hidden_toggle {
+                        t.set_active(show);
+                    }
                 }
+            }
+
+            AppMsg::SelectAll => {
+                self.columns.send(self.nav.focused, ColumnInput::SelectAll);
+            }
+
+            AppMsg::FindOpen => self.open_find(&sender),
+
+            AppMsg::FindText { text, next } => {
+                self.columns
+                    .send(self.nav.focused, ColumnInput::Find { text, next });
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::FocusLocation => self.console.prefill("cd "),
+
+            AppMsg::NavUp => {
+                if let Some(parent) = self.nav.deepest_dir().parent().map(Path::to_path_buf) {
+                    self.go_to(&parent);
+                }
+            }
+
+            AppMsg::Reload => self.broadcast(ColumnInput::ReconcileIfStale),
+
+            AppMsg::FocusColumn(i) => {
+                if i < self.columns.len() {
+                    self.columns.send(i, ColumnInput::GrabFocus);
+                }
+            }
+
+            // Permanent delete skips the trash, so it can't be undone: confirm
+            // first, naming what goes. It still runs as a recorded command.
+            #[cfg(feature = "console")]
+            AppMsg::ActionDeletePermanently => {
+                let targets = self.selection.borrow().clone();
+                if targets.is_empty() {
+                    return;
+                }
+                use adw::prelude::{AdwDialogExt, AlertDialogExt};
+                let title = if targets.len() == 1 {
+                    let name = targets[0].file_name().unwrap_or_default().to_string_lossy();
+                    format!("Permanently delete “{name}”?")
+                } else {
+                    format!("Permanently delete {} items?", targets.len())
+                };
+                let dialog = adw::AlertDialog::new(Some(&title), None);
+                dialog.set_body("Deleted items skip the Trash and can't be restored.");
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("delete", "Delete");
+                dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let input = sender.input_sender().clone();
+                dialog.connect_response(None, move |_, resp| {
+                    if resp == "delete" {
+                        let _ = input.send(AppMsg::DeleteConfirmed(targets.clone()));
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::DeleteConfirmed(targets) => {
+                if targets.iter().any(|p| p.to_str().is_none()) {
+                    self.refuse("delete: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
+                    return;
+                }
+                let cmd = elevate_if_needed(
+                    format!("rm -rf -- {}", quote_paths(&targets)),
+                    &parent_dirs(&targets),
+                );
+                sender.input(AppMsg::RunCommand {
+                    cmd,
+                    reveal: false,
+                    commit: None,
+                    release_clipboard: false,
+                });
             }
 
             #[cfg(feature = "console")]

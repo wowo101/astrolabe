@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Standard keyboard shortcuts; '/' find
+
+GNOME Files' keys where they exist (Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N,
+Alt+←/→/↑, Alt+Home, Ctrl+L, Ctrl+H, F5/Ctrl+R). Two tables: browser keys only while focus is in the
+columns (so Ctrl+C in the console still copies text), window keys anywhere (none of them is a text
+editing key).
+
+- **Type-ahead is '/'**, Wolfgang's choice: `hjkl` already move, so direct typing would be
+  ambiguous. A prefix match wins over a substring match; ↓/Ctrl+G steps on and wraps.
+- **Ctrl+L focuses the console with `cd `** instead of adding a separate location entry: the console
+  already is the location bar, with path completion (P4: one working directory, app-owned).
+- **Shift+Delete** is the one action that isn't reversible, so it asks first; it still runs as a
+  recorded `rm -rf` (P3) and elevates like any action.
+
 ## 2026-11-19 — Follow-up review of the action fixes; column/preview branch merged
 
 An independent review of the action-fix commit found that the new promise still had holes. Fixed:

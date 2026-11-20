@@ -113,6 +113,28 @@ The first argument is the starting directory (defaults to `.`). mise pins the Ru
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
 default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
+### Keyboard
+
+In the columns (GNOME Files' keys where they exist):
+
+| Keys | Action |
+|---|---|
+| ↑ ↓ ← → or `k` `j` `h` `l` | move within / between columns |
+| Enter, double-click | open with the default app |
+| Space | quick-look (Sushi) |
+| `/` | find in the focused column (↓ or Ctrl+G next match, Enter/Esc close) |
+| Ctrl+A | select all in the column |
+| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (Esc cancels a cut) |
+| F2 | rename |
+| Delete, Ctrl+Backspace | move to Trash |
+| Shift+Delete | delete permanently (asks first; can't be undone) |
+| Ctrl+Shift+N | new folder |
+| Ctrl+Z / Ctrl+Shift+Z | undo / redo |
+
+Anywhere in the window: Alt+← / Alt+→ back / forward, Alt+↑ parent folder, Alt+Home home,
+Ctrl+L location (focuses the console with `cd ` ready, with path completion), Ctrl+H hidden files,
+F5 or Ctrl+R reload. Type-ahead uses `/` because `hjkl` already move.
+
 ### Standalone install (desktop app)
 
 **Prebuilt:** each tagged release ships a binary tarball (built on Arch, so it matches a rolling
@@ -549,12 +571,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 (Once-listed but **dropped**: a full-screen-TUI guard for the console. See `LOG.md`.)
 
 **Phase 7 — Files replacement** (scope moved 2026-11-19; `DESIGN.md` North star, P3)
-- [ ] **Review fixes**: the 2026-11-19 code review's correctness and performance findings.
+- [x] **Review fixes**: the 2026-11-19 code review's correctness and performance findings.
 - [ ] **System integration**: single-instance app with new windows, `org.freedesktop.FileManager1`
       on D-Bus ("Show in folder" from other apps), launch-by-URI.
 - [ ] **Clipboard & drag-and-drop with other apps** (`text/uri-list`, `x-special/gnome-copied-files`).
-- [ ] **Standard shortcuts**: Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+L, Alt+←/→/↑,
-      Ctrl+Shift+N, Ctrl+H, type-ahead find.
+- [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
 - [ ] **Devices & trash**: mounted volumes in the rail with mount/eject; trash view with Restore
       and Empty Trash.
 - [ ] **Extract archives**, **properties & permissions**, **progress & cancel** for long
