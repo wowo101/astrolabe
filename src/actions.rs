@@ -921,7 +921,7 @@ mod tests {
         assert!(copy.conflicts.is_empty());
         assert!(plan_transfer(&src, &dir, ClipMode::Move, &HashSet::new()).pairs.is_empty());
         // Never into itself.
-        assert!(plan_transfer(&[dir.clone()], &dir.join("sub"), ClipMode::Copy, &HashSet::new())
+        assert!(plan_transfer(std::slice::from_ref(&dir), &dir.join("sub"), ClipMode::Copy, &HashSet::new())
             .pairs
             .is_empty());
         std::fs::remove_dir_all(&dir).ok();
