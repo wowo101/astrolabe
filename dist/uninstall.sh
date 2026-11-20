@@ -6,6 +6,11 @@ APP_ID="dev.wopperer.Astrolabe"
 PREFIX="${PREFIX:-$HOME/.local}"
 HICOLOR="$PREFIX/share/icons/hicolor"
 
+# Hand folders and "Show in folder" back first, if set-default.sh gave them to
+# Astrolabe — else they'd point at the binary removed below. A no-op otherwise.
+here="$(cd "$(dirname "$0")" && pwd)"
+[ -x "$here/unset-default.sh" ] && "$here/unset-default.sh"
+
 rm -fv "$PREFIX/bin/astrolabe" \
        "$PREFIX/share/applications/$APP_ID.desktop"
 

@@ -32,7 +32,8 @@ jobs:
           # install.sh (tarball layout) reads its assets from next to itself: the
           # .desktop.in, the .png master (+ .LICENSE), and the two symbolic SVGs. Glob
           # the branded set so an icon rename can't silently break the release again.
-          cp dist/install.sh dist/uninstall.sh \
+          # set-default.sh / unset-default.sh make Astrolabe the folder handler and back.
+          cp dist/install.sh dist/uninstall.sh dist/set-default.sh dist/unset-default.sh \
              dist/dev.wopperer.Astrolabe* \
              README.md "$pkg/"
           tar -czf "$pkg.tar.gz" "$pkg"

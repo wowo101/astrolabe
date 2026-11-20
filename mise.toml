@@ -26,6 +26,14 @@ run = "dist/install.sh"
 description = "Remove the standalone install (dist/uninstall.sh)"
 run = "dist/uninstall.sh"
 
+[tasks.set-default]
+description = "Make the installed Astrolabe the default folder handler + \"Show in folder\" provider (dist/set-default.sh)"
+run = "dist/set-default.sh"
+
+[tasks.unset-default]
+description = "Hand folders and \"Show in folder\" back to the previous file manager (dist/unset-default.sh)"
+run = "dist/unset-default.sh"
+
 [tasks.build]
 description = "Debug build"
 run = "cargo build"
