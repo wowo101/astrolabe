@@ -1,5 +1,5 @@
 //! File interchange with other apps (the `console` feature): the system clipboard
-//! formats Copy/Cut publish and Paste reads.
+//! formats Copy/Cut publish and Paste reads, and the drag-and-drop action rule.
 //!
 //! Copy/Cut publish the held set as a union of `x-special/gnome-copied-files`
 //! (`copy`/`cut`, then one URI per line – what Nautilus and other GNOME apps read
@@ -97,6 +97,56 @@ pub(crate) fn local_paths(uris: &[String]) -> Result<Vec<PathBuf>, String> {
         }
     }
     Ok(paths)
+}
+
+/// Whether every source lives on the same filesystem (device) as `dest`, so a
+/// move is a rename rather than a copy-and-delete. False when anything can't be
+/// read, which makes the drop default to the safer copy.
+pub(crate) fn same_filesystem(srcs: &[PathBuf], dest: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(dest) = std::fs::metadata(dest) else {
+        return false;
+    };
+    !srcs.is_empty()
+        && srcs
+            .iter()
+            .all(|s| std::fs::symlink_metadata(s).is_ok_and(|m| m.dev() == dest.dev()))
+}
+
+/// The action a drop prefers (GNOME's convention): **Ctrl** copies, **Shift**
+/// moves; otherwise move within one filesystem and copy across filesystems.
+/// `same_fs` is `None` until the dragged set is known, which prefers copy.
+pub(crate) fn preferred_drop_action(
+    ctrl: bool,
+    shift: bool,
+    same_fs: Option<bool>,
+) -> gdk::DragAction {
+    if ctrl {
+        gdk::DragAction::COPY
+    } else if shift || same_fs == Some(true) {
+        gdk::DragAction::MOVE
+    } else {
+        gdk::DragAction::COPY
+    }
+}
+
+/// The action a drop performs: the `preferred` one when the drag allows it, else
+/// what the drag negotiated (`gdk::Drop::actions()`, narrowed by the source's
+/// offer and the compositor's modifier handling). A source that offers only copy
+/// therefore never has its files moved; an empty negotiation keeps `preferred`.
+pub(crate) fn settle_drop_action(
+    negotiated: gdk::DragAction,
+    preferred: gdk::DragAction,
+) -> gdk::DragAction {
+    if negotiated.is_empty() || negotiated.contains(preferred) {
+        preferred
+    } else if negotiated.contains(gdk::DragAction::MOVE)
+        && !negotiated.contains(gdk::DragAction::COPY)
+    {
+        gdk::DragAction::MOVE
+    } else {
+        gdk::DragAction::COPY
+    }
 }
 
 /// The URIs of a dragged or pasted file list.
@@ -236,6 +286,40 @@ mod tests {
     fn plain_text_is_one_path_per_line() {
         let text = plain_text(&[PathBuf::from("/a b"), PathBuf::from("/c")]);
         assert_eq!(text, "/a b\n/c");
+    }
+
+    #[test]
+    fn drop_action_rule() {
+        use gdk::DragAction as A;
+        // Modifiers win: Ctrl copies, Shift moves, whatever the filesystems.
+        assert_eq!(preferred_drop_action(true, false, Some(true)), A::COPY);
+        assert_eq!(preferred_drop_action(false, true, Some(false)), A::MOVE);
+        assert_eq!(preferred_drop_action(true, true, Some(true)), A::COPY);
+        // Otherwise: move within a filesystem, copy across or while unknown.
+        assert_eq!(preferred_drop_action(false, false, Some(true)), A::MOVE);
+        assert_eq!(preferred_drop_action(false, false, Some(false)), A::COPY);
+        assert_eq!(preferred_drop_action(false, false, None), A::COPY);
+        // The negotiated action bounds it: a copy-only source is never moved.
+        assert_eq!(settle_drop_action(A::COPY, A::MOVE), A::COPY);
+        assert_eq!(settle_drop_action(A::MOVE, A::COPY), A::MOVE);
+        assert_eq!(settle_drop_action(A::MOVE | A::COPY, A::MOVE), A::MOVE);
+        assert_eq!(settle_drop_action(A::MOVE | A::COPY, A::COPY), A::COPY);
+        assert_eq!(settle_drop_action(A::empty(), A::MOVE), A::MOVE);
+        assert_eq!(settle_drop_action(A::LINK, A::MOVE), A::COPY);
+    }
+
+    #[test]
+    fn same_filesystem_compares_devices() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-samefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("f");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(same_filesystem(std::slice::from_ref(&f), &dir));
+        // /proc is its own filesystem; a missing source can't be compared.
+        assert!(!same_filesystem(std::slice::from_ref(&f), Path::new("/proc")));
+        assert!(!same_filesystem(&[dir.join("missing")], &dir));
+        assert!(!same_filesystem(&[], &dir));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Publishes a set on a real clipboard and reads it back through the same

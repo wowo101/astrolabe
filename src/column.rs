@@ -284,11 +284,11 @@ pub enum ColumnOutput {
     /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
     #[cfg(feature = "console")]
     Renamed { old_path: PathBuf, new_name: String },
-    /// Paths were dropped (drag & drop) onto `dest` (a directory). `copy` (Ctrl)
-    /// copies instead of moving.
+    /// Files (their URIs) were dropped onto `dest` (a directory); `copy` is the
+    /// action the drop settled on (else move).
     #[cfg(feature = "console")]
     Dropped {
-        srcs: Vec<PathBuf>,
+        uris: Vec<String>,
         dest: PathBuf,
         copy: bool,
     },
@@ -696,8 +696,9 @@ impl FactoryComponent for Column {
             }
 
             // Drag & drop: drag a row (or the whole selection it belongs to) out as
-            // newline-joined paths; accept a drop into this row when it's a
-            // directory, else into the column's directory. Ctrl = copy.
+            // a file list (other apps get `text/uri-list`); accept dropped files
+            // into this row when it's a directory, else into the column's
+            // directory. The action follows `clipboard::preferred_drop_action`.
             #[cfg(feature = "console")]
             {
                 let drag = gtk::DragSource::new();
@@ -715,7 +716,7 @@ impl FactoryComponent for Column {
                     } else {
                         vec![path]
                     };
-                    Some(gtk::gdk::ContentProvider::for_value(&join_paths(&paths).to_value()))
+                    Some(crate::clipboard::drag_content(&paths))
                 });
                 // A drag is not a slow click: drop any pending click-to-rename.
                 let drag_timer = setup_timer.clone();
@@ -726,16 +727,29 @@ impl FactoryComponent for Column {
                 });
                 row.add_controller(drag);
 
-                let drop = gtk::DropTarget::new(
-                    gtk::glib::Type::STRING,
-                    gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
-                );
-                let rows = setup_rows.clone();
+                let drop = file_drop_target();
+                // Into the row if it's a directory, else into the column's dir.
+                let row_dest = {
+                    let rows = setup_rows.clone();
+                    let row = row.downgrade();
+                    let col_dir = setup_dir.clone();
+                    Rc::new(move || {
+                        row.upgrade()
+                            .and_then(|row| {
+                                rows.borrow()
+                                    .of_row(&row)
+                                    .filter(|r| r.is_dir())
+                                    .map(|r| r.path.clone())
+                            })
+                            .unwrap_or_else(|| col_dir.clone())
+                    })
+                };
+                let same_fs = SameFsCache::default();
                 let row_dst = row.downgrade();
                 let sender = setup_sender.clone();
-                let col_dir = setup_dir.clone();
                 let spring_drop = setup_spring.clone();
-                drop.connect_drop(move |_, value, _, _| {
+                let (drop_dest, drop_fs) = (row_dest.clone(), same_fs.clone());
+                drop.connect_drop(move |target, value, _, _| {
                     let Some(row_dst) = row_dst.upgrade() else {
                         return false;
                     };
@@ -745,25 +759,17 @@ impl FactoryComponent for Column {
                         id.remove();
                     }
                     row_dst.remove_css_class("spring-pending");
-                    let Ok(joined) = value.get::<String>() else {
+                    let Some(out) = dropped_files(target, value, drop_dest(), &drop_fs) else {
                         return false;
                     };
-                    // Into the row if it's a directory, else into the column's dir.
-                    let dest = rows
-                        .borrow()
-                        .of_row(&row_dst)
-                        .filter(|r| r.is_dir())
-                        .map(|r| r.path.clone())
-                        .unwrap_or_else(|| col_dir.clone());
-                    let _ = sender.output(ColumnOutput::Dropped {
-                        srcs: split_paths(&joined),
-                        dest,
-                        copy: copy_modifier_held(),
-                    });
+                    let _ = sender.output(out);
                     true
                 });
-                // Default to move; Ctrl switches to copy (drives the cursor too).
-                drop.connect_motion(move |_, _, _| drop_action());
+                // The hovered action drives the cursor (a "+" for copy).
+                let (motion_dest, motion_fs) = (row_dest.clone(), same_fs.clone());
+                drop.connect_motion(move |target, _, _| {
+                    hover_action(target, &motion_dest(), &motion_fs)
+                });
                 // While a drag hovers a directory row: highlight it as a drop target,
                 // and spring-load it — after a short blink (`.spring-pending`), open it
                 // as the next column so the drag can descend into it toward a deeper
@@ -775,9 +781,11 @@ impl FactoryComponent for Column {
                 let spring_arm = setup_spring.clone();
                 let spring_sel = setup_selection.clone();
                 let spring_cause = setup_cause.clone();
-                drop.connect_enter(move |_, _, _| {
+                let (enter_dest, enter_fs) = (row_dest, same_fs.clone());
+                drop.connect_enter(move |target, _, _| {
+                    let action = hover_action(target, &enter_dest(), &enter_fs);
                     let Some(row_hl) = row_hl.upgrade() else {
-                        return drop_action();
+                        return action;
                     };
                     let dir_path = rows_hl
                         .borrow()
@@ -810,11 +818,12 @@ impl FactoryComponent for Column {
                             *spring_arm.borrow_mut() = Some(id);
                         }
                     }
-                    drop_action()
+                    action
                 });
                 let row_hl2 = row.downgrade();
                 let spring_leave = setup_spring.clone();
                 drop.connect_leave(move |_| {
+                    same_fs.take();
                     if let Some(row) = row_hl2.upgrade() {
                         row.remove_css_class("drop-target");
                         row.remove_css_class("spring-pending");
@@ -1072,28 +1081,28 @@ impl FactoryComponent for Column {
             widgets.list_view.add_controller(click);
         }
 
-        // Dropping onto the empty list area moves into this column's directory.
+        // Files dropped onto the empty list area land in this column's directory.
         #[cfg(feature = "console")]
         {
-            let drop = gtk::DropTarget::new(
-                gtk::glib::Type::STRING,
-                gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
-            );
+            let drop = file_drop_target();
+            let same_fs = SameFsCache::default();
             let sender = sender.clone();
             let col_dir = self.dir.clone();
-            drop.connect_drop(move |_, value, _, _| {
-                let Ok(joined) = value.get::<String>() else {
+            let (drop_dir, drop_fs) = (col_dir.clone(), same_fs.clone());
+            drop.connect_drop(move |target, value, _, _| {
+                let Some(out) = dropped_files(target, value, drop_dir.clone(), &drop_fs) else {
                     return false;
                 };
-                let _ = sender.output(ColumnOutput::Dropped {
-                    srcs: split_paths(&joined),
-                    dest: col_dir.clone(),
-                    copy: copy_modifier_held(),
-                });
+                let _ = sender.output(out);
                 true
             });
-            drop.connect_motion(move |_, _, _| drop_action());
-            drop.connect_enter(move |_, _, _| drop_action());
+            let (motion_dir, motion_fs) = (col_dir.clone(), same_fs.clone());
+            drop.connect_motion(move |target, _, _| hover_action(target, &motion_dir, &motion_fs));
+            let enter_fs = same_fs.clone();
+            drop.connect_enter(move |target, _, _| hover_action(target, &col_dir, &enter_fs));
+            drop.connect_leave(move |_| {
+                same_fs.take();
+            });
             widgets.list_view.add_controller(drop);
         }
 
@@ -2086,56 +2095,104 @@ fn scroll_to_selected(list_view: &gtk::ListView, selection: &gtk::MultiSelection
     }
 }
 
-/// Drag payload codec: paths joined by the Unit Separator (U+001F). It can't be
-/// NUL — GTK string content is a C string, so an embedded NUL panics
-/// (`GStrInteriorNulError`) — but U+001F is a control char that never occurs in
-/// real paths, so multi-item drags survive any realistic filename.
+/// A drop target for dragged-in files. It accepts only a `gdk::FileList`
+/// (`text/uri-list` or a portal file transfer), so dragged text – even text that
+/// names paths – is never taken for files. It preloads the list while hovering, so
+/// the offered action can depend on where the files live.
 #[cfg(feature = "console")]
-const PATH_SEP: char = '\u{1f}';
-
-#[cfg(feature = "console")]
-fn join_paths(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(&PATH_SEP.to_string())
+fn file_drop_target() -> gtk::DropTarget {
+    let drop = gtk::DropTarget::new(
+        gtk::gdk::FileList::static_type(),
+        gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
+    );
+    drop.set_preload(true);
+    drop
 }
 
+/// Whether the hovering drag's files share a filesystem with a drop destination,
+/// remembered for the hover (motion fires on every pointer move) and keyed by the
+/// destination, since a recycled row can change what it names.
 #[cfg(feature = "console")]
-fn split_paths(joined: &str) -> Vec<PathBuf> {
-    joined
-        .split(PATH_SEP)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect()
+type SameFsCache = Rc<RefCell<Option<(PathBuf, bool)>>>;
+
+/// Whether the dragged files share `dest`'s filesystem; `None` until the file list
+/// has loaded. A drag from this app is read straight from its content, so the
+/// first hover already knows; another app's list arrives via the preload. A list
+/// naming anything non-local counts as another filesystem.
+#[cfg(feature = "console")]
+fn drag_same_fs(target: &gtk::DropTarget, dest: &Path, cache: &SameFsCache) -> Option<bool> {
+    if let Some((cached, same)) = &*cache.borrow() {
+        if cached == dest {
+            return Some(*same);
+        }
+    }
+    let list_type = gtk::gdk::FileList::static_type();
+    let value = target.value().or_else(|| {
+        let drag = target.current_drop()?.drag()?;
+        drag.content().value(list_type).ok()
+    })?;
+    let list = value.get::<gtk::gdk::FileList>().ok()?;
+    let uris = crate::clipboard::file_list_uris(&list);
+    let same = crate::clipboard::local_paths(&uris)
+        .is_ok_and(|srcs| crate::clipboard::same_filesystem(&srcs, dest));
+    *cache.borrow_mut() = Some((dest.to_path_buf(), same));
+    Some(same)
 }
 
-/// Whether **Ctrl** is held — read from the live keyboard state (the seat), since
-/// a DnD motion event's `current_event()` doesn't reliably carry the modifier.
-/// Ctrl is GDK's native copy modifier (shows the "+" cursor); Alt isn't a DnD
-/// modifier and is commonly grabbed by the compositor.
+/// The action a drag hovering `dest` prefers (`clipboard::preferred_drop_action`),
+/// returned from enter/motion so the cursor shows it. Ctrl/Shift are read from the
+/// live keyboard state for a drag started in this app (`Drop::drag()` is set only
+/// for those; a DnD motion event's `current_event()` doesn't reliably carry the
+/// modifier). For a drag from another app the compositor applies the modifiers
+/// while negotiating, and `dropped_files` honours the negotiated action.
 #[cfg(feature = "console")]
-fn copy_modifier_held() -> bool {
-    gtk::gdk::Display::default()
+fn hover_action(target: &gtk::DropTarget, dest: &Path, cache: &SameFsCache) -> gtk::gdk::DragAction {
+    let internal = target.current_drop().is_some_and(|d| d.drag().is_some());
+    let (ctrl, shift) = if internal {
+        modifiers_held()
+    } else {
+        (false, false)
+    };
+    crate::clipboard::preferred_drop_action(ctrl, shift, drag_same_fs(target, dest, cache))
+}
+
+/// The output for files dropped on `dest`: their URIs and whether the drop settled
+/// on copy (`clipboard::settle_drop_action` – the preferred action unless the drag
+/// negotiated another, so a source that offers only copy is never moved from).
+#[cfg(feature = "console")]
+fn dropped_files(
+    target: &gtk::DropTarget,
+    value: &gtk::glib::Value,
+    dest: PathBuf,
+    cache: &SameFsCache,
+) -> Option<ColumnOutput> {
+    let list = value.get::<gtk::gdk::FileList>().ok()?;
+    let preferred = hover_action(target, &dest, cache);
+    let negotiated = target
+        .current_drop()
+        .map(|d| d.actions())
+        .unwrap_or_else(gtk::gdk::DragAction::empty);
+    let action = crate::clipboard::settle_drop_action(negotiated, preferred);
+    Some(ColumnOutput::Dropped {
+        uris: crate::clipboard::file_list_uris(&list),
+        dest,
+        copy: action == gtk::gdk::DragAction::COPY,
+    })
+}
+
+/// Whether **Ctrl** and **Shift** are held, from the live keyboard state (the
+/// seat). Ctrl is GDK's copy modifier (the "+" cursor), Shift its move modifier.
+#[cfg(feature = "console")]
+fn modifiers_held() -> (bool, bool) {
+    let state = gtk::gdk::Display::default()
         .and_then(|d| d.default_seat())
         .and_then(|s| s.keyboard())
-        .map(|kb| {
-            kb.modifier_state()
-                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
-        })
-        .unwrap_or(false)
-}
-
-/// The drag action a drop should use: copy while Ctrl is held, else move.
-/// Returned from the drop target's enter/motion so the cursor matches.
-#[cfg(feature = "console")]
-fn drop_action() -> gtk::gdk::DragAction {
-    if copy_modifier_held() {
-        gtk::gdk::DragAction::COPY
-    } else {
-        gtk::gdk::DragAction::MOVE
-    }
+        .map(|kb| kb.modifier_state())
+        .unwrap_or_else(gtk::gdk::ModifierType::empty);
+    (
+        state.contains(gtk::gdk::ModifierType::CONTROL_MASK),
+        state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
+    )
 }
 
 /// All currently-selected paths (for a multi-item drag).

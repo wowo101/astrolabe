@@ -284,10 +284,11 @@ pub enum AppMsg {
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
-    /// Paths were drag-and-dropped onto a directory — move (or copy, with Ctrl).
+    /// Files (as URIs) were drag-and-dropped onto a directory — copy or move them
+    /// (`copy` is the action the drop settled on; see `clipboard::settle_drop_action`).
     #[cfg(feature = "console")]
     ColumnDropped {
-        srcs: Vec<PathBuf>,
+        uris: Vec<String>,
         dest: PathBuf,
         copy: bool,
     },
@@ -1526,8 +1527,8 @@ impl SimpleComponent for App {
                     AppMsg::ColumnRenamed { old_path, new_name }
                 }
                 #[cfg(feature = "console")]
-                ColumnOutput::Dropped { srcs, dest, copy } => {
-                    AppMsg::ColumnDropped { srcs, dest, copy }
+                ColumnOutput::Dropped { uris, dest, copy } => {
+                    AppMsg::ColumnDropped { uris, dest, copy }
                 }
                 #[cfg(feature = "console")]
                 ColumnOutput::ContextTarget { index, path } => {
@@ -2635,17 +2636,23 @@ impl SimpleComponent for App {
                 *self.selection.borrow_mut() = vec![dest];
             }
 
-            // A drag-and-drop → move (or copy, with Ctrl) the sources into the
-            // destination directory (`transfer` skips no-op moves into the same dir).
+            // A drag-and-drop → copy or move the dropped files into the destination
+            // directory (`transfer` skips no-op moves into the same dir). Only local
+            // files: a remote or virtual URI refuses the whole drop.
             #[cfg(feature = "console")]
-            AppMsg::ColumnDropped { srcs, dest, copy } => {
-                let mode = if copy { ClipMode::Copy } else { ClipMode::Move };
-                let proceed = AppMsg::DropConfirmed {
-                    srcs: srcs.clone(),
-                    dest: dest.clone(),
-                    copy,
-                };
-                self.transfer(&srcs, &dest, mode, false, proceed, &sender);
+            AppMsg::ColumnDropped { uris, dest, copy } => {
+                match crate::clipboard::local_paths(&uris) {
+                    Ok(srcs) => {
+                        let mode = if copy { ClipMode::Copy } else { ClipMode::Move };
+                        let proceed = AppMsg::DropConfirmed {
+                            srcs: srcs.clone(),
+                            dest: dest.clone(),
+                            copy,
+                        };
+                        self.transfer(&srcs, &dest, mode, false, proceed, &sender);
+                    }
+                    Err(why) => self.refuse(&format!("drop: {why}")),
+                }
             }
 
             // Cancel a held set (Escape): clear it, the cut dimming and our claim on
