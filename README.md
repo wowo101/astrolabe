@@ -410,15 +410,17 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       same-named item in the trash is left alone; if the entry is gone, undo says so and stays put),
       move/rename → move back, copy → trash the copies, new-folder → `rmdir`, compress → trash the
       archive. **Neither direction overwrites silently:**
-      a move/rename **re-decides** on both redo *and* undo (its inverse is an `mv` back), re-checking
-      the current filesystem and asking Replace/Cancel on a collision that appeared since; the
-      copy/trash/mkdir inverses can't clobber, so they skip it. The entry
+      a move/rename **re-checks** the current filesystem on both redo *and* undo (its inverse is an
+      `mv` back), and when something has taken a path since, undo/redo **refuses** and names what's in
+      the way (no Replace while reversing a mistake); the entry stays put. The copy/trash/mkdir
+      inverses can't clobber, so they skip it. An undo whose trashed items have left the Trash skips
+      those with a note, and is dropped if nothing is left to do, so it can't block older entries. A
+      Replace whose transfer fails halfway still leaves an undo entry that restores the replaced items. The entry
       moves between an undo and a redo stack, committed **only when its command succeeds** (a failed
       or polkit-cancelled step changes neither stack); a fresh action clears the redo branch. Both
       stacks are **global, not per-directory** (undo means "reverse my last action, wherever I am" —
       a temporal axis, unlike the per-directory transcript), and undo/redo elevate via `pkexec` like
-      any action. A confirmation dialog acts only on the entry it asked about, even if another action
-      finished meanwhile.
+      any action.
 - [x] **Overwrite confirmation**: a copy or move (paste **or** drag-drop) into a directory that
       already holds a same-named entry first raises a modal **Replace / Cancel** dialog
       (`adw::AlertDialog`) naming the collisions — so overwriting is never silent. **Replace moves the
@@ -438,11 +440,16 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
       the held set once it succeeds; a copy keeps it (paste into several places). **Pasting a copy
-      into its own folder duplicates** it as "name (copy).ext"; an item is never copied into itself. **Cut dims the held rows** until
+      into its own folder duplicates** it as "name (copy).ext"; an item is never copied into itself.
+      Two items with the same name can't be dropped into one folder (refused), and a copy or move
+      still running holds its target names, so a quick second paste picks "(copy 2)" or asks.
+      Actions refuse names that aren't valid UTF-8 (the command form can't carry them yet). **Cut dims the held rows** until
       paste or **Esc** (cancel).
 - [x] **Each command owns its output block**, placed under its own `❯` line: output from a
       command still running lands there even after you navigate elsewhere, and concurrent commands
-      don't mix. A running command shows a **stop** button. A block keeps the last 256 KiB (older
+      don't mix. A running command shows a **stop** button, which ends every process it started
+      (commands run in their own process group); elevated (`pkexec`) commands have none, since their
+      processes run as root. A block keeps the last 256 KiB (older
       output is dropped with a marker) and redraws at most every 80 ms, so `yes` or a huge `cat`
       can't stall the app; multibyte characters split across reads are kept whole.
 - [x] **The log opens only on output** (not on the act of running): a command — typed or action —
@@ -452,7 +459,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       file**, or the context menu, flips the name to an entry (name stem pre-selected);
       Enter commits as `mv -T`, Esc / click-away cancels. A name with `/`, or `.`/`..`, is refused,
       and so is a name already taken in the folder (pick another, as in Files) — a rename never
-      replaces anything. The row keeps a stable structure (a `GtkStack`
+      replaces anything. A case-only rename on a case-insensitive filesystem (vfat, exFAT) works. The row keeps a stable structure (a `GtkStack`
       swaps label↔entry) so the recycler isn't disturbed. The renamed file **stays selected and
       scrolls back into view** (the column's `desired` follows to the new name, so the monitor-driven
       re-apply re-selects it) rather than dropping the selection.
@@ -479,9 +486,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       on the clicked row, plus **New Folder** and **Open Terminal Here** — each routed through the same
       action as the bar (the terminal launch is a leaf, like Open). Items are normal weight. Right-click
       targets the row without navigating into it.
-- [x] **Open Terminal Here**: launches **Kitty running fish** in the clicked directory (or the column's
-      directory off a file/empty space) — a `kitty --directory <dir> fish` spawn, like Open is a leaf
-      launch rather than a filesystem action.
+- [x] **Open Terminal Here**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
+      first known terminal on `PATH`) running your shell in the clicked directory (or the column's
+      directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).

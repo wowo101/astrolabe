@@ -417,10 +417,10 @@ impl Console {
 
     /// Append the submitted command line (the `❯ …` echo) to the current dir's
     /// transcript — syntax-highlighted, matching the input, with a repeat button.
-    /// With a `run` id, an (initially hidden) output block and a stop button are
-    /// placed under it; `stream_output`/`finish_output` address them by that id, so
+    /// With a `run` id, an (initially hidden) output block is placed under it, and a
+    /// stop button beside it when `stoppable`; `stream_output`/`finish_output` address them by that id, so
     /// output lands under its own command even if you navigate away meanwhile.
-    pub fn append_command(&self, command: &str, run: Option<u64>) {
+    pub fn append_command(&self, command: &str, run: Option<u64>, stoppable: bool) {
         let on_submit = self.on_submit.clone();
         let on_stop = self.on_stop.clone();
         let runs = self.runs.clone();
@@ -444,7 +444,7 @@ impl Console {
             stop.add_css_class("command-stop");
             stop.set_tooltip_text(Some("Stop"));
             stop.set_valign(gtk::Align::Start);
-            stop.set_visible(run.is_some());
+            stop.set_visible(run.is_some() && stoppable);
             if let Some(id) = run {
                 stop.connect_clicked(move |_| on_stop(id));
             }

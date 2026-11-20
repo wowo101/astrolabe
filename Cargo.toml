@@ -37,6 +37,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # digits (arbitrary_precision) in the pretty-print.
 pulldown-cmark = { version = "0.12", default-features = false }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+# Process groups for the console's stop button (setpgid/kill); already in the
+# dependency graph via glib.
+libc = "0.2"
 sourceview5 = { version = "0.9", optional = true }
 poppler = { version = "0.6", features = ["render"], optional = true }
 # Bounds the treemap's directory-size cache (LRU) so an unbounded walk of a huge

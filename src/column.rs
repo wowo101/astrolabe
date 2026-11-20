@@ -264,9 +264,7 @@ pub enum ColumnOutput {
         file: gio::File,
         is_dir: bool,
         /// The entry's size from its listing entry (bytes; following a working
-        /// symlink), so a consumer needn't query the file again. The app doesn't
-        /// read it yet (it queries the size itself).
-        #[allow(dead_code)]
+        /// symlink), so a consumer needn't query the file again.
         size: u64,
     },
     /// More than one entry is selected (Ctrl/Shift) — a set to act on, not to

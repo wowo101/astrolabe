@@ -5,6 +5,54 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-19 — Follow-up review of the action fixes; column/preview branch merged
+
+An independent review of the action-fix commit found that the new promise still had holes. Fixed:
+
+- **Replace on undo/redo overwrote in place** (the trash step existed only for a forward Replace).
+  Redo of a copy after you'd re-created the target merged into it — the original bug, by another
+  door. Undo and redo now **refuse** on a collision and name the path in the way, with no Replace
+  option. Prepending a trash step to inverses was the alternative; refused because a dialog offering
+  to overwrite *while you undo a mistake* is the worst-timed question the app could ask. The entry
+  ids that kept confirmation dialogs honest went with the dialogs.
+- **Same-named sources overwrote each other** (`/a/README.md` + `/b/README.md` → one target, the
+  second `mv -T` destroying the first): refused now. Targets of transfers still running count as
+  taken, so two quick Ctrl+V's no longer pick the same "(copy)" name.
+- **A failed Replace left the original in the Trash with no undo entry** (the action commits only on
+  success): a restore-only entry is pushed instead, with a note.
+- **An unresolvable undo pinned the stack** (re-pushed forever after the Trash was emptied). Missing
+  items are skipped with a note; an entry with nothing left is dropped.
+- **Stop killed only `sh`**; `a && b` and pipelines kept running and holding the pipe. Commands now
+  start in their own process group and Stop sends SIGTERM to the group — a test runs
+  `sleep 30 | cat`, stops it, and asserts the group is gone; it fails when only the shell is
+  signalled. Elevated runs get no Stop (root's processes are out of reach).
+- Case-only renames on case-insensitive filesystems (same inode) are allowed; actions refuse
+  non-UTF-8 names with a pointer to the console (command strings are built with
+  `to_string_lossy`, which would act on a mangled path); the dialog text says Replace trashes.
+
+**Column/preview branch merged** (the `C*` review share, done in a worktree):
+
+- **Every closed column leaked** its directory model (still enumerating and monitoring), list view
+  and rows — closures captured the widgets that own them. Captures are weak and `shutdown` detaches
+  everything; a debug-only check warns if a model outlives its column by a second.
+- **The stale-check re-enumerated forever** in a busy or big folder: it compared counts mid-load and
+  reacted to plain `CHANGED` events (an appended log meant a `read_dir` every 250 ms). Only
+  add/delete/move events count, it waits for the load, and counts off-thread.
+- **Rename and right-click**: an untouched entry no longer renames " foo" to "foo"; the slow-click
+  timer can't fire mid-drag or on a row you arrowed to; recycled rows can't carry an open entry;
+  right-click outside a multi-selection selects the clicked row (it acted on one row while three were
+  highlighted); Ctrl-clicking away the only selection sticks.
+- **Preview**: images decode off the main thread (a 5K PNG blocked 132 ms; the message now takes
+  ~55 µs), stale renders are dropped by one counter, grep jumps in Markdown/JSON show raw text so the
+  line matches, JSON keeps key order and big integers, large non-ASCII files no longer fall back to
+  an icon when the 256 KiB cut splits a character, loose Markdown lists keep the bullet on the line.
+- **Header and sort**: the header tally sits below the sort model (the second load batch of /usr/lib
+  recounted all 5135 entries); the sorter is key-based (type sort 26.8 → 13.2 ms on 5135 entries).
+- Favourites are escaped and written atomically (through a Stow symlink), an emptied rail stays empty,
+  Trash follows `XDG_DATA_HOME`; "Open Terminal Here" uses `$TERMINAL` / `xdg-terminal-exec` and
+  reaps the child (it left a zombie per launch).
+- The column hands its listing's file size to the app, so selecting a file no longer stats it.
+
 ## 2026-11-19 — Review fixes: console input, results, powerline, treemap (merged branch)
 
 The `T*` share of the review, done in a worktree and merged here.

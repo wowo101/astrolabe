@@ -69,6 +69,10 @@ pub struct App {
     /// The next run id handed out by `RunCommand`.
     #[cfg(feature = "console")]
     next_run: Cell<u64>,
+    /// Targets of copies/moves still running: the planner treats them as taken, so
+    /// two quick pastes can't pick the same name or overwrite each other.
+    #[cfg(feature = "console")]
+    inflight: RefCell<std::collections::HashSet<PathBuf>>,
     /// Number of commands currently running — drives the console busy spinner.
     #[cfg(feature = "console")]
     commands_running: std::cell::Cell<u32>,
@@ -212,6 +216,8 @@ pub enum AppMsg {
         index: usize,
         file: gio::File,
         is_dir: bool,
+        /// Size from the column's listing (so selecting needn't stat the file).
+        size: u64,
     },
     /// Several entries selected in the column at `index` — a set to act on.
     ColumnMultiSelected {
@@ -311,14 +317,6 @@ pub enum AppMsg {
         dest: PathBuf,
         copy: bool,
     },
-    /// Undo after the user confirmed overwriting — run the undo stack's top if it is
-    /// still entry `id` (the one the dialog asked about).
-    #[cfg(feature = "console")]
-    UndoConfirmed(u64),
-    /// Redo after the user confirmed overwriting — run the redo stack's top if it is
-    /// still entry `id`.
-    #[cfg(feature = "console")]
-    RedoConfirmed(u64),
     /// Add `dir` to the favourites rail — opens the icon picker first.
     #[cfg(feature = "console")]
     AddFavourite(PathBuf),
@@ -1132,20 +1130,24 @@ impl App {
 
     /// Pop the top of the undo stack and run its inverse (elevated if needed). On
     /// success it moves to the redo stack; on failure, back to undo (handled in
-    /// `CommandDone`). With `only`, act only if the top is still that entry (a
-    /// confirmation dialog's answer must not apply to a different action). An
-    /// inverse that can't be resolved (its trashed items are gone) stays put and
-    /// says why in the log. Callers do any overwrite re-check first.
+    /// `CommandDone`). An inverse with nothing left to restore (its trashed items are
+    /// gone) is dropped with a note, so it can't pin older entries. Callers do the
+    /// overwrite re-check first.
     #[cfg(feature = "console")]
-    fn undo_top(&self, only: Option<u64>, sender: &ComponentSender<Self>) {
-        let mut stack = self.undo_stack.borrow_mut();
-        if only.is_some_and(|id| stack.last().map(|r| r.id) != Some(id)) {
+    fn undo_top(&self, sender: &ComponentSender<Self>) {
+        let Some(r) = self.undo_stack.borrow_mut().pop() else {
             return;
-        }
-        let Some(r) = stack.pop() else { return };
+        };
         match r.inverse.resolve() {
-            Ok(inverse) => {
-                drop(stack);
+            Ok((inverse, missing)) => {
+                if !missing.is_empty() {
+                    let names: Vec<String> =
+                        missing.iter().map(|p| p.display().to_string()).collect();
+                    self.refuse(&format!(
+                        "undo: not in your Trash any more, skipped: {}",
+                        names.join(", ")
+                    ));
+                }
                 let cmd = elevate_if_needed(inverse, &r.write_dirs);
                 sender.input(AppMsg::RunCommand {
                     cmd,
@@ -1154,27 +1156,19 @@ impl App {
                     release_clipboard: false,
                 });
             }
-            Err(why) => {
-                stack.push(r);
-                drop(stack);
-                self.reveal_history();
-                self.console.append_output(&why);
-            }
+            Err(why) => self.refuse(&format!("{why} (dropped from undo)")),
         }
         self.update_action_bar();
     }
 
     /// Pop the top of the redo stack and re-run its forward command (elevated if
     /// needed). On success it returns to the undo stack; on failure, back to redo
-    /// (handled in `CommandDone`). `only` as for `undo_top`.
+    /// (handled in `CommandDone`).
     #[cfg(feature = "console")]
-    fn redo_top(&self, only: Option<u64>, sender: &ComponentSender<Self>) {
-        let mut stack = self.redo_stack.borrow_mut();
-        if only.is_some_and(|id| stack.last().map(|r| r.id) != Some(id)) {
+    fn redo_top(&self, sender: &ComponentSender<Self>) {
+        let Some(mut r) = self.redo_stack.borrow_mut().pop() else {
             return;
-        }
-        let Some(mut r) = stack.pop() else { return };
-        drop(stack);
+        };
         r.before_forward();
         let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
         sender.input(AppMsg::RunCommand {
@@ -1257,12 +1251,24 @@ impl App {
     ) {
         let release_clipboard =
             mode == ClipMode::Move && matches!(proceed, AppMsg::PasteConfirmed(_));
-        let plan = plan_transfer(srcs, dest, mode);
+        if let Some(p) = srcs.iter().find(|p| p.to_str().is_none()) {
+            self.refuse(&format!("{}: names that aren't valid UTF-8 aren't supported by actions yet; use the console", p.display()));
+            return;
+        }
+        let plan = plan_transfer(srcs, dest, mode, &self.inflight.borrow());
+        if let Some(clash) = plan.clashes.first() {
+            let name = clash.file_name().unwrap_or_default().to_string_lossy();
+            self.refuse(&format!("two of these items are named “{name}”; they can't land in one folder"));
+            return;
+        }
         if !confirmed && !plan.conflicts.is_empty() {
             self.confirm_overwrite(&plan.conflicts, proceed, sender);
             return;
         }
         if let Some(r) = plan.reversible(mode, dest, confirmed) {
+            self.inflight
+                .borrow_mut()
+                .extend(plan.pairs.iter().map(|(_, t)| t.clone()));
             self.run_reversible(r, release_clipboard, sender);
         }
     }
@@ -1369,11 +1375,12 @@ impl SimpleComponent for App {
                     index,
                     file,
                     is_dir,
-                    ..
+                    size,
                 } => AppMsg::ColumnSelected {
                     index,
                     file,
                     is_dir,
+                    size,
                 },
                 ColumnOutput::MultiSelected {
                     index,
@@ -1507,6 +1514,8 @@ impl SimpleComponent for App {
             running: RefCell::new(std::collections::HashMap::new()),
             #[cfg(feature = "console")]
             next_run: Cell::new(1),
+            #[cfg(feature = "console")]
+            inflight: RefCell::new(std::collections::HashSet::new()),
             #[cfg(feature = "console")]
             commands_running: std::cell::Cell::new(0),
             #[cfg(feature = "console")]
@@ -2025,6 +2034,7 @@ impl SimpleComponent for App {
                 index,
                 file,
                 is_dir,
+                size,
             } => {
                 let Some(path) = file.path() else {
                     return; // not a local path; nothing to navigate to
@@ -2064,7 +2074,7 @@ impl SimpleComponent for App {
                     #[cfg(feature = "treemap")]
                     self.show_map_pane();
                 } else {
-                    self.show_file(&path, index, None, None);
+                    self.show_file(&path, index, None, Some(size));
                 }
             }
 
@@ -2203,46 +2213,40 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Undo: re-run the top reversible's inverse. Peek first — if undoing
-            // would now overwrite (an `mv` back onto a path that reappeared), confirm:
-            // Replace runs it (UndoConfirmed pops + runs), Cancel leaves it on the
-            // stack. Otherwise run straight away. The inverse runs as a normal command.
+            // Undo: run the top reversible's inverse. If undoing would now overwrite
+            // (an `mv` back onto a path that something else has taken since), refuse
+            // and say what is in the way; the entry stays on the stack. There is no
+            // Replace here: the user is reversing a mistake, and overwriting at that
+            // moment is the last thing they'd expect.
             #[cfg(feature = "console")]
             AppMsg::ActionUndo => {
                 let top = self.undo_stack.borrow().last().cloned();
                 if let Some(r) = top {
-                    let conflicts = r.undo_check.conflicts();
-                    if !conflicts.is_empty() {
-                        self.confirm_overwrite(&conflicts, AppMsg::UndoConfirmed(r.id), &sender);
-                        return;
+                    match r.undo_check.conflicts().first() {
+                        Some(c) => self.refuse(&format!(
+                            "can't undo yet: “{}” exists now; move it away first",
+                            c.display()
+                        )),
+                        None => self.undo_top(&sender),
                     }
-                    self.undo_top(None, &sender);
                 }
             }
 
-            // The user confirmed overwriting on undo → run the entry it asked about.
-            #[cfg(feature = "console")]
-            AppMsg::UndoConfirmed(id) => self.undo_top(Some(id), &sender),
-
-            // Redo: re-run the top of the redo stack. Peek first — if redoing would
-            // now overwrite, confirm (RedoConfirmed pops + runs; Cancel leaves it on
-            // the stack). Otherwise run straight away.
+            // Redo: re-run the top of the redo stack, refusing the same way when its
+            // targets have been taken since.
             #[cfg(feature = "console")]
             AppMsg::ActionRedo => {
                 let top = self.redo_stack.borrow().last().cloned();
                 if let Some(r) = top {
-                    let conflicts = r.redo_check.conflicts();
-                    if !conflicts.is_empty() {
-                        self.confirm_overwrite(&conflicts, AppMsg::RedoConfirmed(r.id), &sender);
-                        return;
+                    match r.redo_check.conflicts().first() {
+                        Some(c) => self.refuse(&format!(
+                            "can't redo yet: “{}” exists now; move it away first",
+                            c.display()
+                        )),
+                        None => self.redo_top(&sender),
                     }
-                    self.redo_top(None, &sender);
                 }
             }
-
-            // The user confirmed overwriting on redo → run the entry it asked about.
-            #[cfg(feature = "console")]
-            AppMsg::RedoConfirmed(id) => self.redo_top(Some(id), &sender),
 
             // Add a folder to the favourites rail — pick an icon first.
             #[cfg(feature = "console")]
@@ -2300,7 +2304,9 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
-                if !targets.is_empty() {
+                if targets.iter().any(|p| p.to_str().is_none()) {
+                    self.refuse("trash: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
+                } else if !targets.is_empty() {
                     // Forward: trash (removes the entries from their parent dirs).
                     // Inverse: restore exactly the trash entries this run made (see
                     // `Inverse::resolve`). Both touch the parents → elevate on those.
@@ -2378,6 +2384,10 @@ impl SimpleComponent for App {
                 else {
                     return;
                 };
+                if sel.iter().any(|p| p.to_str().is_none()) {
+                    self.refuse("compress: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
+                    return;
+                }
                 if sel.iter().any(|p| p.parent() != Some(parent.as_path())) {
                     self.refuse("compress: the items must be in one folder");
                     return;
@@ -2437,9 +2447,20 @@ impl SimpleComponent for App {
                 if dest == old_path {
                     return;
                 }
-                if std::fs::symlink_metadata(&dest).is_ok() {
-                    self.refuse(&format!("rename: “{new_name}” already exists here"));
+                if old_path.to_str().is_none() {
+                    self.refuse("rename: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
                     return;
+                }
+                if let Ok(existing) = std::fs::symlink_metadata(&dest) {
+                    // On a case-insensitive filesystem, "Foo.txt" for "foo.txt" finds
+                    // the file itself: same inode, so it's a case-only rename.
+                    use std::os::unix::fs::MetadataExt;
+                    let same = std::fs::symlink_metadata(&old_path)
+                        .is_ok_and(|m| m.dev() == existing.dev() && m.ino() == existing.ino());
+                    if !same {
+                        self.refuse(&format!("rename: “{new_name}” already exists here"));
+                        return;
+                    }
                 }
                 let old_q = shell_quote(&old_path.to_string_lossy());
                 let new_q = shell_quote(&dest.to_string_lossy());
@@ -2554,7 +2575,7 @@ impl SimpleComponent for App {
                 // `cd` is app-owned: intercept it and navigate the browser
                 // instead of spawning a shell (the columns *are* the cwd).
                 if let Some(target) = parse_cd(&cmd, &cwd) {
-                    self.console.append_command(&cmd, None);
+                    self.console.append_command(&cmd, None, false);
                     if target.is_dir() {
                         self.go_to(&target);
                     } else {
@@ -2568,13 +2589,16 @@ impl SimpleComponent for App {
                 // expanded against the effective env, so `export PATH=$PATH:/x`
                 // works. Recorded in the transcript (it's a state change), not run.
                 if self.contexts.fold(&cwd, &cmd) {
-                    self.console.append_command(&cmd, None);
+                    self.console.append_command(&cmd, None, false);
                     return;
                 }
 
                 let run_id = self.next_run.get();
                 self.next_run.set(run_id + 1);
-                self.console.append_command(&cmd, Some(run_id));
+                // An elevated command's processes run as root, out of our reach, so it
+                // gets no stop button.
+                let stoppable = !cmd.starts_with("pkexec ");
+                self.console.append_command(&cmd, Some(run_id), stoppable);
 
                 // A recognised search (grep/rg/find/fd/glob) routes its output to
                 // the results pane, not the transcript. Neither pane opens eagerly:
@@ -2596,6 +2620,7 @@ impl SimpleComponent for App {
                     gio::SubprocessFlags::STDOUT_PIPE | stderr_flag,
                 );
                 launcher.set_cwd(&cwd);
+                own_process_group(&launcher);
 
                 // Build the argv. With mise, run via `mise exec` so the command
                 // gets *this directory's* declared env (like a real terminal here);
@@ -2728,7 +2753,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::StopCommand(run) => {
                 if let Some(proc) = self.running.borrow().get(&run) {
-                    proc.force_exit();
+                    stop_process_group(proc);
                 }
             }
 
@@ -2791,11 +2816,35 @@ impl SimpleComponent for App {
                             r.write_dirs.clone()
                         }
                     };
+                    if let UndoCommit::Action(r) | UndoCommit::Redo(r) = &commit {
+                        if let OverwriteCheck::Targets(targets) = &r.redo_check {
+                            let mut inflight = self.inflight.borrow_mut();
+                            for t in targets {
+                                inflight.remove(t);
+                            }
+                        }
+                    }
                     match commit {
                         UndoCommit::Action(r) => {
                             if success {
                                 self.undo_stack.borrow_mut().push(r);
                                 self.redo_stack.borrow_mut().clear();
+                            } else if !r.inverse.restore.is_empty() {
+                                // A Replace whose transfer failed after the trash step:
+                                // keep a way back for the replaced items.
+                                self.refuse(
+                                    "the items being replaced are in the Trash; Undo restores them once their names are free",
+                                );
+                                self.undo_stack.borrow_mut().push(Reversible::new(
+                                    format!("gio trash -f -- {}", quote_paths(&r.inverse.restore)),
+                                    Inverse {
+                                        cmd: None,
+                                        ..r.inverse
+                                    },
+                                    r.write_dirs,
+                                    OverwriteCheck::Skip,
+                                    OverwriteCheck::Targets(Vec::new()),
+                                ));
                             }
                         }
                         UndoCommit::Undo(r) => {

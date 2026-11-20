@@ -230,10 +230,10 @@ makes undo refuse, visibly) — and undo cannot resurrect data a forward `cp`/`m
 that gap not with snapshots but by **never overwriting, in any direction, without the trash in
 between**: each reversible action records, per direction, the paths it *creates* (an
 `OverwriteCheck`), and the forward run, a redo, and an undo all re-check those against the *current*
-filesystem and ask **Replace / Cancel** on a collision that's appeared since. **Replace trashes the
-existing item first**, so the replaced original is one more thing undo restores; a rename never
-replaces at all (a taken name is refused). So a move — whose inverse is itself an `mv` *back* — is
-guarded undoing as well as redoing; trash/`rmdir`/restore and a copy's trash-the-copies inverse
+filesystem. A forward copy/move asks **Replace / Cancel**, and **Replace trashes the existing item
+first**, so the replaced original is one more thing undo restores; a rename never replaces at all (a
+taken name is refused), and neither do undo and redo — they refuse and name what's in the way. So a
+move — whose inverse is itself an `mv` *back* — is guarded undoing as well as redoing; trash/`rmdir`/restore and a copy's trash-the-copies inverse
 can't clobber, so they skip the check. The promise is symmetric, which matters because the surprise
 would land exactly when someone is already undoing a mistake.) A typed
 command is **not** auto-undoable: the user is driving the shell directly and can type the inverse

@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use relm4::gtk::{gio, glib, prelude::*};
 
@@ -24,11 +23,9 @@ pub enum ClipMode {
 /// elevates via `pkexec` when needed. Undo runs the inverse, redo re-runs the
 /// forward; an entry moves between the undo and redo stacks rather than being
 /// rebuilt. Committed to a stack only once its command *succeeds*, so a failed or
-/// polkit-cancelled run changes neither stack. `id` identifies the entry, so a
-/// confirmation dialog acts on the entry it asked about even if the stack moved.
+/// polkit-cancelled run changes neither stack.
 #[derive(Debug, Clone)]
 pub(crate) struct Reversible {
-    pub id: u64,
     pub forward: String,
     pub inverse: Inverse,
     pub write_dirs: Vec<PathBuf>,
@@ -48,9 +45,7 @@ impl Reversible {
         redo_check: OverwriteCheck,
         undo_check: OverwriteCheck,
     ) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Reversible {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
             forward,
             inverse,
             write_dirs,
@@ -100,11 +95,14 @@ impl Inverse {
         }
     }
 
-    /// The shell command that reverses the action now. Fails (with a message for the
-    /// log) when a trashed path can no longer be found in the trash — emptied, or
-    /// restored by hand — so undo never claims a restore it can't do.
-    pub(crate) fn resolve(&self) -> Result<String, String> {
+    /// The shell command that reverses the action now, and the trashed paths that
+    /// can't be restored because their trash entry is gone (the trash was emptied,
+    /// the item restored by hand, or nothing was trashed because a redo found it
+    /// already gone). Those are skipped; when nothing at all is left to run, this is
+    /// an error message for the log.
+    pub(crate) fn resolve(&self) -> Result<(String, Vec<PathBuf>), String> {
         let mut parts: Vec<String> = self.cmd.iter().cloned().collect();
+        let mut missing = Vec::new();
         if !self.restore.is_empty() {
             let entries = trash_entries(&self.restore);
             for p in &self.restore {
@@ -114,19 +112,17 @@ impl Inverse {
                     .max_by_key(|e| e.deleted);
                 match newest {
                     Some(e) => parts.push(format!("gio trash --restore {}", shell_quote(&e.uri))),
-                    None => {
-                        return Err(format!(
-                            "can't undo: “{}” is no longer in the Trash",
-                            p.display()
-                        ))
-                    }
+                    None => missing.push(p.clone()),
                 }
             }
         }
         if parts.is_empty() {
-            return Err("nothing to undo".into());
+            return Err(match missing.first() {
+                Some(p) => format!("can't undo: “{}” is no longer in your Trash", p.display()),
+                None => "nothing to undo".into(),
+            });
         }
-        Ok(parts.join(" && "))
+        Ok((parts.join(" && "), missing))
     }
 }
 
@@ -276,43 +272,67 @@ pub(crate) fn elevate_if_needed(cmd: String, write_dirs: &[PathBuf]) -> String {
 }
 
 /// A planned copy or move of `srcs` into a directory: each source paired with the
-/// path it lands at, and the existing entries that landing would overwrite.
-/// Copying an item into its own directory makes a "name (copy)" duplicate (the
-/// gesture behind Ctrl+C, Ctrl+V in one folder); moving it there is a no-op, so it
-/// is left out, as is any item that would land inside itself.
+/// path it lands at, the existing entries that landing would overwrite, and the
+/// targets two sources would both land on (the transfer must be refused: the second
+/// would silently overwrite the first). Copying an item into its own directory makes
+/// a "name (copy)" duplicate (the gesture behind Ctrl+C, Ctrl+V in one folder);
+/// moving it there is a no-op, so it is left out, as is any item that would land
+/// inside itself.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Transfer {
     pub pairs: Vec<(PathBuf, PathBuf)>,
     pub conflicts: Vec<PathBuf>,
+    pub clashes: Vec<PathBuf>,
 }
 
-pub(crate) fn plan_transfer(srcs: &[PathBuf], dest: &Path, mode: ClipMode) -> Transfer {
+/// Plan the transfer. `taken` holds targets of transfers still running: they count
+/// as existing, so two quick pastes can't pick the same "(copy)" name or overwrite
+/// each other.
+pub(crate) fn plan_transfer(
+    srcs: &[PathBuf],
+    dest: &Path,
+    mode: ClipMode,
+    taken: &HashSet<PathBuf>,
+) -> Transfer {
+    let exists = |p: &Path| taken.contains(p) || std::fs::symlink_metadata(p).is_ok();
     let mut pairs = Vec::new();
     let mut conflicts = Vec::new();
+    let mut clashes = Vec::new();
+    let mut planned: HashSet<PathBuf> = HashSet::new();
     for src in srcs {
         let Some(name) = src.file_name() else { continue };
         // Never into itself or below itself (`cp -r a a/b` recurses forever).
         if dest.starts_with(src) {
             continue;
         }
-        if src.parent() == Some(dest) {
-            if mode == ClipMode::Copy {
-                pairs.push((src.clone(), copy_name(dest, src)));
+        let target = if src.parent() == Some(dest) {
+            if mode == ClipMode::Move {
+                continue;
             }
+            copy_name(dest, src, |p| exists(p) || planned.contains(p))
+        } else {
+            let target = dest.join(name);
+            if exists(&target) {
+                conflicts.push(target.clone());
+            }
+            target
+        };
+        if !planned.insert(target.clone()) {
+            clashes.push(target);
             continue;
-        }
-        let target = dest.join(name);
-        if std::fs::symlink_metadata(&target).is_ok() {
-            conflicts.push(target.clone());
         }
         pairs.push((src.clone(), target));
     }
-    Transfer { pairs, conflicts }
+    Transfer {
+        pairs,
+        conflicts,
+        clashes,
+    }
 }
 
 /// A free "stem (copy).ext" name for a duplicate of `src` in `dir`, then
-/// "stem (copy 2).ext", and so on.
-fn copy_name(dir: &Path, src: &Path) -> PathBuf {
+/// "stem (copy 2).ext", and so on, skipping names `taken` reports as used.
+fn copy_name(dir: &Path, src: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let name = src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -323,7 +343,7 @@ fn copy_name(dir: &Path, src: &Path) -> PathBuf {
     };
     let mut candidate = dir.join(format!("{stem} (copy){ext}"));
     let mut n = 2;
-    while std::fs::symlink_metadata(&candidate).is_ok() {
+    while taken(&candidate) {
         candidate = dir.join(format!("{stem} (copy {n}){ext}"));
         n += 1;
     }
@@ -396,7 +416,7 @@ impl Transfer {
         write_dirs.push(dest.to_path_buf());
         write_dirs.sort();
         write_dirs.dedup();
-        let mut r = Reversible::new(
+        Some(Reversible::new(
             steps.join(" && "),
             Inverse {
                 cmd: Some(undo_cmd),
@@ -408,9 +428,7 @@ impl Transfer {
             // appeared there after the original run.
             OverwriteCheck::Targets(targets),
             undo_check,
-        );
-        r.before_forward();
-        Some(r)
+        ))
     }
 }
 
@@ -451,7 +469,7 @@ pub(crate) fn overwrite_body(conflicts: &[PathBuf]) -> String {
     } else {
         format!("{} items already exist here: {list}.", conflicts.len())
     };
-    format!("{head} Replacing overwrites them — this can’t be undone.")
+    format!("{head} Replacing moves them to the Trash.")
 }
 
 /// Byte cap on a search subprocess's stream. A search is unbounded (`grep . /`,
@@ -546,6 +564,28 @@ impl Utf8Carry {
         let out = String::from_utf8_lossy(&self.pending).into_owned();
         self.pending.clear();
         out
+    }
+}
+
+/// Start the launched child in its own process group, so `stop_process_group`
+/// reaches every process the shell starts (`a && b`, pipelines), not just `sh`.
+pub(crate) fn own_process_group(launcher: &gio::SubprocessLauncher) {
+    launcher.set_child_setup(|| {
+        // SAFETY: setpgid is async-signal-safe; this runs in the forked child.
+        unsafe {
+            libc::setpgid(0, 0);
+        }
+    });
+}
+
+/// SIGTERM the process group of `proc` (started with `own_process_group`).
+pub(crate) fn stop_process_group(proc: &gio::Subprocess) {
+    let pid = proc.identifier().and_then(|id| id.parse::<i32>().ok());
+    if let Some(pid) = pid.filter(|&p| p > 0) {
+        // SAFETY: plain kill(2) on the child's own process group.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
     }
 }
 
@@ -762,7 +802,7 @@ mod tests {
             PathBuf::from("/elsewhere/here.txt"),
             PathBuf::from("/elsewhere/new.txt"),
         ];
-        let t = plan_transfer(&srcs, &dir, ClipMode::Move);
+        let t = plan_transfer(&srcs, &dir, ClipMode::Move, &HashSet::new());
         assert_eq!(t.conflicts, vec![dir.join("here.txt")]);
         assert_eq!(t.pairs[1], (srcs[1].clone(), dir.join("new.txt")));
         std::fs::remove_dir_all(&dir).ok();
@@ -774,12 +814,12 @@ mod tests {
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         std::fs::write(dir.join("a (copy).txt"), b"x").unwrap();
         let src = [dir.join("a.txt")];
-        let copy = plan_transfer(&src, &dir, ClipMode::Copy);
+        let copy = plan_transfer(&src, &dir, ClipMode::Copy, &HashSet::new());
         assert_eq!(copy.pairs, vec![(dir.join("a.txt"), dir.join("a (copy 2).txt"))]);
         assert!(copy.conflicts.is_empty());
-        assert!(plan_transfer(&src, &dir, ClipMode::Move).pairs.is_empty());
+        assert!(plan_transfer(&src, &dir, ClipMode::Move, &HashSet::new()).pairs.is_empty());
         // Never into itself.
-        assert!(plan_transfer(&[dir.clone()], &dir.join("sub"), ClipMode::Copy)
+        assert!(plan_transfer(&[dir.clone()], &dir.join("sub"), ClipMode::Copy, &HashSet::new())
             .pairs
             .is_empty());
         std::fs::remove_dir_all(&dir).ok();
@@ -790,7 +830,7 @@ mod tests {
         let dir = scratch("replace");
         std::fs::create_dir(dir.join("docs")).unwrap();
         let src = [PathBuf::from("/elsewhere/docs")];
-        let t = plan_transfer(&src, &dir, ClipMode::Copy);
+        let t = plan_transfer(&src, &dir, ClipMode::Copy, &HashSet::new());
         let r = t.reversible(ClipMode::Copy, &dir, true).unwrap();
         let target = shell_quote(&dir.join("docs").to_string_lossy());
         assert_eq!(
@@ -810,6 +850,7 @@ mod tests {
                 (PathBuf::from("/b/y.txt"), PathBuf::from("/dest/y.txt")),
             ],
             conflicts: vec![],
+            clashes: vec![],
         };
         let r = t.reversible(ClipMode::Move, Path::new("/dest"), false).unwrap();
         assert_eq!(
@@ -820,6 +861,47 @@ mod tests {
             r.write_dirs,
             vec![PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/dest")]
         );
+    }
+
+    #[test]
+    fn same_named_sources_clash_and_running_targets_count_as_taken() {
+        let dir = scratch("clash");
+        let srcs = [PathBuf::from("/a/README.md"), PathBuf::from("/b/README.md")];
+        let t = plan_transfer(&srcs, &dir, ClipMode::Move, &HashSet::new());
+        assert_eq!(t.clashes, vec![dir.join("README.md")]);
+        // A paste still running owns its "(copy)" name, so the next picks "(copy 2)".
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        let taken: HashSet<PathBuf> = [dir.join("a (copy).txt")].into();
+        let t = plan_transfer(&[dir.join("a.txt")], &dir, ClipMode::Copy, &taken);
+        assert_eq!(t.pairs[0].1, dir.join("a (copy 2).txt"));
+        // …and a running transfer's target is a conflict for the next one.
+        let taken: HashSet<PathBuf> = [dir.join("new.txt")].into();
+        let t = plan_transfer(&[PathBuf::from("/x/new.txt")], &dir, ClipMode::Copy, &taken);
+        assert_eq!(t.conflicts, vec![dir.join("new.txt")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Stop must end the whole pipeline: killing only `sh` leaves `sleep` running
+    /// (and holding the output pipe open).
+    #[test]
+    fn stop_ends_every_process_the_shell_started() {
+        let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE);
+        own_process_group(&launcher);
+        let proc = launcher
+            .spawn(&[
+                std::ffi::OsStr::new("sh"),
+                std::ffi::OsStr::new("-c"),
+                std::ffi::OsStr::new("sleep 30 | cat; echo after"),
+            ])
+            .unwrap();
+        let pgid: i32 = proc.identifier().unwrap().parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop_process_group(&proc);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // SAFETY: kill with signal 0 only probes whether the group still exists.
+        let alive = unsafe { libc::kill(-pgid, 0) } == 0;
+        let _ = proc.wait(gio::Cancellable::NONE);
+        assert!(!alive, "processes of group {pgid} survived the stop");
     }
 
     #[test]
@@ -858,7 +940,8 @@ mod tests {
         );
         r.before_forward();
         assert!(trashed(&f));
-        let cmd = r.inverse.resolve().unwrap();
+        let (cmd, missing) = r.inverse.resolve().unwrap();
+        assert!(missing.is_empty());
         let ok = std::process::Command::new("sh").arg("-c").arg(&cmd).status().unwrap();
         assert!(ok.success());
         let restored = std::fs::read(&f).unwrap();
@@ -874,7 +957,7 @@ mod tests {
     fn overwrite_body_singular_and_plural() {
         let one = overwrite_body(&[PathBuf::from("/a/x.txt")]);
         assert!(one.contains("“x.txt” already exists"));
-        assert!(one.contains("can’t be undone"));
+        assert!(one.contains("moves them to the Trash"));
         let many = overwrite_body(&[PathBuf::from("/a/x"), PathBuf::from("/a/y")]);
         assert!(many.contains("2 items already exist"));
     }
