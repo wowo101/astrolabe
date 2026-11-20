@@ -508,6 +508,9 @@ impl FactoryComponent for Column {
             entry.add_css_class("rename-entry");
             let name_stack = gtk::Stack::new();
             name_stack.set_hexpand(true);
+            // Sized by the visible child only: a homogeneous stack would always count
+            // the hidden entry's natural width, flooring double-click-to-fit at ~250px.
+            name_stack.set_hhomogeneous(false);
             name_stack.set_transition_type(gtk::StackTransitionType::None);
             name_stack.add_named(&label, Some("view"));
             name_stack.add_named(&entry, Some("edit"));
@@ -1402,13 +1405,28 @@ impl FactoryComponent for Column {
             // doesn't move) cancels that shift, so width tracks the pointer 1:1.
             // Root and handle are captured weakly: the controllers live on the handle
             // inside the root, so strong captures would keep a closed column alive.
+            //
+            // Resizing starts only once the pointer has moved past the drag threshold.
+            // Every press begins a drag, so without it the slightest wobble during a
+            // double-click's second press set the width back to the pointer — undoing
+            // the fit the press had just made.
             let drag = gtk::GestureDrag::new();
             {
+                let dragging = Rc::new(Cell::new(false));
+                let d = dragging.clone();
+                drag.connect_drag_begin(move |_, _, _| d.set(false));
                 let root = root.downgrade();
-                drag.connect_drag_update(move |g, _, _| {
+                drag.connect_drag_update(move |g, dx, dy| {
                     let (Some(root), Some(handle)) = (root.upgrade(), g.widget()) else {
                         return;
                     };
+                    if !dragging.get() {
+                        let threshold = handle.settings().gtk_dnd_drag_threshold().max(1) as f64;
+                        if dx.hypot(dy) < threshold {
+                            return;
+                        }
+                        dragging.set(true);
+                    }
                     if let Some((x, _)) = g.point(None) {
                         let p = gtk::graphene::Point::new(x as f32, 0.0);
                         if let Some(rp) = handle.compute_point(&root, &p) {

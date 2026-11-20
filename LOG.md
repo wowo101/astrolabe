@@ -5,6 +5,26 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Double-click-to-fit: the fit was undone by the drag, and floored by the rename entry
+
+Wolfgang reported that a double-click on a column divider made it jump out and back instead of
+fitting. Two causes, both shown on Broadway with input injected over the Broadway websocket
+protocol (a throwaway Python client) and logging in a throwaway build:
+
+- **The drag undid the fit.** Every press starts the handle's `GestureDrag`. The fit runs on the
+  second press; with a 1 px wobble before release, `drag-update` set the width back to the pointer
+  (log: fit 140 → 246, then drag 246 → 150). Without the wobble only the fit ran. A drag now
+  resizes only past `gtk-dnd-drag-threshold`; with the threshold lowered to 2 px for the test, a
+  1 px move was ignored and 3 px and 5 px moves resized.
+- **The fit had a floor of ~246 px.** Each row's name slot is a `GtkStack` of the label and the
+  rename entry; a homogeneous stack counts the hidden entry's natural width, so a column holding
+  only "wowo101" fitted to 246 px. With `hhomogeneous` off it fits to 150 px.
+- **Test limit:** injected events don't keep the implicit grab once the pointer leaves the 5 px
+  handle (no release reaches the gesture, in the old code too), so a long drag couldn't be
+  exercised headless; it runs the same code as before once past the threshold.
+
+---
+
 ## 2026-11-20 — Light mode: follow the system's colour scheme
 
 Wolfgang asked for a light mode that switches with the system. The app forced dark from its first

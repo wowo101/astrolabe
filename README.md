@@ -56,9 +56,10 @@ porting Pantheon's Vala/GTK3.
   `[140 px, 900 px]`), so a typical half-screen tile shows ~4 columns at a comfortable reading width.
   Width is **sticky**: opening/closing columns and resizing the window never rescale a column. The
   only thing that changes a column's width is the user — **drag** the thin handle on its right edge
-  (which carries the inter-column separator; the drag tracks the pointer 1:1, referenced to the
-  column's fixed left edge), or **double-click** it to fit the widest visible filename (measured with
-  ellipsis off, so it fits the real content rather than the collapsed ellipsized width). The stack
+  (which carries the inter-column separator; once the pointer passes the system drag threshold, the
+  drag tracks it 1:1, referenced to the column's fixed left edge), or **double-click** it to fit the
+  widest visible filename (measured with ellipsis off, and with the hidden rename entry left out of
+  each row's width). The stack
   scrolls horizontally to keep the active edge visible rather than shrinking columns to fit.
 
 **Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
