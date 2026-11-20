@@ -150,6 +150,9 @@ pub struct App {
     show_hidden_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column's sorter — one switch re-sorts them all.
     sort_mode: Rc<Cell<SortMode>>,
+    /// Shared with every column: rows show content thumbnails (on by default; the
+    /// switch is in the sort popover).
+    show_thumbnails: Rc<Cell<bool>>,
     /// Shared with every column: whether a copy/move set is held (the context
     /// menu shows Paste only when it is).
     clipboard_held: Rc<Cell<bool>>,
@@ -238,6 +241,9 @@ pub enum AppMsg {
     /// build's action bar.
     #[cfg(feature = "console")]
     SetSort(SortMode),
+    /// Toggle content thumbnails in the rows (the switch is in the sort popover).
+    #[cfg(feature = "console")]
+    SetShowThumbnails(bool),
     /// Action bar: step back/forward through navigation history.
     #[cfg(feature = "console")]
     NavBack,
@@ -544,6 +550,7 @@ impl App {
             clipboard_held: self.clipboard_held.clone(),
             search: self.search_hits.clone(),
             sort_mode: self.sort_mode.clone(),
+            show_thumbnails: self.show_thumbnails.clone(),
             width: self.default_col_width,
         });
         self.nav.path.push(dir.to_path_buf());
@@ -1556,6 +1563,7 @@ impl SimpleComponent for App {
             show_hidden: Rc::new(Cell::new(false)),
             show_hidden_toggle: None,
             sort_mode: Rc::new(Cell::new(SortMode::default())),
+            show_thumbnails: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "treemap")]
             treemap,
@@ -1585,6 +1593,7 @@ impl SimpleComponent for App {
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
             sort_mode: model.sort_mode.clone(),
+            show_thumbnails: model.show_thumbnails.clone(),
             width: model.default_col_width,
         });
 
@@ -1678,7 +1687,7 @@ impl SimpleComponent for App {
             sort_button.set_icon_name("view-sort-descending-symbolic");
             sort_button.add_css_class("flat");
             sort_button.set_cursor_from_name(Some("pointer"));
-            sort_button.set_tooltip_text(Some("Sort order"));
+            sort_button.set_tooltip_text(Some("Sort order and view"));
             {
                 let popover = gtk::Popover::new();
                 let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -1710,6 +1719,18 @@ impl SimpleComponent for App {
                         group = Some(item);
                     }
                 }
+                // A view option rather than an order, so below a separator; it
+                // leaves the popover open (it's a check, not a choice).
+                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                let thumbnails = gtk::CheckButton::with_label("Show thumbnails");
+                thumbnails.set_active(model.show_thumbnails.get());
+                {
+                    let input = sender.input_sender().clone();
+                    thumbnails.connect_toggled(move |b| {
+                        let _ = input.send(AppMsg::SetShowThumbnails(b.is_active()));
+                    });
+                }
+                list.append(&thumbnails);
                 popover.set_child(Some(&list));
                 sort_button.set_popover(Some(&popover));
             }
@@ -2156,6 +2177,13 @@ impl SimpleComponent for App {
             AppMsg::SetSort(mode) => {
                 if self.sort_mode.replace(mode) != mode {
                     self.broadcast(ColumnInput::Resort);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SetShowThumbnails(show) => {
+                if self.show_thumbnails.replace(show) != show {
+                    self.broadcast(ColumnInput::RefreshThumbnails);
                 }
             }
 
