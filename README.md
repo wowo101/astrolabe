@@ -132,13 +132,13 @@ In the columns (GNOME Files' keys where they exist):
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (Esc cancels a cut) |
 | F2 | rename |
 | Delete, Ctrl+Backspace | move to Trash |
-| Shift+Delete | delete permanently (asks first; can't be undone) |
+| Shift+Delete | delete permanently (asks first; can't be undone; never crosses into a mount inside a folder) |
 | Ctrl+Shift+N | new folder |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |
 
 Anywhere in the window: Alt+← / Alt+→ back / forward, Alt+↑ parent folder, Alt+Home home,
-Ctrl+L location (focuses the console with `cd ` ready, with path completion), Ctrl+H hidden files,
-F5 or Ctrl+R reload. Type-ahead uses `/` because `hjkl` already move.
+Ctrl+L location (focuses the console with `cd ` ready, with path completion; a line you're typing
+is kept), Ctrl+H hidden files, F5 or Ctrl+R reload (re-reads every column from disk). Type-ahead uses `/` because `hjkl` already move.
 
 ### Standalone install (desktop app)
 
@@ -519,11 +519,13 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
-- [x] **Trash view**: inside the Trash folder (the Trash favourite) the action bar gains **Restore**
-      (puts the selection back where it came from, read from its `.trashinfo`; undo trashes it again;
-      refused if something now occupies the original path) and **Empty Trash** (asks first), and the
-      trash button / Delete key / context menu **delete permanently** (asking first) — an item can't
-      be trashed twice. Covers the home trash; items trashed on other drives live in those drives'
+- [x] **Trash view**: in the Trash folder (the Trash favourite) the action bar gains **Restore**
+      (puts the selected trashed items back where they came from, read from their `.trashinfo`; undo
+      trashes them again; refused if something now occupies the original path) and **Empty Trash**
+      (asks first). On trashed items the trash button / Delete key / context menu **delete
+      permanently** (asking first), through `gio remove trash:///…` so the `.trashinfo` goes too. Inside
+      the Trash, rename, cut, paste, new folder and trashing again are refused — they would orphan the
+      items' records; opening a trashed folder to look inside is fine. Covers the home trash; items trashed on other drives live in those drives'
       own `.Trash-<uid>` folders.
 - [x] **Extract Here** (context menu on an archive — zip, tar.*, 7z, rar, iso, deb …): unpacks with
       `bsdtar` into a new folder beside it named after the archive ("photos.tar.gz" → "photos/", or
@@ -596,7 +598,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Extract archives** (Extract Here, above).
 - [x] **Progress** for long copies and moves: after a second, a bar under the command in the log
       shows bytes copied of the total (targets' size against the sources', walked off the main
-      thread about once a second); Stop cancels.
+      thread, at most once a second and backing off on big trees); it opens the log once, and closing
+      the log again sticks. Stop cancels.
 - [ ] **Properties & permissions**, **thumbnails**.
 
 ## Key references

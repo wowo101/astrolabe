@@ -521,11 +521,13 @@ impl Console {
     }
 
     /// Show run `id`'s progress: `done` of `total` bytes, as a bar with the figures.
-    pub fn set_progress(&self, id: u64, done: u64, total: u64) {
+    /// Returns whether the bar was just created.
+    pub fn set_progress(&self, id: u64, done: u64, total: u64) -> bool {
         let mut runs = self.runs.borrow_mut();
         let Some(b) = runs.get_mut(&id) else {
-            return;
+            return false;
         };
+        let created = b.progress.is_none();
         let bar = b.progress.get_or_insert_with(|| {
             let bar = gtk::ProgressBar::new();
             bar.set_show_text(true);
@@ -542,6 +544,7 @@ impl Console {
             crate::util::format_size(done.min(total)),
             crate::util::format_size(total)
         )));
+        created
     }
 
     /// Run `id` finished: draw its final output (or drop the block if it printed
@@ -570,9 +573,12 @@ impl Console {
 
     /// Replace the input with `text`, put the cursor at its end and focus it (the
     /// Ctrl+L location entry: `cd ` ready for a path, with completion).
+    /// A line already being typed is kept (just focused), never replaced.
     pub fn prefill(&self, text: &str) {
         let buffer = self.input.buffer();
-        buffer.set_text(text);
+        if buffer.char_count() == 0 {
+            buffer.set_text(text);
+        }
         buffer.place_cursor(&buffer.end_iter());
         self.input.grab_focus();
     }

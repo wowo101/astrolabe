@@ -450,6 +450,30 @@ pub(crate) fn home_trash_files() -> PathBuf {
     glib::user_data_dir().join("Trash/files")
 }
 
+/// Whether `p` lies anywhere in the home trash (`$XDG_DATA_HOME/Trash`, its
+/// `files/` and `info/` included) — where ordinary file actions would break the
+/// link between an item and its `.trashinfo`.
+pub(crate) fn in_trash_tree(p: &Path) -> bool {
+    p.starts_with(glib::user_data_dir().join("Trash"))
+}
+
+/// Whether `p` is a trashed item itself (a direct child of the trash's `files/`).
+pub(crate) fn is_trashed_item(p: &Path) -> bool {
+    p.parent() == Some(home_trash_files().as_path())
+}
+
+/// The command that permanently deletes trashed items through gvfs (`gio remove
+/// trash:///<name>`), which removes each item's `.trashinfo` along with it.
+pub(crate) fn remove_from_trash_command(items: &[PathBuf]) -> String {
+    let trash = gio::File::for_uri("trash:///");
+    items
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| format!("gio remove -- {}", shell_quote(&trash.child(n).uri())))
+        .collect::<Vec<_>>()
+        .join(" && ")
+}
+
 /// The original location of an item in the home trash, from its `.trashinfo`
 /// (`Path=` is percent-encoded; absolute for the home trash).
 pub(crate) fn trashed_origin(item: &Path) -> Option<PathBuf> {
@@ -1100,6 +1124,20 @@ mod tests {
         assert_eq!(tree_size(&dir.join("a/x")), 10);
         assert_eq!(tree_size(&dir.join("missing")), 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn trash_paths_and_removal_go_through_gvfs() {
+        let item = home_trash_files().join("a b.txt");
+        assert!(is_trashed_item(&item));
+        assert!(!is_trashed_item(&item.join("inner")));
+        assert!(in_trash_tree(&item.join("inner")));
+        assert!(in_trash_tree(&glib::user_data_dir().join("Trash/info/x.trashinfo")));
+        assert!(!in_trash_tree(&glib::home_dir()));
+        assert_eq!(
+            remove_from_trash_command(&[item]),
+            "gio remove -- 'trash:///a%20b.txt'"
+        );
     }
 
     #[test]

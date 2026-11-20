@@ -125,6 +125,9 @@ pub struct App {
     /// for its change signals).
     #[cfg(feature = "console")]
     volume_monitor: gio::VolumeMonitor,
+    /// Pending rail rebuild after device changes.
+    #[cfg(feature = "console")]
+    devices_debounce: Rc<RefCell<Option<glib::SourceId>>>,
     /// The left rail's button container, rebuilt when the set changes.
     #[cfg(feature = "console")]
     favourites_bar: Option<gtk::Box>,
@@ -376,9 +379,12 @@ pub enum AppMsg {
     /// The icon picker chose `icon` for the pending favourite `path` — commit it.
     #[cfg(feature = "console")]
     FavouriteChosen { path: PathBuf, icon: String },
-    /// A drive, volume or mount appeared, changed or went away — rebuild the rail.
+    /// A drive, volume or mount appeared, changed or went away (debounced).
     #[cfg(feature = "console")]
     DevicesChanged,
+    /// Rebuild the favourites rail (favourites and devices).
+    #[cfg(feature = "console")]
+    RebuildRail,
     /// Mount the volume with this key (a click on an unmounted device), then go there.
     #[cfg(feature = "console")]
     MountVolume(String),
@@ -535,7 +541,7 @@ fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<
         return None;
     }
     let msg = match keyval {
-        Key::a if ctrl => AppMsg::SelectAll,
+        Key::a | Key::A if ctrl => AppMsg::SelectAll,
         _ if ctrl => return None,
         Key::slash | Key::KP_Divide => AppMsg::FindOpen,
         Key::Down | Key::j => AppMsg::Nav(Nav::Down),
@@ -574,9 +580,10 @@ fn window_shortcut(
 }
 
 /// While run `run` copies or moves `pairs`, report the targets' size against the
-/// sources' about once a second, starting after a second (so quick transfers show
-/// no bar). Sizes are walked off the main thread; a tick is skipped while the last
-/// walk is still going. Stops when the process exits.
+/// sources', starting after a second (so quick transfers show no bar and cost no
+/// walk). Sizes are walked off the main thread, one walk at a time, pausing at least
+/// a second and four times the last walk's duration between them. Stops when the
+/// process exits.
 #[cfg(feature = "console")]
 fn watch_progress(
     run: u64,
@@ -589,17 +596,27 @@ fn watch_progress(
         let size_of = |paths: Vec<PathBuf>| {
             gio::spawn_blocking(move || paths.iter().map(|p| tree_size(p)).sum::<u64>())
         };
+        // Wait first: most transfers (any same-filesystem move) are done by then,
+        // and walking their sources would only race them.
+        glib::timeout_future(std::time::Duration::from_secs(1)).await;
+        if proc.has_exited() {
+            return;
+        }
         let total = size_of(srcs).await.unwrap_or(0);
         loop {
-            glib::timeout_future(std::time::Duration::from_secs(1)).await;
             if proc.has_exited() {
                 break;
             }
+            let started = std::time::Instant::now();
             let done = size_of(targets.clone()).await.unwrap_or(0);
             if proc.has_exited() {
                 break;
             }
             let _ = input.send(AppMsg::Progress { run, done, total });
+            // Back off on big trees: wait at least a second, and at least four times
+            // as long as the walk took, so measuring never competes much with copying.
+            let pause = std::time::Duration::from_secs(1).max(started.elapsed() * 4);
+            glib::timeout_future(pause).await;
         }
     });
 }
@@ -1106,12 +1123,17 @@ impl App {
         }
         // Inside the Trash: Restore and Empty Trash appear, and the trash button
         // deletes permanently (an item can't be trashed twice).
-        let in_trash = self.in_trash();
-        for button in [&b.restore, &b.empty_trash].into_iter().flatten() {
-            button.set_visible(in_trash);
+        let viewing = self.viewing_trash();
+        let trashed = self.selection_trashed();
+        if let Some(r) = &b.restore {
+            r.set_visible(viewing || trashed);
+            r.set_sensitive(trashed);
+        }
+        if let Some(e) = &b.empty_trash {
+            e.set_visible(viewing);
         }
         if let Some(t) = &b.trash {
-            t.set_tooltip_text(Some(if in_trash {
+            t.set_tooltip_text(Some(if trashed {
                 "Delete selection permanently"
             } else {
                 "Move selection to Trash (Delete)"
@@ -1136,10 +1158,29 @@ impl App {
         }
     }
 
-    /// Whether the current folder is the home Trash.
+    /// Whether the focused column shows the home Trash (Empty Trash applies).
     #[cfg(feature = "console")]
-    fn in_trash(&self) -> bool {
-        self.nav.deepest().is_some_and(|d| d == home_trash_files())
+    fn viewing_trash(&self) -> bool {
+        self.nav.path.get(self.nav.focused).is_some_and(|d| *d == home_trash_files())
+    }
+
+    /// Whether the selection is trashed items (direct children of the Trash), where
+    /// trash gestures delete permanently and Restore applies.
+    #[cfg(feature = "console")]
+    fn selection_trashed(&self) -> bool {
+        let sel = self.selection.borrow();
+        !sel.is_empty() && sel.iter().all(|p| is_trashed_item(p))
+    }
+
+    /// Refuse an action on paths inside the Trash (it would orphan their
+    /// `.trashinfo` records), saying what to use instead. True when refused.
+    #[cfg(feature = "console")]
+    fn refuse_in_trash(&self, what: &str, paths: &[PathBuf]) -> bool {
+        if paths.iter().any(|p| in_trash_tree(p)) {
+            self.refuse(&format!("{what}: not inside the Trash — use Restore or Delete Permanently"));
+            return true;
+        }
+        false
     }
 
     /// Bump the running-command count and show the busy spinner.
@@ -1594,6 +1635,11 @@ impl App {
             self.refuse(&format!("{}: names that aren't valid UTF-8 aren't supported by actions yet; use the console", p.display()));
             return;
         }
+        if self.refuse_in_trash("paste", std::slice::from_ref(&dest.to_path_buf()))
+            || (mode == ClipMode::Move && self.refuse_in_trash("move", srcs))
+        {
+            return;
+        }
         let plan = plan_transfer(srcs, dest, mode, &self.inflight.borrow());
         if let Some(clash) = plan.clashes.first() {
             let name = clash.file_name().unwrap_or_default().to_string_lossy();
@@ -1885,6 +1931,8 @@ impl SimpleComponent for App {
             favourites: RefCell::new(crate::favourites::load()),
             #[cfg(feature = "console")]
             volume_monitor: gio::VolumeMonitor::get(),
+            #[cfg(feature = "console")]
+            devices_debounce: Rc::new(RefCell::new(None)),
             #[cfg(feature = "console")]
             favourites_bar: None,
             #[cfg(feature = "console")]
@@ -2506,12 +2554,18 @@ impl SimpleComponent for App {
             AppMsg::FocusLocation => self.console.prefill("cd "),
 
             AppMsg::NavUp => {
-                if let Some(parent) = self.nav.deepest_dir().parent().map(Path::to_path_buf) {
+                let here = self
+                    .nav
+                    .path
+                    .get(self.nav.focused)
+                    .cloned()
+                    .unwrap_or_else(|| self.nav.deepest_dir());
+                if let Some(parent) = here.parent().map(Path::to_path_buf) {
                     self.go_to(&parent);
                 }
             }
 
-            AppMsg::Reload => self.broadcast(ColumnInput::ReconcileIfStale),
+            AppMsg::Reload => self.broadcast(ColumnInput::Reload),
 
             AppMsg::FocusColumn(i) => {
                 if i < self.columns.len() {
@@ -2522,7 +2576,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::ActionRestore => {
                 let items = self.selection.borrow().clone();
-                if items.is_empty() || !self.in_trash() {
+                if !self.selection_trashed() {
                     return;
                 }
                 match restore_from_trash(&items) {
@@ -2597,10 +2651,25 @@ impl SimpleComponent for App {
                     self.refuse("delete: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
                     return;
                 }
-                let cmd = elevate_if_needed(
-                    format!("rm -rf -- {}", quote_paths(&targets)),
-                    &parent_dirs(&targets),
-                );
+                // Trashed items go through gvfs so their `.trashinfo` goes too;
+                // anything else inside the Trash is refused; elsewhere `rm` stays on
+                // each item's filesystem, so a mount inside a folder is never emptied.
+                let (trashed, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+                    targets.into_iter().partition(|p| is_trashed_item(p));
+                if self.refuse_in_trash("delete", &rest) {
+                    return;
+                }
+                let mut parts = Vec::new();
+                if !trashed.is_empty() {
+                    parts.push(remove_from_trash_command(&trashed));
+                }
+                if !rest.is_empty() {
+                    parts.push(elevate_if_needed(
+                        format!("rm -rf --one-file-system -- {}", quote_paths(&rest)),
+                        &parent_dirs(&rest),
+                    ));
+                }
+                let cmd = parts.join(" && ");
                 sender.input(AppMsg::RunCommand {
                     cmd,
                     reveal: false,
@@ -2733,7 +2802,23 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::DevicesChanged => self.rebuild_favourites(&sender),
+            // Plugging a device in fires a burst of changes while udisks settles;
+            // rebuild once it's quiet (a rebuild also closes any open rail menu).
+            AppMsg::DevicesChanged => {
+                if let Some(id) = self.devices_debounce.borrow_mut().take() {
+                    id.remove();
+                }
+                let input = sender.input_sender().clone();
+                let slot = self.devices_debounce.clone();
+                let id = glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+                    slot.borrow_mut().take();
+                    let _ = input.send(AppMsg::RebuildRail);
+                });
+                *self.devices_debounce.borrow_mut() = Some(id);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::RebuildRail => self.rebuild_favourites(&sender),
 
             #[cfg(feature = "console")]
             AppMsg::MountVolume(key) => {
@@ -2800,12 +2885,15 @@ impl SimpleComponent for App {
             // normal execution path — so it streams, is recorded in the directory's
             // history, and honours its context, exactly like a typed command (P3).
             #[cfg(feature = "console")]
-            AppMsg::ActionTrash if self.in_trash() => {
+            AppMsg::ActionTrash if self.selection_trashed() => {
                 sender.input(AppMsg::ActionDeletePermanently);
             }
             #[cfg(feature = "console")]
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
+                if self.refuse_in_trash("trash", &targets) {
+                    return;
+                }
                 if targets.iter().any(|p| p.to_str().is_none()) {
                     self.refuse("trash: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
                 } else if !targets.is_empty() {
@@ -2833,6 +2921,9 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::ActionCopy | AppMsg::ActionCut => {
                 let sel = self.selection.borrow().clone();
+                if matches!(msg, AppMsg::ActionCut) && self.refuse_in_trash("cut", &sel) {
+                    return;
+                }
                 if !sel.is_empty() {
                     let mode = if matches!(msg, AppMsg::ActionCut) {
                         ClipMode::Move
@@ -2855,7 +2946,11 @@ impl SimpleComponent for App {
             // an entry; it emits ColumnRenamed on commit.
             #[cfg(feature = "console")]
             AppMsg::ActionRename => {
-                if self.selection.borrow().len() == 1 {
+                let sel = self.selection.borrow().clone();
+                if self.refuse_in_trash("rename", &sel) {
+                    return;
+                }
+                if sel.len() == 1 {
                     self.columns
                         .send(self.nav.focused, ColumnInput::RenameSelected);
                 }
@@ -2871,6 +2966,9 @@ impl SimpleComponent for App {
                         .deepest()
                         .unwrap_or_else(|| self.nav.root().to_path_buf())
                 });
+                if self.refuse_in_trash("new folder", std::slice::from_ref(&dir)) {
+                    return;
+                }
                 self.create_folder_in(&dir, &sender);
             }
 
@@ -2974,6 +3072,9 @@ impl SimpleComponent for App {
             // replaced by a rename (as in Files): the user picks another name.
             #[cfg(feature = "console")]
             AppMsg::ColumnRenamed { old_path, new_name } => {
+                if self.refuse_in_trash("rename", std::slice::from_ref(&old_path)) {
+                    return;
+                }
                 let Some(parent) = old_path.parent().map(Path::to_path_buf) else {
                     return;
                 };
@@ -3302,9 +3403,12 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::Progress { run, done, total } => {
-                if self.running.borrow().contains_key(&run) {
+                if self.running.borrow().contains_key(&run)
+                    && self.console.set_progress(run, done, total)
+                {
+                    // The bar just appeared: show the log once (the user may close
+                    // it again; later ticks don't reopen it).
                     self.reveal_history();
-                    self.console.set_progress(run, done, total);
                 }
             }
 

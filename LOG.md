@@ -5,6 +5,30 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Review of the feature commits: the Trash view was unsafe
+
+An independent review of the shortcut/extract/trash/devices/progress commits found:
+
+- **"In the Trash" tested the deepest column**, so selecting a trashed *folder* (which opens a
+  column for it) made the app think you'd left the Trash: Delete re-trashed the item (libgio has no
+  "already in Trash" guard), orphaning its origin record. Worse, selecting `files` itself from the
+  `Trash` column made Delete offer `rm -rf ~/.local/share/Trash/files`. The checks now look at the
+  *selection*: trash gestures delete permanently only when every selected item is a direct child of
+  the Trash; anything else inside the Trash tree is refused for rename, cut, paste, new folder,
+  trash and delete.
+- **Permanent delete in the Trash left `.trashinfo` files behind** (`gio trash --empty` lists
+  `files/`, so they'd stay forever). It now uses `gio remove trash:///<name>` — checked by hand that
+  it removes both the item and its record.
+- **`rm -rf` followed mounts** inside the deleted folder (an sshfs share inside `~/work` would be
+  wiped remotely): now `--one-file-system`.
+- Progress reopened the log every second (now once); the watcher walked every pasted tree before a
+  same-filesystem `mv` had even finished (now it waits a second first, and backs off to 4× the walk
+  time); Alt+↑ depended on whether a file or folder was selected (now the focused column's
+  parent); Ctrl+L replaced a half-typed command; Ctrl+A ignored Caps Lock and one-item folders; F5
+  only re-checked entry counts (now a forced re-read, scroll kept); '/' found the next match after
+  the selection instead of the first; device-change bursts rebuilt the rail repeatedly (debounced
+  400 ms).
+
 ## 2026-11-20 — A left click after a right-click opens the row
 
 Right-click selects its row without opening it (so a folder doesn't descend under the menu). The

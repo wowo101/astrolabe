@@ -206,6 +206,8 @@ pub enum ColumnInput {
     SelectFirst,
     /// Select every entry (Ctrl+A) — a multi-selection, like Ctrl/Shift-clicks.
     SelectAll,
+    /// Re-read the directory from disk (F5), whatever the monitor reported.
+    Reload,
     /// Select the first entry whose name matches `text` (the '/' find): a
     /// case-insensitive prefix match first, then a substring match. With `next`,
     /// the search starts after the current selection and wraps.
@@ -1445,8 +1447,14 @@ impl FactoryComponent for Column {
                     list_view.scroll_to(new, gtk::ListScrollFlags::empty(), None);
                 }
             }
+            ColumnInput::Reload => {
+                if self.directory_list.file().is_some() {
+                    let vadj = self.list_view.as_ref().and_then(|lv| lv.vadjustment());
+                    reenumerate(&self.directory_list, &self.dir, vadj);
+                }
+            }
             ColumnInput::SelectAll => {
-                if self.selection.n_items() > 1 {
+                if self.selection.n_items() > 0 {
                     self.cause.set(SelectionCause::User);
                     self.selection.select_all();
                 }
@@ -1463,9 +1471,9 @@ impl FactoryComponent for Column {
                     .collect();
                 let set = self.selection.selection();
                 let current = (set.size() > 0).then(|| set.nth(0) as usize);
+                // A fresh search starts from the top; "next" from after the match.
                 let start = match (next, current) {
                     (true, Some(c)) => c + 1,
-                    (false, Some(c)) => c,
                     _ => 0,
                 };
                 if let Some(pos) = find_match(&names, &text, start) {
@@ -1802,9 +1810,14 @@ async fn reconcile_if_stale(
     if on_disk.is_none_or(|n| n == in_model) {
         return; // the monitor caught up — no genuine miss (or the dir is unreadable)
     }
-    // A genuine miss: re-enumerate. Preserve the vertical scroll so this rare
-    // rebuild doesn't jump to top — restore it once the async reload settles (a
-    // one-shot on `loading`).
+    // A genuine miss: re-enumerate.
+    reenumerate(&list, &dir, vadj);
+}
+
+/// Re-read `dir` into `list` from scratch, keeping the vertical scroll: it is
+/// restored once the async reload settles (a one-shot on `loading`). The selection
+/// comes back through `desired`, as after any refresh.
+fn reenumerate(list: &gtk::DirectoryList, dir: &Path, vadj: Option<gtk::Adjustment>) {
     if let Some(vadj) = vadj {
         let keep = vadj.value();
         let handler = Rc::new(RefCell::new(None));
@@ -1827,7 +1840,7 @@ async fn reconcile_if_stale(
         });
         *handler.borrow_mut() = Some(h);
     }
-    let file = gio::File::for_path(&dir);
+    let file = gio::File::for_path(dir);
     list.set_file(None::<&gio::File>);
     list.set_file(Some(&file));
 }
@@ -2094,12 +2107,6 @@ fn begin_edit(row: &gtk::Box) {
     entry.select_region(0, stem_end as i32);
 }
 
-/// Re-select the desired path if the model no longer has it selected. The
-/// selection-changed handler decides whether that re-selection emits (user
-/// `desired`) or is swallowed (programmatic `desired`), based on `cause`.
-/// Returns whether it *changed* the selection (selected a row that wasn't
-/// selected) — so a caller can scroll the newly-selected row into view without
-/// firing on a no-op steady-state re-apply.
 /// The position of the first name matching `text` at or after `start` (wrapping):
 /// a case-insensitive prefix match wins over a substring match anywhere.
 fn find_match(names: &[String], text: &str, start: usize) -> Option<usize> {
@@ -2114,6 +2121,12 @@ fn find_match(names: &[String], text: &str, start: usize) -> Option<usize> {
         .or_else(|| order().find(|&i| lower[i].contains(&needle)))
 }
 
+/// Re-select the desired path if the model no longer has it selected. The
+/// selection-changed handler decides whether that re-selection emits (user
+/// `desired`) or is swallowed (programmatic `desired`), based on `cause`.
+/// Returns whether it *changed* the selection (selected a row that wasn't
+/// selected) — so a caller can scroll the newly-selected row into view without
+/// firing on a no-op steady-state re-apply.
 fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<PathBuf>>>) -> bool {
     // Don't clobber an active multi-selection on a live refresh.
     if selection.selection().size() > 1 {
