@@ -139,7 +139,9 @@ impl PermEdit {
 
 /// A mode as the exact octal `chmod` restores it with: five digits, the leading
 /// zero making GNU `chmod` *clear* a directory's set-ID bits when they're zero
-/// (with four digits it would keep them).
+/// (with four digits it would keep them). One case no command can undo: Linux
+/// silently drops set-group-ID when a non-root owner who isn't in the file's group
+/// changes its mode.
 pub fn octal(mode: u32) -> String {
     format!("0{:04o}", mode & 0o7777)
 }
@@ -171,9 +173,10 @@ pub fn mode_string(mode: u32, is_dir: bool) -> String {
     s
 }
 
-/// A permission change to apply: each item with the mode it has now, and the edit.
+/// A permission change to apply: each item (its real path, symlinks resolved) with
+/// the mode it has now, and the edit.
 #[derive(Clone, Debug)]
-// Read only by the console build's chmod builder; other builds show permissions read-only.
+// Read only by the console build's chmod builder (other builds pass no apply hook).
 #[cfg_attr(not(feature = "console"), allow(dead_code))]
 pub struct PermissionChange {
     pub items: Vec<(PathBuf, u32)>,
@@ -182,8 +185,13 @@ pub struct PermissionChange {
 
 /// The `chmod` pair for a change: the forward command (the symbolic edit over every
 /// item it actually changes) and the inverse (each item back to its own octal mode,
-/// items sharing a mode in one `chmod`). Paths are shell-quoted after a `--`.
-/// `None` when nothing would change.
+/// items sharing a mode in one `chmod`; with several modes every `chmod` runs even if
+/// one fails, and the inverse fails if any did). Paths are shell-quoted after a
+/// `--`. `None` when nothing would change.
+///
+/// A forward that fails part-way (a vanished or immutable item) exits non-zero after
+/// changing the rest, and a failed action isn't recorded — those changes then have
+/// no undo entry.
 #[cfg(feature = "console")]
 pub fn chmod_commands(change: &PermissionChange) -> Option<(String, String, Vec<PathBuf>)> {
     use crate::actions::quote_paths;
@@ -206,11 +214,20 @@ pub fn chmod_commands(change: &PermissionChange) -> Option<(String, String, Vec<
     for (path, mode) in &changing {
         by_mode.entry(mode & 0o7777).or_default().push(path.clone());
     }
-    let inverse = by_mode
+    let groups: Vec<String> = by_mode
         .iter()
         .map(|(mode, paths)| format!("chmod {} -- {}", octal(*mode), quote_paths(paths)))
-        .collect::<Vec<_>>()
-        .join(" && ");
+        .collect();
+    let inverse = match groups.as_slice() {
+        [one] => one.clone(),
+        many => format!(
+            "s=0; {}; exit $s",
+            many.iter()
+                .map(|g| format!("{g} || s=1"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    };
     Some((forward, inverse, paths))
 }
 
@@ -245,19 +262,23 @@ struct Tally {
     dirs: AtomicU64,
     /// Directories that couldn't be read (permission denied, vanished).
     unreadable: AtomicU64,
+    /// Directories on other filesystems (mount points, btrfs subvolumes): counted as
+    /// folders, not entered.
+    other_fs: AtomicU64,
     done: AtomicBool,
 }
 
 /// Count everything under `roots`: a root directory's contents (not itself), a root
 /// file as one file. Apparent sizes (what the bytes are, not the blocks they take),
-/// each hard-linked file once, symlinks not followed, and other filesystems not
-/// entered (like `du -x`). Stops early when `cancel` is set.
+/// a hard-linked file once (count and bytes), symlinks not followed, and other
+/// filesystems not entered (like `du -x`). Stops early when `cancel` is set.
 fn walk(roots: &[PathBuf], tally: &Tally, cancel: &AtomicBool) {
     let mut seen_links: HashSet<(u64, u64)> = HashSet::new();
     let mut count = |meta: &std::fs::Metadata| {
-        if meta.nlink() > 1 && !meta.is_dir() && !seen_links.insert((meta.dev(), meta.ino())) {
+        if meta.nlink() > 1 && !seen_links.insert((meta.dev(), meta.ino())) {
             return;
         }
+        tally.files.fetch_add(1, Ordering::Relaxed);
         tally.bytes.fetch_add(meta.len(), Ordering::Relaxed);
     };
     for root in roots {
@@ -265,7 +286,6 @@ fn walk(roots: &[PathBuf], tally: &Tally, cancel: &AtomicBool) {
             continue;
         };
         if !meta.is_dir() {
-            tally.files.fetch_add(1, Ordering::Relaxed);
             count(&meta);
             continue;
         }
@@ -280,14 +300,18 @@ fn walk(roots: &[PathBuf], tally: &Tally, cancel: &AtomicBool) {
                 continue;
             };
             for entry in entries.flatten() {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.is_dir() {
                     tally.dirs.fetch_add(1, Ordering::Relaxed);
                     if meta.dev() == dev {
                         stack.push(entry.path());
+                    } else {
+                        tally.other_fs.fetch_add(1, Ordering::Relaxed);
                     }
                 } else {
-                    tally.files.fetch_add(1, Ordering::Relaxed);
                     count(&meta);
                 }
             }
@@ -330,6 +354,13 @@ fn tally_text(t: &Tally) -> String {
             plural(unreadable, "folder", "folders")
         ));
     }
+    let other_fs = t.other_fs.load(Ordering::Relaxed);
+    if other_fs > 0 {
+        text.push_str(&format!(
+            " ({} on other filesystems not counted)",
+            plural(other_fs, "folder", "folders")
+        ));
+    }
     if !t.done.load(Ordering::Relaxed) {
         text.push_str(" …");
     }
@@ -340,17 +371,21 @@ fn tally_text(t: &Tally) -> String {
 // The dialog.
 // ---------------------------------------------------------------------------
 
-/// What the app lets the dialog do: open a location, and (in builds with the
-/// action path) apply a permission change. Without `apply` the permissions are
-/// shown read-only.
+/// What the app lets the dialog do: open a location, and (in the console build,
+/// which has the action path) apply a permission change. Without `apply` the
+/// permissions are shown read-only.
 pub struct Hooks {
     pub navigate: Box<dyn Fn(PathBuf)>,
     pub apply: Option<Box<dyn Fn(PermissionChange)>>,
 }
 
-/// One item's on-disk facts, read off the main thread.
+/// One item's on-disk facts, read off the main thread (following a symlink, as
+/// `chmod` does).
 #[derive(Clone, Debug)]
 struct ItemMeta {
+    /// The path with symlinks resolved — what a permission change names, and whose
+    /// folder is watched.
+    real: PathBuf,
     mode: u32,
     uid: u32,
     gid: u32,
@@ -362,7 +397,9 @@ fn read_meta(paths: &[PathBuf]) -> Vec<Option<ItemMeta>> {
     paths
         .iter()
         .map(|p| {
-            std::fs::metadata(p).ok().map(|m| ItemMeta {
+            let real = std::fs::canonicalize(p).ok()?;
+            std::fs::metadata(&real).ok().map(|m| ItemMeta {
+                real,
                 mode: m.mode() & 0o7777,
                 uid: m.uid(),
                 gid: m.gid(),
@@ -465,7 +502,6 @@ pub fn present(parent: &impl IsA<gtk::Widget>, paths: Vec<PathBuf>, hooks: Hooks
     let perms = Perms::new(paths.clone(), hooks.clone());
     page.add(&perms.group);
     refresh(&perms, (!single).then(|| type_row.clone()));
-    watch(&perms);
 
     // The dialog owns the permissions model until it closes (every handler holds it
     // weakly); closing stops the size count and the watches and frees the model.
@@ -623,8 +659,12 @@ struct Perms {
     /// Each readable item with its facts as last read from disk.
     items: RefCell<Vec<(PathBuf, ItemMeta)>>,
     edit: Cell<PermEdit>,
-    /// Apply was pressed and the command may still be running (or prompting).
-    applying: Cell<bool>,
+    /// Apply was pressed: the modes it started from, until a re-read shows them
+    /// changed (or [`APPLY_WAIT`] passes — a cancelled prompt changes nothing).
+    /// Toggles and Apply are insensitive meanwhile.
+    applying: RefCell<Option<Vec<u32>>>,
+    /// Counts re-reads, so one that finishes after a later one is dropped.
+    generation: Cell<u64>,
     /// Set while the toggles are being updated from the model, so their handlers
     /// don't read that as a user edit.
     syncing: Cell<bool>,
@@ -639,9 +679,9 @@ struct Perms {
     refresh_pending: Cell<bool>,
 }
 
-/// After Apply, how long the button stays disabled waiting for the change to show
-/// on disk (a polkit prompt may be up meanwhile); the modes are re-read then too.
-const APPLY_SETTLE: Duration = Duration::from_secs(2);
+/// After Apply, how long the dialog waits for the change to show on disk (a polkit
+/// prompt may be up meanwhile) before re-reading and allowing edits again.
+const APPLY_WAIT: Duration = Duration::from_secs(30);
 /// At most this many parent folders are watched for attribute changes.
 const MAX_WATCHED_DIRS: usize = 16;
 
@@ -680,7 +720,7 @@ impl Perms {
                 check.set_tooltip_text(Some(&format!(
                     "{} may {}",
                     ["The owner", "The group", "Others"][class],
-                    ["read", "write", "execute"][perm]
+                    ["read", "write", "execute (enter, for a folder)"][perm]
                 )));
                 grid.attach(&check, perm as i32 + 1, class as i32 + 1, 1, 1);
                 check
@@ -712,7 +752,8 @@ impl Perms {
             hooks,
             items: RefCell::new(Vec::new()),
             edit: Cell::new(PermEdit::default()),
-            applying: Cell::new(false),
+            applying: RefCell::new(None),
+            generation: Cell::new(0),
             syncing: Cell::new(false),
             checks,
             execute_header,
@@ -811,15 +852,15 @@ fn wire(perms: &Rc<Perms>) {
                 .items
                 .borrow()
                 .iter()
-                .map(|(p, m)| (p.clone(), m.mode))
+                .map(|(_, m)| (m.real.clone(), m.mode))
                 .collect();
             apply(PermissionChange { items, edit });
-            perms.applying.set(true);
+            *perms.applying.borrow_mut() = Some(perms.modes());
             render(&perms);
             let weak = Rc::downgrade(&perms);
-            glib::timeout_add_local_once(APPLY_SETTLE, move || {
+            glib::timeout_add_local_once(APPLY_WAIT, move || {
                 if let Some(perms) = weak.upgrade() {
-                    perms.applying.set(false);
+                    perms.applying.borrow_mut().take();
                     refresh(&perms, None);
                 }
             });
@@ -832,11 +873,16 @@ fn wire(perms: &Rc<Perms>) {
 fn refresh(perms: &Rc<Perms>, type_row: Option<adw::ActionRow>) {
     let weak = Rc::downgrade(perms);
     let paths = perms.paths.clone();
+    let generation = perms.generation.get() + 1;
+    perms.generation.set(generation);
     glib::spawn_future_local(async move {
         let Ok(metas) = gio::spawn_blocking(move || read_meta(&paths)).await else {
             return;
         };
         let Some(perms) = weak.upgrade() else { return };
+        if perms.generation.get() != generation {
+            return; // a later re-read is (or was) on its way
+        }
         let items: Vec<(PathBuf, ItemMeta)> = perms
             .paths
             .iter()
@@ -854,9 +900,21 @@ fn refresh(perms: &Rc<Perms>, type_row: Option<adw::ActionRow>) {
             ));
         }
         *perms.items.borrow_mut() = items;
+        let modes = perms.modes();
+        let landed = perms
+            .applying
+            .borrow()
+            .as_ref()
+            .is_some_and(|before| *before != modes);
+        if landed {
+            perms.applying.borrow_mut().take();
+        }
         let mut edit = perms.edit.get();
-        edit.settle(&perms.modes());
+        edit.settle(&modes);
         perms.edit.set(edit);
+        if perms.monitors.borrow().is_empty() {
+            watch(&perms);
+        }
         fill_owners(&perms);
         render(&perms);
     });
@@ -867,8 +925,8 @@ fn refresh(perms: &Rc<Perms>, type_row: Option<adw::ActionRow>) {
 fn fill_owners(perms: &Perms) {
     let items = perms.items.borrow();
     let Some((first, meta)) = items.first() else {
-        perms.owner_row.set_subtitle("—");
-        perms.group_row.set_subtitle("—");
+        perms.owner_row.set_subtitle("–");
+        perms.group_row.set_subtitle("–");
         return;
     };
     let same_uid = items.iter().all(|(_, m)| m.uid == meta.uid);
@@ -905,18 +963,24 @@ fn fill_owners(perms: &Perms) {
     });
 }
 
-/// Watch each item's folder (a few at most): a change to one of the items re-reads
-/// the modes, so the toggles follow the disk — an applied chmod, its undo, or a
-/// change from elsewhere.
+/// Watch the folder of each item's real path (a few at most): an attribute change
+/// to one of the items re-reads the modes, so the toggles follow the disk — an
+/// applied chmod, its undo, or a change from elsewhere. Started after the first
+/// read, which resolves the real paths.
 fn watch(perms: &Rc<Perms>) {
-    let mut dirs: Vec<PathBuf> = perms
-        .paths
+    let reals: Vec<PathBuf> = perms
+        .items
+        .borrow()
+        .iter()
+        .map(|(_, m)| m.real.clone())
+        .collect();
+    let mut dirs: Vec<PathBuf> = reals
         .iter()
         .filter_map(|p| p.parent().map(Path::to_path_buf))
         .collect();
     dirs.sort();
     dirs.dedup();
-    let watched: Rc<HashSet<PathBuf>> = Rc::new(perms.paths.iter().cloned().collect());
+    let watched: Rc<HashSet<PathBuf>> = Rc::new(reals.into_iter().collect());
     for dir in dirs.into_iter().take(MAX_WATCHED_DIRS) {
         let Ok(monitor) = gio::File::for_path(&dir)
             .monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
@@ -927,10 +991,7 @@ fn watch(perms: &Rc<Perms>) {
         let watched = watched.clone();
         monitor.connect_changed(move |_, file, _, event| {
             use gio::FileMonitorEvent as E;
-            if !matches!(
-                event,
-                E::AttributeChanged | E::Changed | E::Deleted | E::Created
-            ) {
+            if !matches!(event, E::AttributeChanged | E::Deleted | E::Created) {
                 return;
             }
             if !file.path().is_some_and(|p| watched.contains(&p)) {
@@ -959,7 +1020,8 @@ fn render(perms: &Perms) {
     let items = perms.items.borrow();
     let modes: Vec<u32> = items.iter().map(|(_, m)| m.mode).collect();
     let edit = perms.edit.get();
-    let editable = perms.hooks.apply.is_some() && !items.is_empty();
+    let applying = perms.applying.borrow().is_some();
+    let editable = perms.hooks.apply.is_some() && !items.is_empty() && !applying;
     perms.syncing.set(true);
     for (class, row) in perms.checks.iter().enumerate() {
         for (perm, check) in row.iter().enumerate() {
@@ -982,13 +1044,15 @@ fn render(perms: &Perms) {
         .execute_header
         .set_label(if all_dirs { "Enter" } else { "Execute" });
 
-    let summary = if !edit.is_empty() {
+    let mut summary = if applying {
+        format!("Applying chmod {} …", edit.symbolic())
+    } else if !edit.is_empty() {
         let mut s = format!("chmod {}", edit.symbolic());
         let needs_admin = items
             .iter()
-            .any(|(_, m)| edit.apply(m.mode) != m.mode && !owned_by_user(m));
+            .any(|(_, m)| edit.apply(m.mode) != m.mode && !crate::util::euid_owns(m.uid));
         if needs_admin {
-            s.push_str(" — asks for administrator rights");
+            s.push_str(" – asks for administrator rights");
         }
         s
     } else if let [(_, m)] = items.as_slice() {
@@ -1002,6 +1066,13 @@ fn render(perms: &Perms) {
     } else {
         "A change applies to every selected item".into()
     };
+    let unreadable = perms.paths.len() - items.len();
+    if unreadable > 0 && !items.is_empty() {
+        summary.push_str(&format!(
+            " ({} can't be read)",
+            group_digits(unreadable as u64)
+        ));
+    }
     perms
         .apply_row
         .set_title(if edit.is_empty() { "Current" } else { "Change" });
@@ -1009,15 +1080,7 @@ fn render(perms: &Perms) {
     perms.apply_button.set_visible(perms.hooks.apply.is_some());
     perms
         .apply_button
-        .set_sensitive(editable && !edit.is_empty() && !perms.applying.get());
-}
-
-/// Whether the user can chmod this item without elevation (they own it, or are root)
-/// — the same test the action path elevates on.
-fn owned_by_user(meta: &ItemMeta) -> bool {
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
-    euid == 0 || meta.uid == euid
+        .set_sensitive(editable && !edit.is_empty());
 }
 
 #[cfg(test)]
@@ -1140,7 +1203,7 @@ mod tests {
         assert_eq!(forward, r"chmod g+w -- '/d/a file' '/d/it'\''s' '/d/-dash'");
         assert_eq!(
             inverse,
-            r"chmod 00600 -- '/d/it'\''s' && chmod 00644 -- '/d/a file' '/d/-dash'"
+            r"s=0; chmod 00600 -- '/d/it'\''s' || s=1; chmod 00644 -- '/d/a file' '/d/-dash' || s=1; exit $s"
         );
         assert_eq!(paths.len(), 3);
         let no_change = PermissionChange {
@@ -1195,9 +1258,9 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("a"), dir.join("link")).unwrap();
         let tally = Tally::default();
         walk(std::slice::from_ref(&dir), &tally, &AtomicBool::new(false));
-        // a, sub/b, the hard link and the symlink are files; sub is a folder. The
-        // hard link's bytes count once; the symlink counts its own (short) length.
-        assert_eq!(tally.files.load(Ordering::Relaxed), 4);
+        // a (with its hard link, once), sub/b and the symlink are files; sub is a
+        // folder. The symlink counts its own (short) length.
+        assert_eq!(tally.files.load(Ordering::Relaxed), 3);
         assert_eq!(tally.dirs.load(Ordering::Relaxed), 1);
         let link_len = std::fs::symlink_metadata(dir.join("link")).unwrap().len();
         assert_eq!(tally.bytes.load(Ordering::Relaxed), 150 + link_len);

@@ -235,9 +235,9 @@ pub enum AppMsg {
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
     NavigateTo(PathBuf),
-    /// Show the properties dialog for these paths (one or many): the context menu's
-    /// Properties, Alt+Enter, and the FileManager1 `ShowItemProperties` D-Bus call.
-    // Sent by the console build's context menu (and by Alt+Enter and D-Bus once bound).
+    /// Show the properties dialog for these paths (one or many). Sent by the context
+    /// menu's Properties; the entry point for any other trigger (a shortcut, D-Bus).
+    // Only the console build's context menu sends it so far.
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     ShowProperties(Vec<PathBuf>),
     /// The properties dialog's Apply: run the permission change as a recorded,
@@ -1196,8 +1196,8 @@ impl App {
         self.update_action_bar();
     }
 
-    /// Run a reversible action: execute its forward command (elevated if its write
-    /// target isn't user-writable) and, on success, record it as undoable.
+    /// Run a reversible action: execute its forward command (elevated when it needs
+    /// rights the user lacks — see `Reversible::elevate`) and, on success, record it as undoable.
     #[cfg(feature = "console")]
     fn run_reversible(&self, mut r: Reversible, release_clipboard: bool, sender: &ComponentSender<Self>) {
         r.before_forward();

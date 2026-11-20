@@ -291,9 +291,7 @@ fn dir_user_writable(dir: &Path) -> bool {
 /// owned, so a vanished file fails visibly rather than raising a gratuitous prompt.
 pub(crate) fn user_owns(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
-    euid == 0 || std::fs::metadata(path).map_or(true, |m| m.uid() == euid)
+    std::fs::metadata(path).map_or(true, |m| crate::util::euid_owns(m.uid()))
 }
 
 /// A planned copy or move of `srcs` into a directory: each source paired with the

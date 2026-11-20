@@ -175,6 +175,15 @@ pub fn open_terminal(dir: &std::path::Path) -> Result<(), String> {
     launcher.spawn(&argv).map(drop).map_err(|e| e.to_string())
 }
 
+/// Whether a file owned by `uid` is the current user's to change the mode of: they
+/// own it, or are root. The one ownership test both the elevation decision and the
+/// properties dialog use.
+pub fn euid_owns(uid: u32) -> bool {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    euid == 0 || uid == euid
+}
+
 /// Human-readable byte size (e.g. `1.5 MB`).
 pub fn format_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];

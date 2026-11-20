@@ -1146,13 +1146,13 @@ impl FactoryComponent for Column {
                 // single target — highlighting it *programmatically* so it doesn't
                 // navigate (a left-click selection would descend into a directory).
                 if let Some(path) = &on_path {
-                    let already_in_set =
-                        selection.selection().size() > 1 && selected_paths(&selection).contains(path);
-                    properties = if already_in_set {
+                    let set = if selection.selection().size() > 1 {
                         selected_paths(&selection)
                     } else {
-                        vec![path.clone()]
+                        Vec::new()
                     };
+                    let already_in_set = set.contains(path);
+                    properties = if already_in_set { set } else { vec![path.clone()] };
                     if !already_in_set {
                         // Exclusive select, even over a multi-selection
                         // (`apply_desired` leaves a set alone): the highlight must
