@@ -18,7 +18,7 @@
 //!
 //! **"Show in folder".** Other apps call `org.freedesktop.FileManager1` on the
 //! session bus. Astrolabe serves it only while it is the default handler for
-//! `inode/directory` (checked once at startup), so until then those calls keep
+//! `inode/directory` (followed while running), so until then those calls keep
 //! reaching the file manager that is.
 
 use std::cell::RefCell;
@@ -223,7 +223,16 @@ pub fn run() -> glib::ExitCode {
             relm4::set_global_css(include_str!("styles.css"));
             install_actions(app, &windows);
             if unique_instance() {
-                serve_file_manager1(app, &windows);
+                // Serve FileManager1 exactly while Astrolabe is the default: checked
+                // now, and again whenever the default changes (set-default /
+                // unset-default while running), so "Show in folder" follows at once.
+                let served: Served = Rc::new(RefCell::new(None));
+                sync_file_manager1(app, &windows, &served);
+                let monitor = gio::AppInfoMonitor::get();
+                let (app, windows) = (app.clone(), windows.clone());
+                monitor.connect_changed(move |_| sync_file_manager1(&app, &windows, &served));
+                // The monitor only reports changes while someone holds it.
+                APP_INFO_MONITOR.with(|m| m.replace(Some(monitor)));
             }
         });
     }
@@ -256,7 +265,14 @@ pub fn run() -> glib::ExitCode {
                     path
                 })
                 .collect();
-            for target in targets_for(&paths) {
+            let targets = targets_for(&paths);
+            if targets.is_empty() {
+                // Nothing openable (only remote URIs): open home rather than nothing
+                // at all — a first launch would otherwise exit without a window.
+                tracing::warn!("nothing local to open; opening home");
+                windows.open(app, OpenTarget::for_path(&glib::home_dir()), None);
+            }
+            for target in targets {
                 windows.open(app, target, None);
             }
         });
@@ -317,19 +333,44 @@ fn install_actions(app: &adw::Application, windows: &Windows) {
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 }
 
-/// Export `org.freedesktop.FileManager1` and claim its name — only while Astrolabe
-/// is the `inode/directory` default, so "Show in folder" keeps going to the default
-/// file manager until Astrolabe is it. Checked once, at startup.
-fn serve_file_manager1(app: &adw::Application, windows: &Windows) {
+/// The exported FileManager1 object and the owned bus name, while served.
+type Served = Rc<RefCell<Option<(gio::RegistrationId, gio::OwnerId)>>>;
+
+thread_local! {
+    /// Held so its `changed` signal keeps firing (see `run`).
+    static APP_INFO_MONITOR: RefCell<Option<gio::AppInfoMonitor>> = const { RefCell::new(None) };
+}
+
+/// Serve `org.freedesktop.FileManager1` exactly while Astrolabe is the
+/// `inode/directory` default — so "Show in folder" keeps going to the default file
+/// manager until Astrolabe is it — starting or stopping as that changes.
+fn sync_file_manager1(app: &adw::Application, windows: &Windows, served: &Served) {
     let default = gio::AppInfo::default_for_type("inode/directory", false);
     let default_id = default.as_ref().and_then(|a| a.id());
-    if !is_default_handler(default_id.as_deref()) {
-        tracing::info!(default = ?default_id, "not the inode/directory default; not serving {FM1_NAME}");
+    let want = is_default_handler(default_id.as_deref());
+    let serving = served.borrow().is_some();
+    if want == serving {
         return;
     }
+    if !want {
+        if let (Some((reg, owner)), Some(conn)) = (served.borrow_mut().take(), app.dbus_connection()) {
+            let _ = conn.unregister_object(reg);
+            gio::bus_unown_name(owner);
+            tracing::info!(default = ?default_id, "no longer the default; stopped serving {FM1_NAME}");
+        }
+        return;
+    }
+    *served.borrow_mut() = serve_file_manager1(app, windows);
+}
+
+/// Export `org.freedesktop.FileManager1` and claim its name; `None` if that failed.
+fn serve_file_manager1(
+    app: &adw::Application,
+    windows: &Windows,
+) -> Option<(gio::RegistrationId, gio::OwnerId)> {
     let Some(conn) = app.dbus_connection() else {
         tracing::warn!("no session bus connection; not serving {FM1_NAME}");
-        return;
+        return None;
     };
     let iface = gio::DBusNodeInfo::for_xml(FM1_XML)
         .ok()
@@ -355,6 +396,10 @@ fn serve_file_manager1(app: &adw::Application, windows: &Windows) {
                         p
                     })
                     .collect();
+                if paths.is_empty() {
+                    invocation.return_error(gio::DBusError::InvalidArgs, "no local file:// URIs");
+                    return;
+                }
                 match method {
                     "ShowFolders" | "ShowItems" | "ShowItemProperties" => {
                         for target in targets_for(&paths) {
@@ -374,20 +419,23 @@ fn serve_file_manager1(app: &adw::Application, windows: &Windows) {
             })
             .build()
     };
-    if let Err(e) = registered {
-        tracing::warn!(%e, "could not export {FM1_PATH}");
-        return;
-    }
+    let registered = match registered {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(%e, "could not export {FM1_PATH}");
+            return None;
+        }
+    };
     // Queue behind a current owner that doesn't allow replacement; take over one that
-    // does. The name stays owned for the life of the process (dropping the id doesn't
-    // release it; only `bus_unown_name` would).
-    let _owner = gio::bus_own_name_on_connection(
+    // does. The name stays owned until `sync_file_manager1` unowns it.
+    let owner = gio::bus_own_name_on_connection(
         &conn,
         FM1_NAME,
         gio::BusNameOwnerFlags::REPLACE,
         |_, name| tracing::info!("serving {name}"),
         |_, name| tracing::info!("{name} is owned elsewhere; waiting in the queue"),
     );
+    Some((registered, owner))
 }
 
 #[cfg(test)]

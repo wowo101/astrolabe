@@ -138,6 +138,10 @@ pub struct App {
     /// for its change signals).
     #[cfg(feature = "console")]
     volume_monitor: gio::VolumeMonitor,
+    /// Handlers this window connected on process-wide objects (the volume monitor,
+    /// the display clipboard), disconnected when the window closes (`shutdown`).
+    #[cfg(feature = "console")]
+    global_handlers: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
     /// Pending rail rebuild after device changes.
     #[cfg(feature = "console")]
     devices_debounce: Rc<RefCell<Option<glib::SourceId>>>,
@@ -2094,6 +2098,8 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             devices_debounce: Rc::new(RefCell::new(None)),
             #[cfg(feature = "console")]
+            global_handlers: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
             favourites_bar: None,
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
@@ -2341,9 +2347,11 @@ impl SimpleComponent for App {
         #[cfg(feature = "console")]
         {
             let input = sender.input_sender().clone();
-            model.system_clipboard().connect_changed(move |_| {
+            let clipboard = model.system_clipboard();
+            let id = clipboard.connect_changed(move |_| {
                 let _ = input.send(AppMsg::ClipboardChanged);
             });
+            model.global_handlers.borrow_mut().push((clipboard.upcast(), id));
             sender.input(AppMsg::ClipboardChanged);
         }
 
@@ -2509,13 +2517,18 @@ impl SimpleComponent for App {
             widgets.outer.append(&row);
             model.rebuild_favourites(&sender);
             let input = sender.input_sender().clone();
-            crate::devices::watch(&model.volume_monitor, move || {
+            let mut ids = crate::devices::watch(&model.volume_monitor, move || {
                 let _ = input.send(AppMsg::DevicesChanged);
             });
             let input = sender.input_sender().clone();
-            crate::devices::watch_unmounts(&model.volume_monitor, move |root| {
+            ids.push(crate::devices::watch_unmounts(&model.volume_monitor, move |root| {
                 let _ = input.send(AppMsg::LeaveMount(root));
-            });
+            }));
+            let monitor: glib::Object = model.volume_monitor.clone().upcast();
+            model
+                .global_handlers
+                .borrow_mut()
+                .extend(ids.into_iter().map(|id| (monitor.clone(), id)));
 
             // Favourites are shared by every window through their file: follow it,
             // so another window's change (or a hand edit) shows here too.
@@ -2595,6 +2608,15 @@ impl SimpleComponent for App {
         }
 
         ComponentParts { model, widgets }
+    }
+
+    /// The window is closing: drop this window's handlers on process-wide objects,
+    /// which would otherwise outlive it (the process runs on for other windows).
+    fn shutdown(&mut self, _widgets: &mut Self::Widgets, _output: relm4::Sender<()>) {
+        #[cfg(feature = "console")]
+        for (obj, id) in self.global_handlers.borrow_mut().drain(..) {
+            obj.disconnect(id);
+        }
     }
 
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {

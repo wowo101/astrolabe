@@ -11,3 +11,12 @@ over symlinks/tags/relations, bookmarks, the slim/transient shell prompt, the 1p
 trim, kinetic-scroll speedup tuning, a dedicated "excellent highlighting" pass, the full-screen-TUI
 guard, and the embedded VTE terminal (removed 2026-11-19). Thumbnails, once dropped, are back in
 Phase 7.
+
+**Follow-ups noted 2026-11-20**
+- Windows opened from a terminal by a second launch run with the *first* instance's environment
+  (console commands, powerline probes); `mise exec` restores per-directory env, but exports made only
+  in that terminal don't reach the window. `HANDLES_COMMAND_LINE` + `SEND_ENVIRONMENT` would let
+  each window carry its launcher's environment.
+- Verify on this machine's dbus-broker that the user FileManager1 service file wins over Nautilus's
+  system one (tested on dbus-daemon only).
+

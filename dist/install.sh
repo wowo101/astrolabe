@@ -94,7 +94,15 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && \
     gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 
 echo "Installed → $BIN_DIR/astrolabe. 'Astrolabe' should appear in your launcher."
-echo "The default folder handler is unchanged; set-default.sh (mise run set-default) makes it Astrolabe."
+# install.sh writes no default. But with no *explicit* folder default in the user's
+# mimeapps lists, a user-level desktop entry can win the implicit choice — say so.
+seen="$(gio mime inode/directory 2>/dev/null | head -n1 || true)"
+case "$seen" in
+    *"$APP_ID.desktop"*)
+        echo "Note: no explicit folder handler is set, so GIO now picks Astrolabe for folders."
+        echo "  Pin another with: xdg-mime default org.gnome.Nautilus.desktop inode/directory" ;;
+    *) echo "The default folder handler is unchanged; set-default.sh (mise run set-default) makes it Astrolabe." ;;
+esac
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "Note: $BIN_DIR is not on your PATH — add it to launch 'astrolabe' from a terminal." ;;

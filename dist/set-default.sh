@@ -3,9 +3,10 @@
 # (inode/directory, so `xdg-open DIR` and "Open folder" land in it) and the
 # provider of org.freedesktop.FileManager1 (so other apps' "Show in folder" does).
 #
-# Records the previous folder handler under $XDG_STATE_HOME/astrolabe, so
-# unset-default.sh can put it back. Needs an installed Astrolabe (install.sh),
-# with the same PREFIX.
+# Records the explicit folder handler it replaces (or `none`) under
+# $XDG_STATE_HOME/astrolabe, so unset-default.sh can put things back. Needs an
+# installed Astrolabe (install.sh), with the same PREFIX. xdg-mime writes through
+# a symlinked mimeapps.list (e.g. a GNU Stow link), so the link survives.
 set -euo pipefail
 
 APP_ID="dev.wopperer.Astrolabe"
@@ -23,13 +24,36 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+# The explicit inode/directory default in the user's mimeapps lists, if any: the
+# [Default Applications] section of each desktop's own list, then mimeapps.list.
+explicit_default() {
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}" desk f found
+    local -a desks files=()
+    IFS=: read -ra desks <<< "${XDG_CURRENT_DESKTOP:-}"
+    for desk in "${desks[@]}"; do
+        [ -n "$desk" ] && files+=("$cfg/${desk,,}-mimeapps.list")
+    done
+    files+=("$cfg/mimeapps.list")
+    for f in "${files[@]}"; do
+        [ -f "$f" ] || continue
+        found="$(awk -F= '/^\[/{sec=$0} sec=="[Default Applications]" && $1=="inode/directory" {print $2; exit}' "$f")"
+        found="${found%%;*}"
+        if [ -n "$found" ]; then
+            printf '%s\n' "$found"
+            return 0
+        fi
+    done
+}
+
 mkdir -p "$STATE_DIR"
 
-# 1. Folder handler. Remember what it was, unless it already is Astrolabe (a re-run
-#    must not overwrite the real previous handler with Astrolabe itself).
-previous="$(xdg-mime query default inode/directory 2>/dev/null || true)"
-if [ "$previous" != "$DESKTOP" ]; then
-    printf '%s\n' "$previous" > "$STATE_DIR/previous-folder-handler"
+# 1. Folder handler. Record the explicit default it replaces, or `none` when there
+#    was none (unset-default.sh then removes the line instead of leaving Astrolabe
+#    pinned). A re-run keeps the first record.
+if [ ! -f "$STATE_DIR/previous-folder-handler" ]; then
+    previous="$(explicit_default)"
+    [ "$previous" = "$DESKTOP" ] && previous=""  # pinned earlier by hand
+    printf '%s\n' "${previous:-none}" > "$STATE_DIR/previous-folder-handler"
 fi
 xdg-mime default "$DESKTOP" inode/directory
 
@@ -50,19 +74,25 @@ EOF
 gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
 
-# Astrolabe decides whether to serve FileManager1 from GIO's view of the default,
-# which can differ from xdg-mime's (a desktop-specific mimeapps list wins in GIO).
+# Astrolabe serves FileManager1 while GIO sees it as the default, which can differ
+# from xdg-mime's answer (a desktop-specific mimeapps list wins in GIO).
+gio_ok=1
 if command -v gio >/dev/null 2>&1; then
     seen="$(gio mime inode/directory 2>/dev/null | head -n1 || true)"
     case "$seen" in
         *"$DESKTOP"*) ;;
-        *) echo "Warning: GIO still reports: $seen" >&2
-           echo "  Astrolabe won't serve \"Show in folder\" until GIO sees it as the default." >&2 ;;
+        *)
+            gio_ok=0
+            echo "Warning: GIO still reports: $seen" >&2
+            echo "  Astrolabe won't serve \"Show in folder\" until GIO sees it as the default." >&2
+            ;;
     esac
 fi
 
-echo "Astrolabe is now the default folder handler and serves \"Show in folder\"."
-echo "  previous handler: ${previous:-(none)} (saved in $STATE_DIR)"
-echo "  D-Bus service:    $SERVICE"
-echo "A running Astrolabe picks up the FileManager1 role at its next start;"
-echo "close every Astrolabe window (or Ctrl+Q) to restart it. Revert with unset-default.sh."
+echo "Astrolabe is now the default folder handler."
+if [ "$gio_ok" = 1 ]; then
+    echo "It serves \"Show in folder\"; a running Astrolabe takes the role over at once."
+fi
+echo "  restored by unset-default: $(head -n1 "$STATE_DIR/previous-folder-handler") (in $STATE_DIR)"
+echo "  D-Bus service:             $SERVICE"
+echo "Revert with unset-default.sh (mise run unset-default)."

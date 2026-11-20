@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Review of the system-integration merge
+
+- **set-default / unset-default could leave Astrolabe pinned.** With no explicit folder default,
+  set-default recorded nothing and unset-default kept Astrolabe. It now records the *explicit*
+  default it replaces (read from the `[Default Applications]` sections, desktop-specific list
+  first) or `none`, and unset removes the line for `none`. Both cases tested in a sandbox with a
+  symlinked `mimeapps.list`. **Hypothesis falsified on the way:** I expected `xdg-mime default` to
+  replace a Stow symlink (it writes `.new` then `mv`s); in the sandbox it wrote through and kept the
+  link. So set-default edits the dotfiles repo's tracked `mimeapps.list` — where that change belongs.
+- **install.sh can make Astrolabe the implicit default** where no explicit one exists (the
+  user-level entry outranks `/usr/share`): docs corrected and install says so. Not the case here
+  (explicit Nautilus line, checked).
+- **FileManager1 follows the default while running** (an `AppInfoMonitor`), registering or
+  releasing the name. Before, set-default with Astrolabe running broke Show in folder: the bus
+  started a service-mode Astrolabe that couldn't take the app name and exited.
+- **Per-window leaks now that the process outlives windows**: the powerline's 1 Hz tick held its
+  label forever (now weak refs, stops itself); handlers on the process-wide volume monitor and
+  display clipboard are disconnected in `App::shutdown`.
+- A launch or D-Bus call with only non-local URIs opens home (a first launch used to exit without a
+  window) / returns `InvalidArgs` instead of silent success.
+
 ## 2026-11-20 — Single instance, windows, FileManager1, set-default (merged branch)
 
 Built in a worktree, merged here.

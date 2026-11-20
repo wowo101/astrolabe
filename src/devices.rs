@@ -116,29 +116,38 @@ pub fn list(monitor: &gio::VolumeMonitor) -> Vec<Device> {
 }
 
 /// Call `changed` whenever a drive, volume or mount appears, changes or goes away.
-pub fn watch(monitor: &gio::VolumeMonitor, changed: impl Fn() + Clone + 'static) {
+/// The monitor is process-wide, so the caller disconnects the returned handlers when
+/// its window closes.
+pub fn watch(
+    monitor: &gio::VolumeMonitor,
+    changed: impl Fn() + Clone + 'static,
+) -> Vec<glib::SignalHandlerId> {
     let c = changed.clone();
-    monitor.connect_mount_added(move |_, _| c());
+    let mut ids = vec![monitor.connect_mount_added(move |_, _| c())];
     let c = changed.clone();
-    monitor.connect_mount_removed(move |_, _| c());
+    ids.push(monitor.connect_mount_removed(move |_, _| c()));
     let c = changed.clone();
-    monitor.connect_mount_changed(move |_, _| c());
+    ids.push(monitor.connect_mount_changed(move |_, _| c()));
     let c = changed.clone();
-    monitor.connect_volume_added(move |_, _| c());
+    ids.push(monitor.connect_volume_added(move |_, _| c()));
     let c = changed.clone();
-    monitor.connect_volume_removed(move |_, _| c());
-    monitor.connect_volume_changed(move |_, _| changed());
+    ids.push(monitor.connect_volume_removed(move |_, _| c()));
+    ids.push(monitor.connect_volume_changed(move |_, _| changed()));
+    ids
 }
 
 /// Call `leaving` with a mount's root when it is about to be unmounted (by any
 /// window, or another app), so open folders on it can be left in time — a watched
 /// folder would keep the filesystem busy.
-pub fn watch_unmounts(monitor: &gio::VolumeMonitor, leaving: impl Fn(PathBuf) + 'static) {
+pub fn watch_unmounts(
+    monitor: &gio::VolumeMonitor,
+    leaving: impl Fn(PathBuf) + 'static,
+) -> glib::SignalHandlerId {
     monitor.connect_mount_pre_unmount(move |_, mount| {
         if let Some(root) = mount.root().path() {
             leaving(root);
         }
-    });
+    })
 }
 
 /// Mount `volume`, asking for passwords in a dialog over `parent`; `done` gets the

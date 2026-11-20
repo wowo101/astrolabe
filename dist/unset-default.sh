@@ -19,7 +19,19 @@ current="$(xdg-mime query default inode/directory 2>/dev/null || true)"
 previous=""
 [ -f "$STATE_DIR/previous-folder-handler" ] && previous="$(head -n1 "$STATE_DIR/previous-folder-handler")"
 if [ "$current" = "$DESKTOP" ]; then
-    if [ -n "$previous" ]; then
+    if [ "$previous" = "none" ]; then
+        # There was no explicit default: drop the line set-default.sh added, so the
+        # system's choice applies again. Written through a symlink (Stow) in place.
+        list="$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list")"
+        if [ -f "$list" ]; then
+            tmp="$(mktemp)"
+            awk -v d="inode/directory=$DESKTOP" \
+                '/^\[/{sec=$0} !(sec=="[Default Applications]" && $0==d)' "$list" > "$tmp"
+            cat "$tmp" > "$list"
+            rm -f "$tmp"
+        fi
+        echo "Folder handler: no explicit default any more (as before set-default)"
+    elif [ -n "$previous" ]; then
         xdg-mime default "$previous" inode/directory
         echo "Folder handler restored → $previous"
     else
@@ -44,4 +56,4 @@ gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/
     --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
 
 rmdir "$STATE_DIR" 2>/dev/null || true
-echo "A running Astrolabe keeps serving \"Show in folder\" until it quits (Ctrl+Q)."
+echo "A running Astrolabe stops serving \"Show in folder\" as soon as it sees the change."

@@ -182,12 +182,18 @@ impl Powerline {
         let status = Rc::new(Status::default());
         // Recompose once a second so the clock / "time since last change" ticks
         // (the label is only touched when the text changes).
+        // Weak refs: once the window's powerline is gone, the tick stops itself.
         {
-            let info = info.clone();
-            let status = status.clone();
+            let info = info.downgrade();
+            let status = Rc::downgrade(&status);
             glib::timeout_add_seconds_local(1, move || {
-                status.recompose(&info);
-                glib::ControlFlow::Continue
+                match (info.upgrade(), status.upgrade()) {
+                    (Some(info), Some(status)) => {
+                        status.recompose(&info);
+                        glib::ControlFlow::Continue
+                    }
+                    _ => glib::ControlFlow::Break,
+                }
             });
         }
         status.recompose(&info);

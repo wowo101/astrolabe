@@ -158,11 +158,14 @@ mise run set-default    # make Astrolabe the folder handler + "Show in folder" p
 mise run unset-default  # hand both back to the previous file manager
 ```
 
-`install.sh` never changes the default file manager. `set-default` runs `xdg-mime default` for
+`install.sh` writes no default (though on a system with *no explicit* folder default, GIO may pick
+the newly installed entry by itself — install then says so). `set-default` runs `xdg-mime default` for
 `inode/directory` (recording the previous handler under `$XDG_STATE_HOME/astrolabe`) and installs a
 user D-Bus service file for `org.freedesktop.FileManager1`, so other apps' **Show in folder** reaches
 Astrolabe — starting it if needed. Astrolabe answers `FileManager1` (`ShowFolders`, `ShowItems`,
-`ShowItemProperties`) only while it is the `inode/directory` default, checked at startup.
+`ShowItemProperties`) exactly while it is the `inode/directory` default, following changes while it
+runs. `set-default` / `unset-default` write through a symlinked `mimeapps.list` (GNU Stow) and keep
+the link; with no explicit default before, `unset-default` removes the line again.
 
 This installs the release binary to `~/.local/bin/astrolabe` and a `.desktop` launcher with an
 **absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). It ships with the
