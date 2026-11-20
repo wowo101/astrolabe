@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use relm4::gtk::{gio, glib, prelude::*};
 
 /// Whether the held clipboard set will be copied or moved on paste.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ClipMode {
     Copy,
     Move,
