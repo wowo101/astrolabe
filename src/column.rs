@@ -104,6 +104,9 @@ pub struct ColumnInit {
     pub search: SharedSearch,
     /// Shared sort mode — the column sorts by it, and a `Resort` re-sorts by its new value.
     pub sort_mode: Rc<Cell<SortMode>>,
+    /// Shared "show thumbnails" flag — rows show content thumbnails instead of MIME
+    /// icons while set; a `RefreshThumbnails` re-applies it to the bound rows.
+    pub show_thumbnails: Rc<Cell<bool>>,
     /// The width this column opens at (see `App::default_col_width`). Sticky: only
     /// a manual drag/double-click on the handle changes it afterward.
     pub width: i32,
@@ -196,6 +199,8 @@ pub struct Column {
     /// The width this column opens at (from `ColumnInit::width`); applied to the
     /// root in `init_widgets`, then sticky until a manual drag/double-click.
     width: i32,
+    /// Shared "show thumbnails" flag (see `ColumnInit::show_thumbnails`).
+    show_thumbnails: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +254,10 @@ pub enum ColumnInput {
     /// Begin renaming a specific path once its row exists (just-created folder).
     #[cfg(feature = "console")]
     RenamePath(PathBuf),
+    /// Re-apply the shared "show thumbnails" flag to the bound rows (the toggle
+    /// changed). The toggle is console-only.
+    #[cfg(feature = "console")]
+    RefreshThumbnails,
 }
 
 /// A context-menu choice (each maps to an app action).
@@ -317,6 +326,10 @@ pub enum ColumnOutput {
     /// (without navigating into it, the way a left-click selection would).
     #[cfg(feature = "console")]
     ContextTarget { index: usize, path: PathBuf },
+    /// The menu's Properties was chosen: show the properties of these paths (the
+    /// right-clicked selection, or the column's own directory from empty space).
+    #[cfg(feature = "console")]
+    ShowProperties(Vec<PathBuf>),
 }
 
 #[relm4::factory(pub)]
@@ -445,6 +458,7 @@ impl FactoryComponent for Column {
             spring_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
             width: init.width,
+            show_thumbnails: init.show_thumbnails,
         }
     }
 
@@ -862,6 +876,7 @@ impl FactoryComponent for Column {
         let bind_cut = self.cut.clone();
         let bind_pending = self.pending_rename.clone();
         let bind_search = self.search.clone();
+        let bind_thumbnails = self.show_thumbnails.clone();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -878,11 +893,12 @@ impl FactoryComponent for Column {
                 .and_downcast::<gtk::Label>()
                 .unwrap();
 
-            // Always set (icon_for has a fallback) so a recycled row can't keep the
-            // previously-bound item's icon. Files resolve their MIME icon against a
-            // fuller theme if one's installed (Adwaita lacks specific ones); dirs and
-            // chrome stay on the base theme.
-            crate::util::set_row_icon(&icon, &info);
+            // Always set (the icon has a fallback) so a recycled row can't keep the
+            // previously-bound item's icon or thumbnail. A cached thumbnail shows at
+            // once; a missing one is requested off-thread and replaces the icon when
+            // it arrives, unless the row is unbound first (its ticket, held in the
+            // registry below, withdraws the request).
+            let thumb = crate::thumbnails::show(&icon, &info, bind_thumbnails.get());
             label.set_label(&info.display_name());
             // A padlock when the current user can't write it (operations need sudo).
             let writable =
@@ -927,7 +943,7 @@ impl FactoryComponent for Column {
             }
             // Register this row by path; reflect any active external hover.
             if let Some(path) = crate::util::file_of(&info).and_then(|f| f.path()) {
-                bind_rows.borrow_mut().bind(path.clone(), info.clone(), &row);
+                bind_rows.borrow_mut().bind(path.clone(), info.clone(), &row, thumb);
                 if bind_hover.borrow().as_deref() == Some(path.as_path()) {
                     row.add_css_class("hover-hl");
                 } else {
@@ -1153,13 +1169,21 @@ impl FactoryComponent for Column {
                         .map(|r| (r.path.clone(), r.is_dir(), r.is_regular()))
                 });
                 let on_path = on_row.as_ref().map(|(p, _, _)| p.clone());
+                // What Properties describes: the menu's target set (below), or the
+                // column's own directory when the click landed on empty space.
+                let mut properties = vec![col_dir.clone()];
                 // Target the right-clicked row for the menu. If it's already part
                 // of a multi-selection, act on the whole set; otherwise make it the
                 // single target — highlighting it *programmatically* so it doesn't
                 // navigate (a left-click selection would descend into a directory).
                 if let Some(path) = &on_path {
-                    let already_in_set =
-                        selection.selection().size() > 1 && selected_paths(&selection).contains(path);
+                    let set = if selection.selection().size() > 1 {
+                        selected_paths(&selection)
+                    } else {
+                        Vec::new()
+                    };
+                    let already_in_set = set.contains(path);
+                    properties = if already_in_set { set } else { vec![path.clone()] };
                     if !already_in_set {
                         // Exclusive select, even over a multi-selection
                         // (`apply_desired` leaves a set alone): the highlight must
@@ -1186,6 +1210,7 @@ impl FactoryComponent for Column {
                     &col_dir,
                     fav_dir,
                     clicked_file,
+                    properties,
                     &sender,
                 );
                 menu.set_parent(&list_view);
@@ -1512,6 +1537,15 @@ impl FactoryComponent for Column {
                 self.sort_model
                     .set_sorter(Some(&file_sorter(self.sort_mode.get())));
             }
+            #[cfg(feature = "console")]
+            ColumnInput::RefreshThumbnails => {
+                let enabled = self.show_thumbnails.get();
+                for bound in self.rows.borrow_mut().0.iter_mut() {
+                    if let Some(w) = row_widgets(&bound.row) {
+                        bound._thumb = crate::thumbnails::show(&w.icon, &bound.info, enabled);
+                    }
+                }
+            }
             // Belt-and-suspenders for a *missed* file-monitor event: if the entry
             // count on disk differs from the model's, the monitor may have dropped a
             // change (add or remove). But an event can also arrive a beat *after* the
@@ -1707,14 +1741,18 @@ impl LeakTripwire {
     }
 }
 
-/// One realised row: its widget and the listing entry it is bound to.
+/// One realised row: its widget, the listing entry it is bound to, and its pending
+/// thumbnail request (dropped — withdrawn — when the row is unbound).
 #[derive(Debug)]
 struct BoundRow {
     path: PathBuf,
-    // Read by the console-only drop target and context menu.
+    // Read by the console-only drop target, context menu and thumbnail toggle.
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     info: gio::FileInfo,
     row: gtk::Box,
+    // Never read: held for its `Drop`, which withdraws the request (the thumbnail
+    // toggle replaces it).
+    _thumb: Option<crate::thumbnails::Ticket>,
 }
 
 #[cfg_attr(not(feature = "console"), allow(dead_code))]
@@ -1741,12 +1779,19 @@ struct RowRegistry(Vec<BoundRow>);
 type SharedRows = Rc<RefCell<RowRegistry>>;
 
 impl RowRegistry {
-    fn bind(&mut self, path: PathBuf, info: gio::FileInfo, row: &gtk::Box) {
+    fn bind(
+        &mut self,
+        path: PathBuf,
+        info: gio::FileInfo,
+        row: &gtk::Box,
+        thumb: Option<crate::thumbnails::Ticket>,
+    ) {
         self.unbind(row);
         self.0.push(BoundRow {
             path,
             info,
             row: row.clone(),
+            _thumb: thumb,
         });
     }
 
@@ -1908,9 +1953,9 @@ fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
 
 /// Build the right-click context menu. Open/Open-With (for a file) lead; object
 /// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
-/// held; New Folder always. Building it does no filesystem I/O: the caller passes
-/// what the row's listing entry already knows, and Open With resolves the file's
-/// content type only when it's chosen.
+/// held; New Folder always; Properties (of `properties`) last. Building it does no
+/// filesystem I/O: the caller passes what the row's listing entry already knows, and
+/// Open With resolves the file's content type only when it's chosen.
 #[cfg(feature = "console")]
 fn build_context_menu(
     on_row: bool,
@@ -1918,6 +1963,7 @@ fn build_context_menu(
     dir: &std::path::Path,
     fav_dir: Option<PathBuf>,
     clicked_file: Option<PathBuf>,
+    properties: Vec<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -2027,6 +2073,13 @@ fn build_context_menu(
     // would send the column's dir, so this one carries `fav_dir` explicitly).
     if let Some(fav) = fav_dir {
         menu.append(&action_item("Add to Favourites", MenuAction::AddFavourite, fav));
+    }
+    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    {
+        let s = sender.clone();
+        menu.append(&menu_button("Properties", move || {
+            let _ = s.output(ColumnOutput::ShowProperties(properties.clone()));
+        }));
     }
     menu_popover(&menu)
 }

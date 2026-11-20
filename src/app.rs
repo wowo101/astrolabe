@@ -184,6 +184,9 @@ pub struct App {
     show_hidden_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column's sorter — one switch re-sorts them all.
     sort_mode: Rc<Cell<SortMode>>,
+    /// Shared with every column: rows show content thumbnails (on by default; the
+    /// switch is in the sort popover).
+    show_thumbnails: Rc<Cell<bool>>,
     /// Shared with every column: whether Paste has something to paste – a held set,
     /// or files on the system clipboard (the context menu shows Paste only then).
     clipboard_held: Rc<Cell<bool>>,
@@ -271,12 +274,24 @@ pub enum AppMsg {
     NavigateTo(PathBuf),
     /// Open another window at this window's current folder (Ctrl+N).
     NewWindow,
+    /// Show the properties dialog for these paths (one or many). Sent by the context
+    /// menu's Properties; the entry point for any other trigger (a shortcut, D-Bus).
+    // Only the console build's context menu sends it so far.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    ShowProperties(Vec<PathBuf>),
+    /// The properties dialog's Apply: run the permission change as a recorded,
+    /// reversible `chmod` (elevated when the user doesn't own a target).
+    #[cfg(feature = "console")]
+    ApplyPermissions(crate::properties::PermissionChange),
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
     /// Change the sort mode (re-sorts every column). The switch is in the console
     /// build's action bar.
     #[cfg(feature = "console")]
     SetSort(SortMode),
+    /// Toggle content thumbnails in the rows (the switch is in the sort popover).
+    #[cfg(feature = "console")]
+    SetShowThumbnails(bool),
     /// Action bar: step back/forward through navigation history.
     #[cfg(feature = "console")]
     NavBack,
@@ -300,6 +315,9 @@ pub enum AppMsg {
     /// The user confirmed a permanent delete of these paths.
     #[cfg(feature = "console")]
     DeleteConfirmed(Vec<PathBuf>),
+    /// Alt+Enter: the properties dialog for the selection.
+    #[cfg(feature = "console")]
+    PropertiesOfSelection,
     /// Ctrl+A: select everything in the focused column.
     SelectAll,
     /// '/': open the find entry for the focused column.
@@ -567,6 +585,7 @@ fn browser_shortcut(keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Opt
             Key::x | Key::X if ctrl => AppMsg::ActionCut,
             Key::v | Key::V if ctrl => AppMsg::ActionPaste(None),
             Key::N | Key::n if ctrl && shift => AppMsg::ActionNewFolder(None),
+            Key::Return | Key::KP_Enter if alt => AppMsg::PropertiesOfSelection,
             Key::F2 => AppMsg::ActionRename,
             _ => return browser_nav_shortcut(keyval, ctrl, alt),
         };
@@ -797,6 +816,7 @@ impl App {
             clipboard_held: self.clipboard_held.clone(),
             search: self.search_hits.clone(),
             sort_mode: self.sort_mode.clone(),
+            show_thumbnails: self.show_thumbnails.clone(),
             width: self.default_col_width,
         });
         self.nav.path.push(dir.to_path_buf());
@@ -1683,7 +1703,7 @@ impl App {
                         names.join(", ")
                     ));
                 }
-                let cmd = elevate_if_needed(inverse, &r.write_dirs);
+                let cmd = r.elevate(inverse);
                 sender.input(AppMsg::RunCommand {
                     cmd,
                     reveal: false,
@@ -1705,7 +1725,7 @@ impl App {
             return;
         };
         r.before_forward();
-        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        let cmd = r.elevate(r.forward.clone());
         sender.input(AppMsg::RunCommand {
             cmd,
             reveal: false,
@@ -1715,12 +1735,12 @@ impl App {
         self.update_action_bar();
     }
 
-    /// Run a reversible action: execute its forward command (elevated if its write
-    /// target isn't user-writable) and, on success, record it as undoable.
+    /// Run a reversible action: execute its forward command (elevated when it needs
+    /// rights the user lacks — see `Reversible::elevate`) and, on success, record it as undoable.
     #[cfg(feature = "console")]
     fn run_reversible(&self, mut r: Reversible, release_clipboard: bool, sender: &ComponentSender<Self>) {
         r.before_forward();
-        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        let cmd = r.elevate(r.forward.clone());
         sender.input(AppMsg::RunCommand {
             cmd,
             reveal: false,
@@ -1951,6 +1971,8 @@ impl SimpleComponent for App {
                     AppMsg::ColumnContextTarget { index, path }
                 }
                 #[cfg(feature = "console")]
+                ColumnOutput::ShowProperties(paths) => AppMsg::ShowProperties(paths),
+                #[cfg(feature = "console")]
                 ColumnOutput::Menu { action, dir } => {
                     use crate::column::MenuAction::*;
                     match action {
@@ -2117,6 +2139,7 @@ impl SimpleComponent for App {
             show_hidden: Rc::new(Cell::new(false)),
             show_hidden_toggle: None,
             sort_mode: Rc::new(Cell::new(SortMode::default())),
+            show_thumbnails: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "treemap")]
             treemap,
@@ -2146,6 +2169,7 @@ impl SimpleComponent for App {
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
             sort_mode: model.sort_mode.clone(),
+            show_thumbnails: model.show_thumbnails.clone(),
             width: model.default_col_width,
         });
 
@@ -2246,7 +2270,7 @@ impl SimpleComponent for App {
             sort_button.set_icon_name("view-sort-descending-symbolic");
             sort_button.add_css_class("flat");
             sort_button.set_cursor_from_name(Some("pointer"));
-            sort_button.set_tooltip_text(Some("Sort order"));
+            sort_button.set_tooltip_text(Some("Sort order and view"));
             {
                 let popover = gtk::Popover::new();
                 let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -2278,6 +2302,18 @@ impl SimpleComponent for App {
                         group = Some(item);
                     }
                 }
+                // A view option rather than an order, so below a separator; it
+                // leaves the popover open (it's a check, not a choice).
+                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+                let thumbnails = gtk::CheckButton::with_label("Show thumbnails");
+                thumbnails.set_active(model.show_thumbnails.get());
+                {
+                    let input = sender.input_sender().clone();
+                    thumbnails.connect_toggled(move |b| {
+                        let _ = input.send(AppMsg::SetShowThumbnails(b.is_active()));
+                    });
+                }
+                list.append(&thumbnails);
                 popover.set_child(Some(&list));
                 sort_button.set_popover(Some(&popover));
             }
@@ -2747,6 +2783,41 @@ impl SimpleComponent for App {
                 }
             }
 
+            #[cfg(feature = "console")]
+            AppMsg::PropertiesOfSelection => {
+                let sel = self.selection.borrow().clone();
+                if !sel.is_empty() {
+                    sender.input(AppMsg::ShowProperties(sel));
+                }
+            }
+
+            AppMsg::ShowProperties(paths) => {
+                let navigate = sender.input_sender().clone();
+                #[cfg(feature = "console")]
+                let apply: Option<Box<dyn Fn(crate::properties::PermissionChange)>> = {
+                    let input = sender.input_sender().clone();
+                    Some(Box::new(move |change| {
+                        let _ = input.send(AppMsg::ApplyPermissions(change));
+                    }))
+                };
+                #[cfg(not(feature = "console"))]
+                let apply = None;
+                let hooks = crate::properties::Hooks {
+                    navigate: Box::new(move |dir| {
+                        let _ = navigate.send(AppMsg::NavigateTo(dir));
+                    }),
+                    apply,
+                };
+                crate::properties::present(self.columns.widget(), paths, hooks);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ApplyPermissions(change) => {
+                if let Some(r) = crate::properties::chmod_reversible(&change) {
+                    self.run_reversible(r, false, &sender);
+                }
+            }
+
             AppMsg::SetShowHidden(show) => {
                 if self.show_hidden.replace(show) != show {
                     self.broadcast(ColumnInput::RefreshFilter);
@@ -2883,7 +2954,7 @@ impl SimpleComponent for App {
                     parts.push(remove_from_trash_command(&trashed));
                 }
                 if !rest.is_empty() {
-                    parts.push(elevate_if_needed(
+                    parts.push(elevate_for_writes(
                         format!("rm -rf --one-file-system -- {}", quote_paths(&rest)),
                         &parent_dirs(&rest),
                     ));
@@ -2901,6 +2972,13 @@ impl SimpleComponent for App {
             AppMsg::SetSort(mode) => {
                 if self.sort_mode.replace(mode) != mode {
                     self.broadcast(ColumnInput::Resort);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SetShowThumbnails(show) => {
+                if self.show_thumbnails.replace(show) != show {
+                    self.broadcast(ColumnInput::RefreshThumbnails);
                 }
             }
 

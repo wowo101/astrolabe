@@ -43,6 +43,11 @@ the central interaction of a column navigator; if it feels wrong, nothing else m
 This is why the whole stack is GTK4 (reference toolkit-side kinetic scroll) rather than a
 webview or a toolkit with a known Wayland scroll defect.
 
+Thumbnails follow from P1: nothing about them may cost the scroll. They are worker-only, asked for
+by visible rows only and after a short settle, answered newest-first and handed back in batches. A
+measured trap: spawning a child with a cleared environment and a bare program name made Rust fall
+back to `fork` (binds stalled up to 86 ms); an absolute program path keeps it on `posix_spawn`.
+
 ### P2 — Location is a single source of truth
 "Where am I" lives in one place (`NavState`: one directory per column + the focused
 index). The visible columns are a **pure function** of that state. No widget is allowed to
@@ -204,7 +209,10 @@ write permission as a padlock (`access::can-write`); the matching *action* is to
 permission is missing rather than fail. So a mutating action whose **write target** — the directory
 it adds to, or removes/renames an entry in — isn't user-writable is wrapped in **`pkexec`** (a polkit
 prompt). It's the same `access::can-write` the padlock reads, now consulted on the affected
-*directory* (you need write on the *parent* to remove or rename; on the *destination* to add). The
+*directory* (you need write on the *parent* to remove or rename; on the *destination* to add). An
+**attribute change** (chmod) is the exception the padlock can't see: it needs *ownership* of the item,
+whatever its folder allows, so it elevates when the user doesn't own a target. The rule is the same —
+elevate on the right the command actually lacks — and it is re-checked at every run. The
 choice of `pkexec` over `sudo` follows from the medium: a Wayland GUI has no controlling TTY, so a
 polkit agent must prompt graphically — `sudo` would block on an absent stdin. Crucially this stays
 **one path** (P8): the action only changes the *command it builds* (`pkexec sh -c '…'`, one uniform

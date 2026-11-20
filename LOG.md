@@ -5,6 +5,35 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Thumbnails and the properties dialog (merged branch)
+
+Built in a worktree (each feature reviewed independently there), merged here.
+
+- **Thumbnails, sources weighed:** tumbler isn't installed here (no `Thumbnailer1` service);
+  gdk-pixbuf decodes PNG through glycin's out-of-process loaders (2.3 ms per image against 0.4 ms
+  with GDK's own loader), so GDK decodes and writes and the tEXt keys are added by hand; running the
+  `/usr/share/thumbnailers` entries *unsandboxed* was rejected — they parse untrusted files. They run
+  in bubblewrap (read-only `/usr`, no network, `prlimit` 64 MiB / 30 s), and the output is read
+  without following symlinks and decoded only as a ≤ 4096 px PNG. The cache lookup agreed with GIO's
+  `thumbnail::path` on all 5,068 files tested.
+- **Measured on Broadway, release, 5,000 JPEGs:** load 196–206 ms (baseline) / 207 (off) / 214 (on);
+  p95 tick 16.3 / 16.4 / 16.2–16.3 ms; per-bind 30 → 41 µs. Two regressions found and fixed by
+  measuring: a `fork` fallback (bare program name + cleared env) stalling binds to 86 ms, and load
+  churn (+42 ms) from rows asking while the directory loaded — a 60 ms settle took it to +7 ms.
+  Broadway caveat: with no browser attached, ticks measure main-thread stalls, not real frames.
+- **The toggle isn't persisted**: nothing else in the app persists view settings yet; a settings
+  file is a separate decision.
+- **Properties' chmod undo restores absolute octal modes** per item (the brief's choice). A symbolic
+  per-item inverse would leave unrelated bit changes made in between alone — offered to Wolfgang.
+- **Which layer gave (P8, the design):** elevation was keyed only on the padlock
+  (`access::can-write` of the written directory). chmod needs ownership instead, so `Reversible`
+  gained attribute targets and one `elevate` that checks both at each run; the permanent delete,
+  the one non-reversible action, keeps a plain write-dir check (`elevate_for_writes`).
+- Wired at merge: Alt+Enter, and FileManager1's `ShowItemProperties`, open the dialog.
+- Open gaps: a multi-item chmod that fails part-way isn't recorded (no undo for what it changed);
+  completion is inferred from the disk rather than from `CommandDone`; elevation is covered by a
+  unit test only (no real polkit prompt was raised).
+
 ## 2026-11-20 — Review of the system-integration merge
 
 - **set-default / unset-default could leave Astrolabe pinned.** With no explicit folder default,

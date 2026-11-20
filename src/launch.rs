@@ -408,8 +408,7 @@ fn serve_file_manager1(
                             let item = target.select.clone().unwrap_or_else(|| target.dir.clone());
                             let window = windows.open(&app, target, Some(&startup_id));
                             if method == "ShowItemProperties" {
-                                // TODO(properties): window.emit(AppMsg::ShowProperties(vec![item])) once the dialog lands.
-                                let _ = (window, item);
+                                window.emit(AppMsg::ShowProperties(vec![item]));
                             }
                         }
                         invocation.return_value(None);

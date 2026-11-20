@@ -134,6 +134,7 @@ In the columns (GNOME Files' keys where they exist):
 | Ctrl+A | select all in the column |
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (Esc cancels a cut) |
 | F2 | rename |
+| Alt+Enter | properties |
 | Delete, Ctrl+Backspace | move to Trash |
 | Shift+Delete | delete permanently (asks first; can't be undone; never crosses into a mount inside a folder) |
 | Ctrl+Shift+N | new folder |
@@ -239,6 +240,12 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
 - `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
   with a metadata panel floating over the top of the scrolling content.
+- `src/thumbnails.rs` — row thumbnails: freedesktop cache lookup, sandboxed generation, worker
+  queue and texture LRU.
+- `src/properties.rs` — the properties dialog and its reversible `chmod`.
+- `src/clipboard.rs` — system-clipboard and drag-and-drop formats (gnome-copied-files, uri-list).
+- `src/devices.rs` — the rail's removable drives and network mounts (GIO volume monitor).
+- `src/launch.rs` — single instance, one window per launch, `org.freedesktop.FileManager1`.
 - `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`, `set_row_icon`). Row icons
   derive from the cheap `fast-content-type` at bind time; **file** MIME icons resolve against a fuller
   icon theme (Papirus, if installed) so specific types get real icons where the base theme (Adwaita)
@@ -319,8 +326,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
 
 (Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
 preview bullet. The **icon-theme** half of the once-dropped "thumbnails/icon-theme" item is now
-**back** — file MIME icons resolve against a fuller theme (see `src/util.rs`) — while **thumbnails**
-stay dropped; other once-listed polish — a dedicated "excellent highlighting" pass, the 1px-hairline
+**back** — file MIME icons resolve against a fuller theme (see `src/util.rs`) — and **thumbnails**
+are back too (Phase 7); other once-listed polish — a dedicated "excellent highlighting" pass, the 1px-hairline
 divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 **Phase 4 — "insightful" features**
@@ -609,7 +616,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Ownership / sudo elevation**: a mutating action (trash / paste-move / paste-copy / rename /
       new-folder / compress / drag-drop) whose **write target isn't user-writable** (the directory's
       `access::can-write` — the same signal the padlock shows) is wrapped in **`pkexec`** so it raises
-      a polkit prompt and runs elevated instead of failing with `EACCES`. Still one execution path
+      a polkit prompt and runs elevated instead of failing with `EACCES`. A **permission change**
+      (chmod from Properties) elevates on **ownership** instead — chmod needs to own the file, whatever
+      its folder allows. Both are checked at every run (forward, undo, redo). Still one execution path
       (P8): the action just builds a `pkexec sh -c '…'` command. (Needs `pkexec` + a polkit
       authentication agent in the session; without one, pkexec's error streams to the log.)
 
@@ -629,7 +638,21 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       shows bytes copied of the total (targets' size against the sources', walked off the main
       thread, at most once a second and backing off on big trees); it opens the log once, and closing
       the log again sticks. Stop cancels.
-- [ ] **Properties & permissions**, **thumbnails**.
+- [x] **Properties** (context menu, **Alt+Enter**, or another app's `ShowItemProperties`): an
+      `adw::Dialog` with name, type, size (a folder's counted off the main thread on one filesystem,
+      hard links once, cancelled on close), location (click to go there), link target, times, owner
+      and group, and **permissions** as owner/group/others × read/write/execute toggles (mixed bits
+      show as inconsistent for a multi-selection; "Allow running as a program" for files). **Apply**
+      runs a recorded, reversible `chmod` listing only the items that change; undo restores each
+      item's own octal mode.
+- [x] **Thumbnails** in the rows (on by default; "Show thumbnails" in the sort popover, not yet
+      remembered across sessions). Read from the freedesktop cache (`~/.cache/thumbnails`, as GIO and
+      Nautilus do); missing ones are made by the installed thumbnailers (`/usr/share/thumbnailers`:
+      glycin, ffmpegthumbnailer, evince/papers, gsf-office) **sandboxed in bubblewrap** (read-only
+      `/usr`, no network, CPU and file-size limits) and written back for other apps. Only bound rows
+      ask, after a 60 ms settle; workers take the newest request first; local files ≤ 50 MiB, never
+      generated on network/FUSE mounts. Load and scroll cost measured unchanged within noise (5,000
+      JPEGs: load 207 → 214 ms, p95 frame tick 16.4 → 16.3 ms). Needs `bubblewrap` for generation.
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**
