@@ -5,6 +5,28 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Clipboard and drag-and-drop with other apps (merged branch)
+
+Built in a worktree, merged here. Copy/Cut publish one clipboard entry in four formats
+(`x-special/gnome-copied-files`, Dolphin's `application/x-kde-cutselection`, plain paths, and a
+`gdk::FileList` that GTK serialises to `text/uri-list`); Paste with nothing held reads another app's
+clipboard and *mirrors* it into the held set, so it reuses `transfer` whole (overwrite dialog, undo,
+release-on-move). Drags carry a `gdk::FileList`; drops accept nothing else, which closes the review's
+"dropped text moves files" hole.
+
+- **Which app a drag came from is invisible to a GTK4 drop target** (only formats and the negotiated
+  action are), so Files' "move from file managers, copy from others" can't be copied. Stand-in: move
+  on the same filesystem when the source allows a move, else copy; a browser offers only copy, so it
+  is never moved from.
+- **"Is the clipboard still ours?" compares content**, because `is_local()` stayed true on Broadway
+  after the clipboard was cleared (measured in a probe).
+- Esc releases our clipboard claim for a held copy as well as a cut, so the held set and the system
+  clipboard never disagree.
+- **Untested on Wayland**: Broadway's clipboard is per-process and it has no usable DnD, and there is
+  no headless compositor here. Unit tests cover the encoders, parsers, non-local refusal and the
+  drop rule; an ignored Broadway test round-trips the clipboard. Real cross-app paste and drag need a
+  hands-on check.
+
 ## 2026-11-20 — Review of the feature commits: the Trash view was unsafe
 
 An independent review of the shortcut/extract/trash/devices/progress commits found:

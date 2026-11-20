@@ -466,7 +466,12 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       command runs in can't point at a folder that's gone.
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
-      the held set once it succeeds; a copy keeps it (paste into several places). **Pasting a copy
+      the held set once it succeeds; a copy keeps it (paste into several places). **Copy and Cut also
+      go on the system clipboard** in the formats other file managers read (`x-special/gnome-copied-files`,
+      Dolphin's cut marker, `text/uri-list`, plain paths), and **Paste takes files copied or cut in
+      other apps** (a cut there means move). Paste is enabled whenever something is held or the
+      clipboard offers files; Esc releases our claim on the clipboard; a successful cut-paste empties
+      it, as in Files. **Pasting a copy
       into its own folder duplicates** it as "name (copy).ext"; an item is never copied into itself.
       Two items with the same name can't be dropped into one folder (refused), and a copy or move
       still running holds its target names, so a quick second paste picks "(copy 2)" or asks.
@@ -495,14 +500,18 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       and name in one gesture.
 - [x] **Drag & drop**: drag a row (or the whole multi-selection it's in) onto a directory row
       (highlighted) to move it in, or onto a column's empty space to move into that directory. Runs as
-      `mv` (P8), or **`cp -r` while holding Ctrl** (copy — GDK's native copy modifier, so the cursor
-      shows the "+"); sources already in the destination are skipped. **Spring-loaded folders:** hovering
+      `mv` or `cp -r` (P8). **Works with other apps both ways**: rows are offered as a file list (so
+      dragging into Firefox uploads, into a terminal pastes paths), and drops accept only file lists
+      (plain dragged text is never taken for files). Default: **same filesystem ⇒ move, across
+      filesystems ⇒ copy**; Ctrl copies (the cursor shows "+"), Shift moves; a source that only
+      allows copy is never moved from. Remote or virtual URIs (sftp, trash) are refused in the log.
+      Sources already in the destination are skipped. **Spring-loaded folders:** hovering
       a folder during a drag makes it **blink** and, after ~0.9 s, **open as the next column** — so you
       can drag *into* it and keep descending toward a deep drop target without dropping first (Finder's
       spring-loading). The already-open child is skipped (re-opening it would collapse mid-drag).
 - [x] **Open files**: double-click (or Enter) opens a file with its default handler
       (`AppInfo::launch_default_for_uri`). A *slow* single click on a selected file renames instead
-      (a 400 ms delay lets a double-click win).
+      (it waits the system double-click time, so a double-click wins).
 - [x] **Quick Look** (**Space**): pops the selected file in a **floating previewer window** — GNOME
       **Sushi** via its `org.gnome.NautilusPreviewer2.ShowFile` D-Bus method (called natively over the
       session bus). Space again on the same file dismisses it (Finder's space-to-preview). A leaf
@@ -591,7 +600,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Review fixes**: the 2026-11-19 code review's correctness and performance findings.
 - [ ] **System integration**: single-instance app with new windows, `org.freedesktop.FileManager1`
       on D-Bus ("Show in folder" from other apps), launch-by-URI.
-- [ ] **Clipboard & drag-and-drop with other apps** (`text/uri-list`, `x-special/gnome-copied-files`).
+- [x] **Clipboard & drag-and-drop with other apps** (see Copy / Move and Drag & drop).
 - [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
 - [x] **Trash view** with Restore and Empty Trash (Phase 6 list).
 - [x] **Devices** in the rail (below the favourites; see Favourites).
