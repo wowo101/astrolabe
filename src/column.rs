@@ -256,6 +256,8 @@ pub enum MenuAction {
     Compress,
     /// Extract the clicked archive (the `dir` field carries the archive's path).
     Extract,
+    /// Restore the selection from the Trash (offered inside the Trash folder).
+    Restore,
     Paste,
     NewFolder,
     /// Add the clicked directory to the favourites rail (the `dir` field of the
@@ -1954,8 +1956,16 @@ fn build_context_menu(
         if can_paste {
             item("Paste", MenuAction::Paste);
         }
-        item("Rename", MenuAction::Rename);
-        item("Move to Trash", MenuAction::Trash);
+        let in_trash = dir == crate::actions::home_trash_files().as_path();
+        if in_trash {
+            item("Restore", MenuAction::Restore);
+        } else {
+            item("Rename", MenuAction::Rename);
+        }
+        item(
+            if in_trash { "Delete Permanently" } else { "Move to Trash" },
+            MenuAction::Trash,
+        );
         item("Compress", MenuAction::Compress);
         if let Some(archive) = archive {
             menu.append(&action_item("Extract Here", MenuAction::Extract, archive));

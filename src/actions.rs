@@ -432,6 +432,82 @@ impl Transfer {
     }
 }
 
+/// The user's home trash folder of trashed items (`$XDG_DATA_HOME/Trash/files`) —
+/// where the Trash favourite leads, and where Restore and Empty Trash apply.
+pub(crate) fn home_trash_files() -> PathBuf {
+    glib::user_data_dir().join("Trash/files")
+}
+
+/// The original location of an item in the home trash, from its `.trashinfo`
+/// (`Path=` is percent-encoded; absolute for the home trash).
+pub(crate) fn trashed_origin(item: &Path) -> Option<PathBuf> {
+    let name = item.file_name()?;
+    let info = item
+        .parent()?
+        .parent()?
+        .join("info")
+        .join(format!("{}.trashinfo", name.to_string_lossy()));
+    let text = std::fs::read_to_string(info).ok()?;
+    let raw = text.lines().find_map(|l| l.strip_prefix("Path="))?;
+    let decoded = percent_decode(raw.trim())?;
+    let path = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(
+        decoded,
+    ));
+    path.is_absolute().then_some(path)
+}
+
+fn percent_decode(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// The reversible restore of `items` (paths inside the home trash's `files/`):
+/// `gio trash --restore` each by its `trash:///` URI; undo trashes them again from
+/// where they landed. `None` when an item has no readable origin.
+pub(crate) fn restore_from_trash(items: &[PathBuf]) -> Result<Reversible, String> {
+    let trash = gio::File::for_uri("trash:///");
+    let mut restores = Vec::new();
+    let mut origins = Vec::new();
+    for item in items {
+        let origin = trashed_origin(item).ok_or_else(|| {
+            format!("restore: no record of where “{}” came from", item.display())
+        })?;
+        if std::fs::symlink_metadata(&origin).is_ok() {
+            return Err(format!(
+                "restore: “{}” exists again; move it away first",
+                origin.display()
+            ));
+        }
+        let name = item.file_name().unwrap_or_default();
+        restores.push(format!(
+            "gio trash --restore {}",
+            shell_quote(&trash.child(name).uri())
+        ));
+        origins.push(origin);
+    }
+    let mut write_dirs = parent_dirs(&origins);
+    write_dirs.push(home_trash_files());
+    Ok(Reversible::new(
+        restores.join(" && "),
+        Inverse::cmd(format!("gio trash -- {}", quote_paths(&origins))),
+        write_dirs,
+        OverwriteCheck::Targets(origins),
+        OverwriteCheck::Skip,
+    ))
+}
+
 /// Archive suffixes bsdtar can extract, longest first so `.tar.gz` wins over `.gz`.
 const ARCHIVE_SUFFIXES: &[&str] = &[
     ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.Z", ".tgz",
@@ -928,6 +1004,53 @@ mod tests {
         let alive = unsafe { libc::kill(-pgid, 0) } == 0;
         let _ = proc.wait(gio::Cancellable::NONE);
         assert!(!alive, "processes of group {pgid} survived the stop");
+    }
+
+    #[test]
+    fn trashinfo_origin_is_percent_decoded() {
+        let top = scratch("trashinfo");
+        std::fs::create_dir_all(top.join("files")).unwrap();
+        std::fs::create_dir_all(top.join("info")).unwrap();
+        std::fs::write(
+            top.join("info/a b.txt.trashinfo"),
+            "[Trash Info]\nPath=/home/me/a%20b%C3%A4.txt\nDeletionDate=2026-11-20T10:00:00\n",
+        )
+        .unwrap();
+        assert_eq!(
+            trashed_origin(&top.join("files/a b.txt")),
+            Some(PathBuf::from("/home/me/a bä.txt"))
+        );
+        assert_eq!(trashed_origin(&top.join("files/missing")), None);
+        std::fs::remove_dir_all(&top).ok();
+    }
+
+    #[test]
+    fn restore_puts_a_trashed_item_back_and_undo_trashes_it_again() {
+        let dir = scratch("restore");
+        let f = dir.join("back again.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let gio_trash = |p: &Path| {
+            std::process::Command::new("gio").arg("trash").arg(p).status().is_ok_and(|s| s.success())
+        };
+        if !gio_trash(&f) {
+            std::fs::remove_dir_all(&dir).ok();
+            return; // no usable trash in this environment
+        }
+        let entry = trash_entries(std::slice::from_ref(&f)).pop().expect("trashed entry");
+        let name = entry.uri.rsplit('/').next().unwrap().to_string();
+        let item = home_trash_files().join(glib::uri_unescape_string(&name, None::<&str>).unwrap().as_str());
+        let r = restore_from_trash(std::slice::from_ref(&item)).unwrap();
+        let sh = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).status().unwrap().success();
+        assert!(sh(&r.forward), "{}", r.forward);
+        let restored = f.exists();
+        // Undo re-trashes it; clean that entry up too.
+        assert!(sh(r.inverse.cmd.as_deref().unwrap()));
+        let gone = !f.exists();
+        for e in trash_entries(std::slice::from_ref(&f)) {
+            let _ = gio::File::for_uri(&e.uri).delete(gio::Cancellable::NONE);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(restored && gone);
     }
 
     #[test]

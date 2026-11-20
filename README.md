@@ -513,6 +513,12 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
+- [x] **Trash view**: inside the Trash folder (the Trash favourite) the action bar gains **Restore**
+      (puts the selection back where it came from, read from its `.trashinfo`; undo trashes it again;
+      refused if something now occupies the original path) and **Empty Trash** (asks first), and the
+      trash button / Delete key / context menu **delete permanently** (asking first) — an item can't
+      be trashed twice. Covers the home trash; items trashed on other drives live in those drives'
+      own `.Trash-<uid>` folders.
 - [x] **Extract Here** (context menu on an archive — zip, tar.*, 7z, rar, iso, deb …): unpacks with
       `bsdtar` into a new folder beside it named after the archive ("photos.tar.gz" → "photos/", or
       "photos 2/" if taken), then drops into rename on it. Undo trashes the folder.
@@ -579,8 +585,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       on D-Bus ("Show in folder" from other apps), launch-by-URI.
 - [ ] **Clipboard & drag-and-drop with other apps** (`text/uri-list`, `x-special/gnome-copied-files`).
 - [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
-- [ ] **Devices & trash**: mounted volumes in the rail with mount/eject; trash view with Restore
-      and Empty Trash.
+- [x] **Trash view** with Restore and Empty Trash (Phase 6 list).
+- [ ] **Devices**: mounted volumes in the rail with mount/eject.
 - [x] **Extract archives** (Extract Here, above).
 - [ ] **Properties & permissions**, **progress** for long transfers (Stop already cancels them),
       **thumbnails**.

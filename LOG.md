@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Trash view: Restore, Empty Trash, delete permanently inside the Trash
+
+The Trash favourite already led to `$XDG_DATA_HOME/Trash/files`, a plain folder of trashed items
+with no way back. Inside it, Restore runs `gio trash --restore <trash:/// uri>` per item (the
+origin comes from the item's `.trashinfo`, percent-decoded), recorded and undoable (undo re-trashes
+from the restored path). Trashing from the Trash makes no sense, so there the trash gestures become
+a confirmed permanent delete. Considered and set aside: browsing `trash:///` itself, which would
+cover every drive's trash but needs non-path locations in `NavState` (P2 is path-based throughout).
+An end-to-end test trashes a scratch file, restores it through the real command and undoes it.
+
 ## 2026-11-20 — Extract Here
 
 Mirror of Compress: `mkdir dest && bsdtar -x -f archive -C dest`, recorded and reversible (undo

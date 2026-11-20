@@ -203,6 +203,9 @@ struct ActionButtons {
     copy: Option<gtk::Button>,
     cut: Option<gtk::Button>,
     paste: Option<gtk::Button>,
+    /// Shown only inside the Trash folder.
+    restore: Option<gtk::Button>,
+    empty_trash: Option<gtk::Button>,
     /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
     clip_label: Option<gtk::Label>,
 }
@@ -253,6 +256,15 @@ pub enum AppMsg {
     /// Action bar: move the current selection to the trash (no confirmation).
     #[cfg(feature = "console")]
     ActionTrash,
+    /// Restore the selection from the Trash (inside the Trash folder).
+    #[cfg(feature = "console")]
+    ActionRestore,
+    /// Empty the Trash, after a confirmation.
+    #[cfg(feature = "console")]
+    ActionEmptyTrash,
+    /// The user confirmed emptying the Trash.
+    #[cfg(feature = "console")]
+    EmptyTrashConfirmed,
     /// Shift+Delete: delete the selection permanently, after a confirmation.
     #[cfg(feature = "console")]
     ActionDeletePermanently,
@@ -1036,8 +1048,24 @@ impl App {
         }
         let has_selection = !self.selection.borrow().is_empty();
         let b = &self.buttons;
-        for button in [&b.trash, &b.compress, &b.copy, &b.cut].into_iter().flatten() {
+        for button in [&b.trash, &b.compress, &b.copy, &b.cut, &b.restore]
+            .into_iter()
+            .flatten()
+        {
             button.set_sensitive(has_selection);
+        }
+        // Inside the Trash: Restore and Empty Trash appear, and the trash button
+        // deletes permanently (an item can't be trashed twice).
+        let in_trash = self.in_trash();
+        for button in [&b.restore, &b.empty_trash].into_iter().flatten() {
+            button.set_visible(in_trash);
+        }
+        if let Some(t) = &b.trash {
+            t.set_tooltip_text(Some(if in_trash {
+                "Delete selection permanently"
+            } else {
+                "Move selection to Trash (Delete)"
+            }));
         }
         let held = self.clipboard.borrow().len();
         self.clipboard_held.set(held > 0); // gates the context menu's Paste item
@@ -1056,6 +1084,12 @@ impl App {
                 l.set_visible(false);
             }
         }
+    }
+
+    /// Whether the current folder is the home Trash.
+    #[cfg(feature = "console")]
+    fn in_trash(&self) -> bool {
+        self.nav.deepest().is_some_and(|d| d == home_trash_files())
     }
 
     /// Bump the running-command count and show the busy spinner.
@@ -1610,6 +1644,7 @@ impl SimpleComponent for App {
                         Compress => AppMsg::ActionCompress,
                         // `dir` here is the clicked archive.
                         Extract => AppMsg::ActionExtract(dir),
+                        Restore => AppMsg::ActionRestore,
                         // Dir-scoped: act on the right-clicked column's directory.
                         Paste => AppMsg::ActionPaste(Some(dir)),
                         NewFolder => AppMsg::ActionNewFolder(Some(dir)),
@@ -1862,6 +1897,13 @@ impl SimpleComponent for App {
             wire(&paste, || AppMsg::ActionPaste(None));
             let compress = make_btn("package-x-generic-symbolic", "Compress selection to a .zip");
             wire(&compress, || AppMsg::ActionCompress);
+            let restore = make_btn("edit-undo-symbolic", "Restore selection from the Trash");
+            wire(&restore, || AppMsg::ActionRestore);
+            restore.set_visible(false);
+            let empty_trash = make_btn("edit-clear-all-symbolic", "Empty Trash…");
+            empty_trash.set_sensitive(true);
+            wire(&empty_trash, || AppMsg::ActionEmptyTrash);
+            empty_trash.set_visible(false);
 
             let clip_label = gtk::Label::new(None);
             clip_label.add_css_class("action-clip");
@@ -1939,6 +1981,8 @@ impl SimpleComponent for App {
             action_bar.append(&new_folder);
             action_bar.append(&trash);
             action_bar.append(&compress);
+            action_bar.append(&restore);
+            action_bar.append(&empty_trash);
             action_bar.append(&sep());
             action_bar.append(&copy);
             action_bar.append(&cut);
@@ -1960,6 +2004,8 @@ impl SimpleComponent for App {
                 copy: Some(copy),
                 cut: Some(cut),
                 paste: Some(paste),
+                restore: Some(restore),
+                empty_trash: Some(empty_trash),
                 clip_label: Some(clip_label),
             };
         }
@@ -2354,6 +2400,47 @@ impl SimpleComponent for App {
                 }
             }
 
+            #[cfg(feature = "console")]
+            AppMsg::ActionRestore => {
+                let items = self.selection.borrow().clone();
+                if items.is_empty() || !self.in_trash() {
+                    return;
+                }
+                match restore_from_trash(&items) {
+                    Ok(r) => self.run_reversible(r, false, &sender),
+                    Err(why) => self.refuse(&why),
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ActionEmptyTrash => {
+                use adw::prelude::{AdwDialogExt, AlertDialogExt};
+                let dialog = adw::AlertDialog::new(Some("Empty the Trash?"), None);
+                dialog.set_body("Everything in the Trash is deleted permanently.");
+                dialog.add_response("cancel", "Cancel");
+                dialog.add_response("empty", "Empty Trash");
+                dialog.set_response_appearance("empty", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let input = sender.input_sender().clone();
+                dialog.connect_response(None, move |_, resp| {
+                    if resp == "empty" {
+                        let _ = input.send(AppMsg::EmptyTrashConfirmed);
+                    }
+                });
+                dialog.present(Some(&self.window));
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::EmptyTrashConfirmed => {
+                sender.input(AppMsg::RunCommand {
+                    cmd: "gio trash --empty".into(),
+                    reveal: false,
+                    commit: None,
+                    release_clipboard: false,
+                });
+            }
+
             // Permanent delete skips the trash, so it can't be undone: confirm
             // first, naming what goes. It still runs as a recorded command.
             #[cfg(feature = "console")]
@@ -2552,6 +2639,10 @@ impl SimpleComponent for App {
             // Trash the selection by routing a real `gio trash` command through the
             // normal execution path — so it streams, is recorded in the directory's
             // history, and honours its context, exactly like a typed command (P3).
+            #[cfg(feature = "console")]
+            AppMsg::ActionTrash if self.in_trash() => {
+                sender.input(AppMsg::ActionDeletePermanently);
+            }
             #[cfg(feature = "console")]
             AppMsg::ActionTrash => {
                 let targets = self.selection.borrow().clone();
