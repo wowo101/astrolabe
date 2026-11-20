@@ -324,11 +324,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       the set highlighted** (the rest dimmed) and a **count·size overlay** — the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*
-- [x] **Off-thread, progressively-refining `du` sizing**: a directory whose child sizes aren't cached
-      shows what's already known immediately with a **"Computing…" badge over the (still-refining) map**,
+- [x] **Off-thread, progressively-refining `du -x` sizing**: the framed directory is read on a worker
+      thread, and a directory whose child sizes aren't cached shows what's already known immediately with a **"Computing…" badge over the (still-refining) map**,
       while a worker thread walks the remaining children **all the way down** — no time budget — so the
       figures are **accurate**, not truncated. As each child's subtree finishes it lands on the map and
-      the header total climbs (reading `~…` while children are still pending); when the last one settles
+      the header total climbs (reading `~…` while children are still pending), in ~100 ms batches; when the last one settles
       the total is **exact** and the badge clears. Every fully-walked subtree is **cached** (in an
       **LRU-bounded** map, so an unbounded walk of a huge tree — worst case `/` — can't cache every
       directory on the disk for the session; an evicted directory is just re-walked on revisit), so
@@ -338,10 +338,13 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       undercounts). An unbounded walk is **cancelled the instant you navigate away** (an atomic generation
       compare), so a huge subtree can't pin a worker after you've moved on. Sizes are **real (allocated)
       storage** —
-      `blocks × 512`, not the apparent `st_size` — so a sparse or pseudo file (`/proc/kcore` *reports*
-      ~128 TB but allocates nothing) doesn't swamp the map; and the **pseudo-filesystems** `/proc`,
-      `/sys`, `/dev`, `/run` are skipped (virtual, not storage, and the slow part of a root walk — real
-      mounts like a separate `/home` are still counted).
+      `blocks × 512`, not the apparent `st_size`, at every level — so a sparse or pseudo file
+      (`/proc/kcore` *reports* ~128 TB but allocates nothing) doesn't swamp the map. The walk **stays on
+      the framed directory's filesystem** (like `du -x`): other mounts, the pseudo-filesystems, and
+      btrfs subvolumes such as `/home` or `/.snapshots` aren't cells (so a snapshot isn't counted as a
+      copy; drill into `/home` to size it). **Hard links count once.** Cached sizes are dropped for the
+      directories an action or command wrote to, and checked against each directory's inode and mtime,
+      so a revisit after a change re-walks what changed.
 
 **Phase 5 — Command surface** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on
@@ -349,8 +352,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       **breadcrumb as the seam bar**, and a multi-line input with a `❯` prompt — now the **log
       expand/collapse toggle** (▸ closed, ▲ open) — (aligned with the
       transcript carets) pinned at the seam (Enter submits, Shift+Enter = newline).
-- [x] **Per-directory env contexts** (`context.rs`): `export`/`unset`/bare `NAME=VALUE` fold into the
-      directory's context instead of running (each command is its own `sh -c`); env **inherits down**
+- [x] **Per-directory env contexts** (`context.rs`): `export`/`unset`/bare `NAME=VALUE` lines (several
+      assignments, `unset A B`, single quotes kept literal) fold into the directory's context instead
+      of running (each command is its own `sh -c`); a line with any operator, substitution or
+      redirection runs in `sh` as typed; env **inherits down**
       the tree (deeper wins), values are `$var`-expanded at set-time. Interactive `export` is
       session-local (like a terminal). Commands also run through **`mise exec`** so they pick up the
       directory's **declared** env (matching a real terminal there); session overrides layer on top
@@ -361,8 +366,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] Execution (app-owned cwd): each command runs once via
       `gio::Subprocess` (async on the main loop) in the navigator's current dir; **output streams
       live** into the transcript (stdout + merged stderr, read in chunks and ANSI-stripped) so
-      long-running commands show progress as it happens; **`cd` is intercepted → navigates the
-      browser** (the columns *are* the cwd); other FS changes reflect via the live monitor. (No ANSI
+      long-running commands show progress as it happens (escape sequences and `\r` redraws are
+      handled across chunk boundaries); **`cd` with one plain argument is intercepted → navigates the
+      browser** (the columns *are* the cwd; `cd build && make` runs in `sh`); other FS changes reflect via the live monitor. (No ANSI
       *colour* yet — a refinement.)
 - [x] History is a **closable layer** (header toggle), **closed by default**: the command line
       (path bar + input) stays, only the scrollback collapses. It **opens only when a command produces
@@ -371,9 +377,12 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       History is optional context, not the always-on surface (`DESIGN.md` P5).
 - [x] The seam bar is a **powerline** (`powerline.rs`): clickable path breadcrumb (left) + a
       right group with **runtime** versions (detected per dir — rust/node/go/python), **git**
-      (branch + dirty), and a **clock** showing time since the last commit when in a repo (else the
-      wall clock). Nerd Font glyphs (JetBrainsMono Nerd Font) with an angled
-      cap; slow probes (git status, `<tool> --version`) run async, versions cached. Runtimes need
+      (branch + dirty; worktrees and submodules included), and a **clock** showing time since the
+      last commit when in a repo (else the wall clock). Nerd Font glyphs (JetBrainsMono Nerd Font) with
+      an angled cap; slow probes (git status, `<tool> --version`) run async after a 150 ms settle, stale
+      answers are dropped, and versions are probed in and cached per project directory. `git status`
+      runs with `--no-optional-locks`, so it never takes the index lock from a concurrent commit. Probes
+      re-run on a location change and after each command. Runtimes need
       the tool on `PATH`, so launch via `mise run` (mise-activated env). (The old slim/transient-
       prompt idea stays obsolete — the input is the prompt, history is the transcript.) The
       breadcrumb **collapses from the left with a "…"** when it doesn't fit (root + … + the tail,
@@ -508,7 +517,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       The dropdown isn't pre-selected — **Enter submits** the line until you've **↓/↑**'d into a choice
       (then Enter/Tab/click accepts it); **Tab** always takes the first; **Esc** dismisses. Directory-only
       commands (`cd`/`pushd`/`rmdir`) offer **only directories**. Completing a directory chains into its
-      contents; suggestions clear when you navigate away. (Per-command **flags/sub-commands** are
+      contents; suggestions clear when you navigate away. Tokens are read the way `sh` reads words
+      (quotes, backslash escapes), and a completion is inserted **quoted in the style you started**
+      (`my\ file`, or the open quote closed), so names with spaces or `$`/`;` stay one argument.
+      Listings and the `PATH` (plus the directory's `mise bin-paths`) are cached and re-read when a
+      directory's mtime changes. (Per-command **flags/sub-commands** are
       deferred to an optional `carapace`-if-present layer.)
 - [x] **History autosuggestion** — the directory's past **typed** commands (not action-issued ones)
       flow through the **same** ghost/dropdown surface: a line you've run before that extends what

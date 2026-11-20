@@ -4,10 +4,17 @@
 //! **runtime** versions (detected from the current dir), **git** (branch +
 //! dirty), and the **clock**. Nerd Font glyphs (JetBrainsMono Nerd Font, set in
 //! CSS); the angled cap (`\u{e0b2}`) matches the group background for the
-//! powerline look. Potentially-slow probes (git status, `<tool> --version`) run
-//! async via `gio::Subprocess`; versions are cached per tool.
+//! powerline look.
+//!
+//! Work happens only when the path changes (or on [`Powerline::refresh`]): the
+//! branch is read synchronously from `HEAD` (cheap), while the slow probes —
+//! `git status` (with `--no-optional-locks`, so it never takes `index.lock` under
+//! a concurrent git command), the last-commit time and `<tool> --version` — run
+//! as subprocesses after a short debounce, and a result is dropped if the path has
+//! moved on since. Versions are probed in, and cached per, the project directory,
+//! so a per-project toolchain (`rust-toolchain.toml`, mise) shows its own version.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,6 +26,10 @@ const CAP: &str = "\u{e0b2}"; //
 const THIN: &str = "\u{e0b3}"; //
 const BRANCH: &str = "\u{e0a0}"; //
 const CLOCK: &str = "\u{f017}"; //
+
+/// Delay before the subprocess probes run, so arrowing through directories
+/// spawns them once, for where you stop.
+const PROBE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 struct Runtime {
     marker: &'static str,
@@ -37,23 +48,85 @@ const RUNTIMES: &[Runtime] = &[
     Runtime { marker: "requirements.txt", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: "#ffd43b" },
 ];
 
-pub struct Powerline {
-    pub widget: gtk::Box,
+/// The breadcrumb: its widgets, the path it shows, and what it was last built for
+/// (so a resize that doesn't change the width doesn't rebuild it).
+struct Crumbs {
     path_box: gtk::Box,
     /// Horizontal scroller around the breadcrumb (collapse with "…" first, scroll
     /// only as fallback).
-    path_scroller: gtk::ScrolledWindow,
-    /// The current navigation path — kept so the breadcrumb can be re-elided on
-    /// resize without a new `update`.
-    path: Rc<RefCell<Vec<PathBuf>>>,
-    info: gtk::Label,
+    scroller: gtk::ScrolledWindow,
+    path: RefCell<Vec<PathBuf>>,
+    built_width: Cell<Option<i32>>,
+    /// A width-change rebuild is queued (coalesces a resize drag to one per frame).
+    queued: Cell<bool>,
     on_navigate: Rc<dyn Fn(PathBuf)>,
     on_hover: Rc<dyn Fn(Option<PathBuf>)>,
-    git: Rc<RefCell<String>>,
-    runtimes: Rc<RefCell<String>>,
-    versions: Rc<RefCell<HashMap<String, String>>>,
+}
+
+impl Crumbs {
+    fn rebuild(&self) {
+        let width = self.scroller.width();
+        rebuild_breadcrumb(
+            &self.path_box,
+            &self.scroller,
+            &self.path.borrow(),
+            &self.on_navigate,
+            &self.on_hover,
+        );
+        self.built_width.set(Some(width));
+    }
+
+    /// Re-elide after the viewport width changed — once per idle, and only if the
+    /// width differs from the last build.
+    fn queue_resize(self: &Rc<Self>) {
+        if self.queued.replace(true) {
+            return;
+        }
+        let this = self.clone();
+        glib::idle_add_local_once(move || {
+            this.queued.set(false);
+            if this.built_width.get() != Some(this.scroller.width()) {
+                this.rebuild();
+            }
+        });
+    }
+}
+
+/// The right-hand group's state: fragments composed into `info`'s markup.
+#[derive(Default)]
+struct Status {
+    git: RefCell<String>,
+    runtimes: RefCell<String>,
     /// Unix time of the repo's last commit (the "last change"), if in a repo.
-    git_time: Rc<RefCell<Option<i64>>>,
+    git_time: Cell<Option<i64>>,
+    /// The repo the git fragment describes, and its last known dirty state (kept
+    /// while a re-probe of the same repo runs, so the mark doesn't flicker).
+    repo: RefCell<Option<PathBuf>>,
+    dirty: Cell<bool>,
+    /// Probed versions by (tool, project directory).
+    versions: RefCell<HashMap<(&'static str, PathBuf), String>>,
+    /// Bumped per probe; a subprocess result from an older probe is dropped.
+    generation: Cell<u64>,
+    /// The markup last set — the per-second tick only touches the label when the
+    /// text actually changed.
+    shown: RefCell<String>,
+}
+
+impl Status {
+    fn recompose(&self, info: &gtk::Label) {
+        let markup = compose(&self.runtimes.borrow(), &self.git.borrow(), self.git_time.get());
+        if *self.shown.borrow() != markup {
+            info.set_markup(&markup);
+            *self.shown.borrow_mut() = markup;
+        }
+    }
+}
+
+pub struct Powerline {
+    pub widget: gtk::Box,
+    crumbs: Rc<Crumbs>,
+    info: gtk::Label,
+    status: Rc<Status>,
 }
 
 impl Powerline {
@@ -64,10 +137,6 @@ impl Powerline {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         widget.add_css_class("breadcrumb");
         widget.add_css_class("powerline");
-
-        let on_navigate: Rc<dyn Fn(PathBuf)> = Rc::new(on_navigate);
-        let on_hover: Rc<dyn Fn(Option<PathBuf>)> = Rc::new(on_hover);
-        let path: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
 
         // The breadcrumb collapses from the left (after root) with a "…" as it
         // gets too wide for the pane; the scroller is the fallback when even
@@ -84,18 +153,21 @@ impl Powerline {
             let adj = adj.clone();
             glib::idle_add_local_once(move || adj.set_value(adj.upper()));
         });
+        let crumbs = Rc::new(Crumbs {
+            path_box,
+            scroller: path_scroller.clone(),
+            path: RefCell::new(Vec::new()),
+            built_width: Cell::new(None),
+            queued: Cell::new(false),
+            on_navigate: Rc::new(on_navigate),
+            on_hover: Rc::new(on_hover),
+        });
         // Re-elide when the available width changes (page-size = viewport width).
         {
-            let path_box = path_box.clone();
-            let scroller = path_scroller.clone();
-            let path = path.clone();
-            let on_navigate = on_navigate.clone();
-            let on_hover = on_hover.clone();
+            let crumbs = crumbs.clone();
             path_scroller
                 .hadjustment()
-                .connect_notify_local(Some("page-size"), move |_, _| {
-                    rebuild_breadcrumb(&path_box, &scroller, &path.borrow(), &on_navigate, &on_hover);
-                });
+                .connect_notify_local(Some("page-size"), move |_, _| crumbs.queue_resize());
         }
         widget.append(&path_scroller);
 
@@ -107,117 +179,131 @@ impl Powerline {
         info.add_css_class("pl-group");
         widget.append(&info);
 
-        let git: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-        let runtimes: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-        let git_time: Rc<RefCell<Option<i64>>> = Rc::new(RefCell::new(None));
-
-        // Recompose once a second so the clock / "time since last change" ticks.
+        let status = Rc::new(Status::default());
+        // Recompose once a second so the clock / "time since last change" ticks
+        // (the label is only touched when the text changes).
         {
             let info = info.clone();
-            let git = git.clone();
-            let runtimes = runtimes.clone();
-            let git_time = git_time.clone();
+            let status = status.clone();
             glib::timeout_add_seconds_local(1, move || {
-                recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
+                status.recompose(&info);
                 glib::ControlFlow::Continue
             });
         }
-        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
+        status.recompose(&info);
 
         Powerline {
             widget,
-            path_box,
-            path_scroller,
-            path,
+            crumbs,
             info,
-            on_navigate,
-            on_hover,
-            git,
-            runtimes,
-            versions: Rc::new(RefCell::new(HashMap::new())),
-            git_time,
+            status,
         }
     }
 
-    /// Rebuild for the current navigation path (deepest = the active directory).
+    /// Show the current navigation path (deepest = the active directory). A no-op
+    /// when the path is unchanged, so selecting files within a directory costs
+    /// nothing.
     pub fn update(&self, path: &[PathBuf]) {
-        *self.path.borrow_mut() = path.to_vec();
-        rebuild_breadcrumb(
-            &self.path_box,
-            &self.path_scroller,
-            path,
-            &self.on_navigate,
-            &self.on_hover,
-        );
+        if *self.crumbs.path.borrow() == path {
+            return;
+        }
+        *self.crumbs.path.borrow_mut() = path.to_vec();
+        self.crumbs.rebuild();
+        self.probe();
+    }
 
-        let Some(deepest) = path.last() else {
+    /// Re-read git and runtimes for the current directory — after a command that
+    /// may have changed them (a commit, a checkout, an install).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))] // only commands call it
+    pub fn refresh(&self) {
+        self.probe();
+    }
+
+    fn probe(&self) {
+        let status = &self.status;
+        let generation = status.generation.get() + 1;
+        status.generation.set(generation);
+        let Some(dir) = self.crumbs.path.borrow().last().cloned() else {
             return;
         };
 
-        // Git: branch synchronously (cheap); dirty + last-commit-time async.
-        match git_branch(deepest) {
+        // Git: the branch now (a cheap HEAD read); dirty + last-commit time later.
+        let repo = match git_branch(&dir) {
             Some((repo, branch)) => {
-                *self.git.borrow_mut() = git_frag(&branch, false);
-                {
-                    let git = self.git.clone();
-                    let runtimes = self.runtimes.clone();
-                    let info = self.info.clone();
-                    let git_time = self.git_time.clone();
-                    let branch = branch.clone();
-                    let repo2 = repo.clone();
-                    run(&["git", "status", "--porcelain"], Some(&repo2), move |out| {
-                        *git.borrow_mut() = git_frag(&branch, !out.trim().is_empty());
-                        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
-                    });
+                if status.repo.borrow().as_ref() != Some(&repo) {
+                    status.dirty.set(false);
+                    status.git_time.set(None);
                 }
-                {
-                    let git = self.git.clone();
-                    let runtimes = self.runtimes.clone();
-                    let info = self.info.clone();
-                    let git_time = self.git_time.clone();
-                    run(&["git", "log", "-1", "--format=%ct"], Some(&repo), move |out| {
-                        *git_time.borrow_mut() = out.trim().parse::<i64>().ok();
-                        recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
-                    });
-                }
+                *status.git.borrow_mut() = git_frag(&branch, status.dirty.get());
+                *status.repo.borrow_mut() = Some(repo.clone());
+                Some((repo, branch))
             }
             None => {
-                self.git.borrow_mut().clear();
-                *self.git_time.borrow_mut() = None;
+                status.git.borrow_mut().clear();
+                status.git_time.set(None);
+                *status.repo.borrow_mut() = None;
+                None
             }
-        }
+        };
 
         // Runtimes: detect by marker; show cached versions now, fetch the rest.
-        let detected = detect_runtimes(deepest);
-        *self.runtimes.borrow_mut() = runtime_frag(&detected, &self.versions.borrow());
-        for rt in &detected {
-            if self.versions.borrow().contains_key(rt.tool) {
-                continue;
-            }
-            let tool = rt.tool;
-            let detected = detected.clone();
-            let versions = self.versions.clone();
-            let runtimes = self.runtimes.clone();
-            let git = self.git.clone();
-            let info = self.info.clone();
-            let git_time = self.git_time.clone();
-            let mut argv = vec![rt.cmd];
-            argv.extend_from_slice(rt.args);
-            run(&argv, None, move |out| {
-                versions
-                    .borrow_mut()
-                    .insert(tool.to_string(), parse_version(&out));
-                *runtimes.borrow_mut() = runtime_frag(&detected, &versions.borrow());
-                recompose(&info, &runtimes.borrow(), &git.borrow(), *git_time.borrow());
-            });
-        }
+        let detected = detect_runtimes(&dir);
+        *status.runtimes.borrow_mut() = runtime_frag(&detected, &status.versions.borrow(), &dir);
+        status.recompose(&self.info);
 
-        recompose(
-            &self.info,
-            &self.runtimes.borrow(),
-            &self.git.borrow(),
-            *self.git_time.borrow(),
-        );
+        let status = status.clone();
+        let info = self.info.clone();
+        glib::timeout_add_local_once(PROBE_DEBOUNCE, move || {
+            if status.generation.get() != generation {
+                return; // the path moved on during the debounce
+            }
+            let current = {
+                let status = status.clone();
+                move || status.generation.get() == generation
+            };
+            if let Some((repo, branch)) = repo {
+                {
+                    let (status, info, current) = (status.clone(), info.clone(), current.clone());
+                    let argv = ["git", "--no-optional-locks", "status", "--porcelain"];
+                    run(&argv, &repo, move |out| {
+                        if current() {
+                            let dirty = !out.trim().is_empty();
+                            status.dirty.set(dirty);
+                            *status.git.borrow_mut() = git_frag(&branch, dirty);
+                            status.recompose(&info);
+                        }
+                    });
+                }
+                {
+                    let (status, info, current) = (status.clone(), info.clone(), current.clone());
+                    run(&["git", "log", "-1", "--format=%ct"], &repo, move |out| {
+                        if current() {
+                            status.git_time.set(out.trim().parse::<i64>().ok());
+                            status.recompose(&info);
+                        }
+                    });
+                }
+            }
+            for rt in &detected {
+                if status.versions.borrow().contains_key(&(rt.tool, dir.clone())) {
+                    continue;
+                }
+                let (status, info, current) = (status.clone(), info.clone(), current.clone());
+                let (detected, dir) = (detected.clone(), dir.clone());
+                let tool = rt.tool;
+                let mut argv = vec![rt.cmd];
+                argv.extend_from_slice(rt.args);
+                run(&argv, &dir.clone(), move |out| {
+                    // Cache even if superseded — it's true of that directory.
+                    status.versions.borrow_mut().insert((tool, dir.clone()), parse_version(&out));
+                    if current() {
+                        *status.runtimes.borrow_mut() =
+                            runtime_frag(&detected, &status.versions.borrow(), &dir);
+                        status.recompose(&info);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -399,7 +485,7 @@ fn rebuild_breadcrumb(
 
 /// Compose the right group markup: runtimes · git · clock, joined by thin seps.
 /// The clock shows time since the last commit when in a repo, else the wall clock.
-fn recompose(info: &gtk::Label, runtimes: &str, git: &str, git_time: Option<i64>) {
+fn compose(runtimes: &str, git: &str, git_time: Option<i64>) -> String {
     let clock = match git_time {
         Some(ts) => {
             let now = glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(ts);
@@ -427,7 +513,7 @@ fn recompose(info: &gtk::Label, runtimes: &str, git: &str, git_time: Option<i64>
         markup.push_str(&sep);
     }
     markup.push_str(&clock);
-    info.set_markup(&markup);
+    markup
 }
 
 /// Coarse relative time ("now", "5m", "3h", "2d", "1w").
@@ -455,11 +541,15 @@ fn git_frag(branch: &str, dirty: bool) -> String {
     )
 }
 
-fn runtime_frag(detected: &[&'static Runtime], versions: &HashMap<String, String>) -> String {
+fn runtime_frag(
+    detected: &[&'static Runtime],
+    versions: &HashMap<(&'static str, PathBuf), String>,
+    dir: &Path,
+) -> String {
     detected
         .iter()
         .filter_map(|rt| {
-            versions.get(rt.tool).map(|v| {
+            versions.get(&(rt.tool, dir.to_path_buf())).map(|v| {
                 format!(
                     "<span foreground='{}'>{} {}</span>",
                     rt.color,
@@ -472,12 +562,22 @@ fn runtime_frag(detected: &[&'static Runtime], versions: &HashMap<String, String
         .join(" ")
 }
 
-/// Walk up from `dir` to a `.git` directory; return (repo root, branch name).
+/// Walk up from `dir` to a repository; return (work-tree root, branch name — or
+/// the short commit id when HEAD is detached). `.git` is a directory in a plain
+/// clone and a `gitdir: <path>` file in a linked worktree or submodule, whose
+/// `HEAD` lives in that git dir.
 fn git_branch(dir: &Path) -> Option<(PathBuf, String)> {
     let mut cur = Some(dir);
     while let Some(d) = cur {
-        let head = d.join(".git").join("HEAD");
-        if let Ok(contents) = std::fs::read_to_string(&head) {
+        let dot_git = d.join(".git");
+        let git_dir = if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git)
+                .ok()
+                .and_then(|s| s.trim().strip_prefix("gitdir:").map(|p| d.join(p.trim())))
+        } else {
+            Some(dot_git)
+        };
+        if let Some(contents) = git_dir.and_then(|g| std::fs::read_to_string(g.join("HEAD")).ok()) {
             let head = contents.trim();
             let branch = head
                 .strip_prefix("ref: refs/heads/")
@@ -518,14 +618,12 @@ fn parse_version(s: &str) -> String {
     String::new()
 }
 
-/// Run a command async; deliver stdout to `cb` on the main loop.
-fn run(argv: &[&str], cwd: Option<&Path>, cb: impl FnOnce(String) + 'static) {
+/// Run a command in `cwd` async; deliver stdout to `cb` on the main loop.
+fn run(argv: &[&str], cwd: &Path, cb: impl FnOnce(String) + 'static) {
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
     );
-    if let Some(cwd) = cwd {
-        launcher.set_cwd(cwd);
-    }
+    launcher.set_cwd(cwd);
     let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
     if let Ok(proc) = launcher.spawn(&argv) {
         proc.communicate_utf8_async(None, gio::Cancellable::NONE, move |res| {
@@ -541,7 +639,8 @@ fn run(argv: &[&str], cwd: Option<&Path>, cb: impl FnOnce(String) + 'static) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_version;
+    use super::{git_branch, parse_version};
+    use std::path::PathBuf;
 
     #[test]
     fn parses_versions() {
@@ -549,5 +648,28 @@ mod tests {
         assert_eq!(parse_version("v20.11.0"), "20.11.0");
         assert_eq!(parse_version("go version go1.22.1 linux/amd64"), "1.22.1");
         assert_eq!(parse_version("Python 3.12.1"), "3.12.1");
+    }
+
+    #[test]
+    fn branch_from_git_dir_and_gitdir_file() {
+        let root = std::env::temp_dir().join(format!("se_git_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // A plain clone: .git/HEAD.
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_branch(&main.join("src")), Some((main.clone(), "main".into())));
+        // A linked worktree: .git is a file pointing at its git dir.
+        let wt = root.join("wt");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::write(main.join(".git/worktrees/wt/HEAD"), "ref: refs/heads/feature\n").unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        assert_eq!(git_branch(&wt.join("sub")), Some((wt.clone(), "feature".into())));
+        // Detached HEAD → short commit id.
+        std::fs::write(main.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&main), Some((main.clone(), "0123456".into())));
+        assert_eq!(git_branch(&PathBuf::from("/")), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

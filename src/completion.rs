@@ -1,18 +1,19 @@
 //! Live autocompletion UI for the console input (the `console` feature).
 //!
-//! As you type, suggestions appear for the token under the cursor: **one match**
-//! shows as **ghost text** (dimmed, inline) accepted with Tab; **several** show
-//! in a **dropdown** at the token, navigated with ↑/↓ and accepted with Enter/Tab
-//! or a click. The candidate logic is pure in `complete.rs`; this owns the GTK
-//! widgets, the in-buffer ghost text, and the buffer edits. (History suggestions
-//! will reuse this same surface.)
+//! As you type, suggestions appear: this directory's **history** lines that extend
+//! the input, then completions for the token under the cursor. **One match** shows
+//! as **ghost text** (dimmed, inline) accepted with Tab; **several** show in a
+//! **dropdown** at the token, navigated with ↑/↓ and accepted with Enter/Tab or a
+//! click. Accepting inserts the shell-quoted replacement from `complete.rs` (which
+//! holds the token and candidate logic); this owns the GTK widgets, the in-buffer
+//! ghost text, and the buffer edits.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, pango, prelude::*};
+use relm4::gtk::{self, gdk, gio, pango, prelude::*};
 
 use crate::complete;
 
@@ -31,12 +32,25 @@ const POPOVER_WIDTH: i32 = 260;
 struct Candidate {
     /// Shown in the dropdown (the basename / command / history line).
     display: String,
-    /// Text inserted at the cursor to accept (the remainder past what's typed).
-    insert: String,
+    /// Byte offset in the line where `replacement` starts (the token's start; 0 for
+    /// a history line).
+    start: usize,
+    /// Replaces the line from `start` to the cursor on accept (already shell-quoted).
+    replacement: String,
     /// Add a trailing space on accept (a finished item, not a directory).
     finish: bool,
     /// Re-run completion after accepting (a directory → its contents).
     chain: bool,
+}
+
+impl Candidate {
+    /// What accepting adds at the cursor when the typed text (`line[start..cursor]`)
+    /// is a prefix of the replacement — the ghost text. `None` when the typed text is
+    /// quoted differently, so accepting rewrites the token instead.
+    fn remainder<'a>(&'a self, line: &str, cursor: usize) -> Option<&'a str> {
+        let typed = line.get(self.start..cursor)?;
+        self.replacement.strip_prefix(typed)
+    }
 }
 
 pub struct Completer {
@@ -51,8 +65,15 @@ pub struct Completer {
     current: Rc<RefCell<Option<PathBuf>>>,
     /// Per-directory typed-command history (shared with Console).
     history: History,
-    /// PATH command names, scanned once.
-    commands: RefCell<Option<Rc<Vec<String>>>>,
+    /// Command names on PATH (plus mise's tool bins), rescanned when a dir changes.
+    commands: RefCell<complete::CommandCache>,
+    /// Recent directory listings for path completion, re-read when a dir changes.
+    dirs: RefCell<complete::DirCache>,
+    /// `mise bin-paths` per directory (the tools a command run there would see),
+    /// fetched asynchronously the first time a directory is completed in; unused
+    /// when mise isn't on PATH.
+    mise_bins: Rc<RefCell<HashMap<PathBuf, Vec<PathBuf>>>>,
+    mise: bool,
     /// Guards re-entrancy: our own buffer edits also emit `changed`.
     applying: Cell<bool>,
     /// A refresh is already scheduled (coalesces rapid keystrokes).
@@ -97,7 +118,10 @@ impl Completer {
             cands: RefCell::new(Vec::new()),
             current,
             history,
-            commands: RefCell::new(None),
+            commands: RefCell::new(complete::CommandCache::default()),
+            dirs: RefCell::new(complete::DirCache::default()),
+            mise_bins: Rc::new(RefCell::new(HashMap::new())),
+            mise: crate::actions::mise_on_path(),
             applying: Cell::new(false),
             pending: Cell::new(false),
         });
@@ -128,9 +152,19 @@ impl Completer {
         self.pending.set(true);
         let this = self.clone();
         gtk::glib::idle_add_local_once(move || {
-            this.pending.set(false);
-            this.refresh();
+            // `flush` may have run the refresh already (a Tab before the idle).
+            if this.pending.replace(false) {
+                this.refresh();
+            }
         });
+    }
+
+    /// Run a scheduled refresh now, so an accept acts on suggestions for the text
+    /// actually in the buffer (a fast Tab can beat the idle refresh).
+    fn flush(self: &Rc<Self>) {
+        if self.pending.replace(false) {
+            self.refresh();
+        }
     }
 
     /// Recompute suggestions for the current input.
@@ -161,6 +195,9 @@ impl Completer {
             .borrow()
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
+        if token.command_position {
+            self.fetch_mise_bins(&cwd);
+        }
 
         let mut cands: Vec<Candidate> = Vec::new();
 
@@ -177,7 +214,8 @@ impl Completer {
                     {
                         cands.push(Candidate {
                             display: line.clone(),
-                            insert: line[text.len()..].to_string(),
+                            start: 0,
+                            replacement: line.clone(),
                             finish: false,
                             chain: false,
                         });
@@ -191,30 +229,38 @@ impl Completer {
 
         // Then token completion: command names (command position) or paths. A
         // directory-only command (cd, …) restricts path matches to directories.
-        let cmds = self
-            .commands
-            .borrow_mut()
-            .get_or_insert_with(|| Rc::new(complete::path_commands()))
-            .clone();
+        let cmds = if token.command_position {
+            let mut dirs = complete::path_dirs();
+            if let Some(bins) = self.mise_bins.borrow().get(&cwd) {
+                dirs.extend(bins.iter().cloned());
+            }
+            self.commands.borrow_mut().commands(&dirs)
+        } else {
+            Rc::default()
+        };
         let dirs_only = !token.command_position
-            && complete::wants_directory(text.split_whitespace().next().unwrap_or(""));
-        for c in complete::candidates(&token, &cwd, &cmds, dirs_only)
-            .into_iter()
-            .take(TOKEN_MAX)
-        {
-            let is_dir = c.ends_with('/');
+            && complete::wants_directory(token.command.as_deref().unwrap_or(""));
+        let found =
+            complete::candidates(&token, &cwd, &cmds, dirs_only, &mut self.dirs.borrow_mut());
+        for c in found.into_iter().take(TOKEN_MAX) {
             cands.push(Candidate {
-                display: display_name(&c).to_string(),
-                insert: c[token.text.len()..].to_string(),
-                finish: !is_dir,
-                chain: is_dir,
+                display: c.display,
+                start: token.start,
+                replacement: c.replacement,
+                finish: !c.is_dir,
+                chain: c.is_dir,
             });
         }
 
-        match cands.len() {
-            0 => {}
-            1 => {
-                let remainder = cands[0].insert.clone();
+        // A lone candidate the typed text is a prefix of shows as ghost text; one
+        // that rewrites the token (different quoting) goes in the dropdown.
+        let ghost = match cands.as_slice() {
+            [only] => only.remainder(&text, cursor_byte).map(str::to_owned),
+            _ => None,
+        };
+        match (cands.len(), ghost) {
+            (0, _) => {}
+            (1, Some(remainder)) => {
                 *self.cands.borrow_mut() = cands;
                 self.show_ghost(&remainder);
             }
@@ -236,6 +282,7 @@ impl Completer {
     /// Accept a suggestion via **Tab**: the ghost, or the dropdown's selected row
     /// (or its first if none selected). Returns whether anything was accepted.
     pub fn accept(self: &Rc<Self>) -> bool {
+        self.flush();
         if self.popover.is_visible() {
             let idx = self
                 .list
@@ -255,6 +302,7 @@ impl Completer {
     /// Accept via **Enter**: only an *explicitly selected* dropdown row (so Enter
     /// otherwise submits the line). A lone ghost is Tab-only.
     pub fn accept_selected(self: &Rc<Self>) -> bool {
+        self.flush();
         if self.popover.is_visible() {
             if let Some(row) = self.list.selected_row() {
                 self.apply(row.index() as usize);
@@ -309,7 +357,9 @@ impl Completer {
         had
     }
 
-    /// Insert candidate `idx` at the cursor; chain into a directory's contents.
+    /// Accept candidate `idx`: append its remainder at the cursor, or — when the
+    /// typed token is quoted differently — rewrite the token with the replacement.
+    /// A directory chains into completing its contents.
     fn apply(self: &Rc<Self>, idx: usize) {
         let cand = match self.cands.borrow().get(idx) {
             Some(c) => c.clone(),
@@ -318,15 +368,28 @@ impl Completer {
         self.applying.set(true);
         self.clear_ghost();
         let buffer = self.view.buffer();
-        let mut ins = cand.insert;
-        if cand.finish && !ins.ends_with('/') {
-            ins.push(' ');
-        }
+        let (s, e) = buffer.bounds();
+        let text = buffer.text(&s, &e, false).to_string();
+        let cursor = buffer.cursor_position();
+        let cursor_byte = char_to_byte(&text, cursor as usize);
+        let space = if cand.finish { " " } else { "" };
         // Never insert an empty string — the source highlight engine asserts on a
         // zero-length insert (start_offset < end_offset).
-        if !ins.is_empty() {
-            let mut at = buffer.iter_at_offset(buffer.cursor_position());
-            buffer.insert(&mut at, &ins);
+        match cand.remainder(&text, cursor_byte) {
+            Some(rest) => {
+                let ins = format!("{rest}{space}");
+                if !ins.is_empty() {
+                    let mut at = buffer.iter_at_offset(cursor);
+                    buffer.insert(&mut at, &ins);
+                }
+            }
+            None if text.is_char_boundary(cand.start) && cand.start <= cursor_byte => {
+                let mut from = buffer.iter_at_offset(byte_to_char(&text, cand.start) as i32);
+                let mut to = buffer.iter_at_offset(cursor);
+                buffer.delete(&mut from, &mut to);
+                buffer.insert(&mut from, &format!("{}{space}", cand.replacement));
+            }
+            None => {}
         }
         self.popover.popdown();
         self.cands.borrow_mut().clear();
@@ -346,28 +409,46 @@ impl Completer {
         // tags) by making ours the highest priority.
         self.ghost_tag
             .set_priority((buffer.tag_table().size() - 1).max(0));
-        let mut at = buffer.iter_at_offset(buffer.cursor_position());
-        let start = buffer.create_mark(None, &at, true); // left gravity: stays at start
-        buffer.insert(&mut at, remainder); // `at` is now past the ghost
-        let end = buffer.create_mark(None, &at, false);
+        let marks = insert_ghost(&buffer, remainder);
         buffer.apply_tag(
             &self.ghost_tag,
-            &buffer.iter_at_mark(&start),
-            &buffer.iter_at_mark(&end),
+            &buffer.iter_at_mark(&marks.0),
+            &buffer.iter_at_mark(&marks.1),
         );
-        buffer.place_cursor(&buffer.iter_at_mark(&start)); // cursor before the ghost
-        *self.ghost.borrow_mut() = Some((start, end));
+        *self.ghost.borrow_mut() = Some(marks);
     }
 
     fn clear_ghost(&self) {
-        if let Some((start, end)) = self.ghost.borrow_mut().take() {
-            let buffer = self.view.buffer();
-            let mut s = buffer.iter_at_mark(&start);
-            let mut e = buffer.iter_at_mark(&end);
-            buffer.delete(&mut s, &mut e);
-            buffer.delete_mark(&start);
-            buffer.delete_mark(&end);
+        if let Some(marks) = self.ghost.borrow_mut().take() {
+            remove_ghost(&self.view.buffer(), marks);
         }
+    }
+
+    /// Ask mise (once per directory, asynchronously) which tool `bin` directories a
+    /// command run in `dir` would see — commands run through `mise exec`, so its
+    /// tools belong in command completion. A later refresh picks them up.
+    fn fetch_mise_bins(&self, dir: &std::path::Path) {
+        if !self.mise || self.mise_bins.borrow().contains_key(dir) {
+            return;
+        }
+        // Mark as fetched (empty) now so keystrokes don't spawn duplicates.
+        self.mise_bins.borrow_mut().insert(dir.to_path_buf(), Vec::new());
+        let launcher = gio::SubprocessLauncher::new(
+            gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+        );
+        launcher.set_cwd(dir);
+        let argv = [std::ffi::OsStr::new("mise"), std::ffi::OsStr::new("bin-paths")];
+        let Ok(proc) = launcher.spawn(&argv) else {
+            return;
+        };
+        let bins = self.mise_bins.clone();
+        let dir = dir.to_path_buf();
+        proc.communicate_utf8_async(None, gio::Cancellable::NONE, move |res| {
+            if let Ok((Some(out), _)) = res {
+                let paths = out.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+                bins.borrow_mut().insert(dir, paths);
+            }
+        });
     }
 
     fn show_dropdown(&self, cands: &[Candidate], anchor_byte: usize, text: &str) {
@@ -414,6 +495,31 @@ impl Completer {
     }
 }
 
+/// Insert `remainder` as ghost text at the cursor and return the marks bounding
+/// it, leaving the cursor in front of it. The start mark has *right* gravity, so
+/// text typed at the cursor (the ghost's start) lands in front of the mark —
+/// outside the ghost range, and so not deleted with it by [`remove_ghost`].
+fn insert_ghost(buffer: &gtk::TextBuffer, remainder: &str) -> (gtk::TextMark, gtk::TextMark) {
+    let offset = buffer.cursor_position();
+    let mut at = buffer.iter_at_offset(offset);
+    buffer.insert(&mut at, remainder); // `at` is now past the ghost
+    let end = buffer.create_mark(None, &at, false);
+    // Created after the insert: a right-gravity mark placed first would have moved
+    // past the ghost text itself.
+    let start = buffer.create_mark(None, &buffer.iter_at_offset(offset), false);
+    buffer.place_cursor(&buffer.iter_at_mark(&start)); // cursor before the ghost
+    (start, end)
+}
+
+/// Delete the ghost text between `marks`, and the marks themselves.
+fn remove_ghost(buffer: &gtk::TextBuffer, (start, end): (gtk::TextMark, gtk::TextMark)) {
+    let mut s = buffer.iter_at_mark(&start);
+    let mut e = buffer.iter_at_mark(&end);
+    buffer.delete(&mut s, &mut e);
+    buffer.delete_mark(&start);
+    buffer.delete_mark(&end);
+}
+
 fn char_to_byte(s: &str, ch: usize) -> usize {
     s.char_indices().nth(ch).map(|(b, _)| b).unwrap_or(s.len())
 }
@@ -422,11 +528,27 @@ fn byte_to_char(s: &str, byte: usize) -> usize {
     s[..byte.min(s.len())].chars().count()
 }
 
-/// Show just the basename of a candidate in the dropdown (keeping a trailing `/`).
-fn display_name(cand: &str) -> &str {
-    let trimmed = cand.strip_suffix('/').unwrap_or(cand);
-    match trimmed.rfind('/') {
-        Some(i) => &cand[i + 1..],
-        None => cand,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text typed at the cursor while ghost text shows must survive the ghost being
+    /// cleared. Needs a display (GTK init), so it's opt-in:
+    /// `cargo test --features console -- --ignored ghost`.
+    #[test]
+    #[ignore]
+    fn typing_before_ghost_survives_clearing_it() {
+        gtk::init().expect("display");
+        let buffer = gtk::TextBuffer::new(None);
+        buffer.set_text("ls sr");
+        buffer.place_cursor(&buffer.end_iter());
+        let marks = insert_ghost(&buffer, "c/");
+        let (s, e) = buffer.bounds();
+        assert_eq!(buffer.text(&s, &e, false), "ls src/");
+        // The user types "x" at the cursor, just in front of the ghost.
+        buffer.insert_at_cursor("x");
+        remove_ghost(&buffer, marks);
+        let (s, e) = buffer.bounds();
+        assert_eq!(buffer.text(&s, &e, false), "ls srx");
     }
 }

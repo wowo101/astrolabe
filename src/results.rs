@@ -1,6 +1,6 @@
 //! The search results pane (the `console` feature): a list of grep/find hits
 //! shown between the console and the browser. A recognised search command
-//! (grep/rg/find/fd/glob) routes its output here instead of the transcript;
+//! (grep/rg/find/fd/glob/locate) routes its output here instead of the transcript;
 //! selecting a row steers the browser to that file; closing hides the pane.
 //!
 //! The list is a **virtualised `GtkListView`** over a `gio::ListStore` of
@@ -8,7 +8,7 @@
 //! widgets. Virtualisation bounds the *widgets*, not the *data*: the model still
 //! holds one object per row and the parse builds one row per hit, so a
 //! match-everything search is capped at `MAX_ROWS` (with the true total reported)
-//! — and the upstream stdout read is byte-capped in `app.rs` (`MAX_SEARCH_BYTES`).
+//! — and the upstream stdout read is byte-capped in `actions.rs` (`MAX_SEARCH_BYTES`).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use relm4::gtk::{self, gio, glib, pango, prelude::*};
 /// but the `ListStore` still holds one `ResultObject` per row, and the parse builds
 /// one `ResultRow` per hit — so a match-everything search would still allocate
 /// millions of objects synchronously. We show the first `MAX_ROWS` and report the
-/// true total. (Bounding the upstream stdout read is a separate follow-up.)
+/// true total; the stdout feeding the parse is byte-capped upstream (`MAX_SEARCH_BYTES`).
 const MAX_ROWS: usize = 5000;
 
 /// One result: a file, an optional line number (grep), and the matched text.
@@ -225,11 +225,13 @@ impl Results {
 }
 
 /// Parse search-command output into result rows, resolving relative paths against
-/// `base`. Recognises grep/rg `path:line:text`; otherwise treats each line as a
-/// path (find/fd/glob). Returns `(rows, total)` where `rows` is capped at
-/// `MAX_ROWS` (so the intermediate `Vec` can't blow up on a match-everything
-/// search) and `total` counts every matching line, so the caller can report
-/// `shown of total`. Lines that don't resolve to a path are skipped.
+/// `base`. Each line is, in order of preference: a path that exists (find/fd/
+/// glob/locate — even one containing `:`); `path:line:text` or `path:text` whose
+/// `path` is an existing file (grep/rg with or without line numbers — piped rg and
+/// `grep -r` omit them); `path:line:text` by shape (a file since removed); else a
+/// bare path. Returns `(rows, total)` where `rows` is capped at `MAX_ROWS` (so the
+/// intermediate `Vec` can't blow up on a match-everything search) and `total`
+/// counts every non-empty line, so the caller can report `shown of total`.
 pub fn parse(output: &str, base: &Path) -> (Vec<ResultRow>, usize) {
     let mut rows = Vec::new();
     let mut total = 0;
@@ -243,26 +245,43 @@ pub fn parse(output: &str, base: &Path) -> (Vec<ResultRow>, usize) {
         if rows.len() >= MAX_ROWS {
             continue;
         }
-        // grep -n / rg style: `path:line:text`.
-        let mut parts = line.splitn(3, ':');
-        if let (Some(p), Some(num), Some(text)) = (parts.next(), parts.next(), parts.next()) {
-            if let Ok(lineno) = num.parse::<u32>() {
-                rows.push(ResultRow {
-                    path: resolve(base, p),
-                    line: Some(lineno),
-                    text: text.to_string(),
-                });
-                continue;
-            }
-        }
-        // Otherwise a bare path (find/fd/glob).
-        rows.push(ResultRow {
-            path: resolve(base, line.trim()),
-            line: None,
-            text: String::new(),
-        });
+        rows.push(parse_line(line, base));
     }
     (rows, total)
+}
+
+fn parse_line(line: &str, base: &Path) -> ResultRow {
+    let whole = resolve(base, line.trim());
+    if whole.exists() {
+        return ResultRow { path: whole, line: None, text: String::new() };
+    }
+    // The first `:` whose prefix is an existing file splits path from the rest.
+    for (i, _) in line.match_indices(':') {
+        let path = resolve(base, &line[..i]);
+        if path.is_file() {
+            let rest = &line[i + 1..];
+            return match rest.split_once(':') {
+                Some((num, text)) if num.parse::<u32>().is_ok() => ResultRow {
+                    path,
+                    line: num.parse().ok(),
+                    text: text.to_string(),
+                },
+                _ => ResultRow { path, line: None, text: rest.to_string() },
+            };
+        }
+    }
+    // Nothing on disk to anchor on: `path:line:text` by shape, else a bare path.
+    let mut parts = line.splitn(3, ':');
+    if let (Some(p), Some(num), Some(text)) = (parts.next(), parts.next(), parts.next()) {
+        if let Ok(lineno) = num.parse::<u32>() {
+            return ResultRow {
+                path: resolve(base, p),
+                line: Some(lineno),
+                text: text.to_string(),
+            };
+        }
+    }
+    ResultRow { path: whole, line: None, text: String::new() }
 }
 
 /// Resolve a (possibly `./`-prefixed, possibly relative) path against `base`.
@@ -303,6 +322,25 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].line, None);
         assert_eq!(rows[0].path, PathBuf::from("/b/weird:notanumber:thing"));
+    }
+
+    #[test]
+    fn path_text_without_line_numbers() {
+        // Piped `rg foo` / `grep -r foo` print `path:text` (no line number).
+        let base = std::env::temp_dir().join(format!("se_results_{}", std::process::id()));
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::write(base.join("src/a.rs"), b"").unwrap();
+        std::fs::write(base.join("odd:name"), b"").unwrap();
+        let out = "src/a.rs:    fn x(): u8\nodd:name\nodd:name:12:hit\n";
+        let (rows, _) = parse(out, &base);
+        assert_eq!(rows[0].path, base.join("src/a.rs"));
+        assert_eq!(rows[0].line, None);
+        assert_eq!(rows[0].text, "    fn x(): u8");
+        // A whole line naming a file with a colon is that file.
+        assert_eq!(rows[1].path, base.join("odd:name"));
+        assert_eq!(rows[1].text, "");
+        assert_eq!((rows[2].path.clone(), rows[2].line), (base.join("odd:name"), Some(12)));
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

@@ -344,6 +344,7 @@ pub enum AppMsg {
     #[cfg(feature = "console")]
     CommandDone {
         run: u64,
+        cwd: PathBuf,
         success: bool,
         commit: Option<UndoCommit>,
         release_clipboard: bool,
@@ -427,23 +428,6 @@ fn path_vanished(p: &Path) -> bool {
         Ok(_) => false,
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
-}
-
-/// Take the longest valid UTF-8 prefix out of `buf` as text, leaving an incomplete
-/// trailing character for the next chunk (so a multibyte character split across
-/// two reads isn't turned into two replacement characters). Invalid bytes in the
-/// middle are replaced.
-#[cfg(feature = "console")]
-fn take_utf8(buf: &mut Vec<u8>) -> String {
-    let keep = match std::str::from_utf8(buf) {
-        Ok(_) => 0,
-        Err(e) if e.error_len().is_none() => buf.len() - e.valid_up_to(),
-        Err(_) => 0,
-    };
-    let tail = buf.split_off(buf.len() - keep);
-    let text = String::from_utf8_lossy(buf).into_owned();
-    *buf = tail;
-    text
 }
 
 /// The chain of directories from `root` down to `target` (or just `[target]`
@@ -2579,20 +2563,11 @@ impl SimpleComponent for App {
                 }
 
                 // Env mutations fold into the directory's context (each command is
-                // its own `sh -c`, so they wouldn't otherwise persist). The value
-                // is expanded against the effective env, so `export PATH=$PATH:/x`
+                // its own `sh -c`, so they wouldn't otherwise persist). Values are
+                // expanded against the effective env, so `export PATH=$PATH:/x`
                 // works. Recorded in the transcript (it's a state change), not run.
-                if let Some(op) = crate::context::parse_env_op(&cmd) {
+                if self.contexts.fold(&cwd, &cmd) {
                     self.console.append_command(&cmd, None);
-                    let op = match op {
-                        crate::context::EnvOp::Set(k, v) => {
-                            let expanded =
-                                crate::context::expand(&v, |var| self.contexts.effective(&cwd, var));
-                            crate::context::EnvOp::Set(k, expanded)
-                        }
-                        unset => unset,
-                    };
-                    self.contexts.apply(&cwd, op);
                     return;
                 }
 
@@ -2671,6 +2646,7 @@ impl SimpleComponent for App {
                         });
                         sender.input(AppMsg::CommandDone {
                             run: run_id,
+                            cwd,
                             success: false,
                             commit,
                             release_clipboard,
@@ -2716,12 +2692,11 @@ impl SimpleComponent for App {
                     // transcript. `STDOUT_PIPE` is always requested, so the pipe exists.
                     let stdout = proc.stdout_pipe();
                     glib::spawn_future_local(async move {
-                        let mut carry = Vec::new();
+                        let mut carry = Utf8Carry::default();
                         while let Some(stdout) = &stdout {
                             match stdout.read_bytes_future(16 * 1024, glib::Priority::DEFAULT).await {
                                 Ok(bytes) if !bytes.is_empty() => {
-                                    carry.extend_from_slice(&bytes);
-                                    let output = take_utf8(&mut carry);
+                                    let output = carry.push(&bytes);
                                     if !output.is_empty() {
                                         let _ = input.send(AppMsg::CommandOutput { run: run_id, output });
                                     }
@@ -2729,8 +2704,8 @@ impl SimpleComponent for App {
                                 _ => break, // EOF or read error
                             }
                         }
-                        if !carry.is_empty() {
-                            let output = String::from_utf8_lossy(&carry).into_owned();
+                        let output = carry.finish();
+                        if !output.is_empty() {
                             let _ = input.send(AppMsg::CommandOutput { run: run_id, output });
                         }
                         // stdout EOF ≠ process exit; await the status for success.
@@ -2740,6 +2715,7 @@ impl SimpleComponent for App {
                         // action changes no stack and rapid actions can't mis-associate.
                         let _ = input.send(AppMsg::CommandDone {
                             run: run_id,
+                            cwd,
                             success,
                             commit,
                             release_clipboard,
@@ -2768,6 +2744,7 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             AppMsg::CommandDone {
                 run,
+                cwd,
                 success,
                 commit,
                 release_clipboard,
@@ -2775,6 +2752,22 @@ impl SimpleComponent for App {
                 self.running.borrow_mut().remove(&run);
                 self.command_finished();
                 self.console.finish_output(run);
+                // A command may have committed, switched branch or installed a tool.
+                self.powerline.refresh();
+                // The map's cached sizes for what the command wrote are stale: an
+                // action's write dirs, or (a typed command) the directory it ran in.
+                #[cfg(feature = "treemap")]
+                {
+                    let dirs = match &commit {
+                        Some(UndoCommit::Action(r) | UndoCommit::Undo(r) | UndoCommit::Redo(r)) => {
+                            r.write_dirs.clone()
+                        }
+                        None => vec![cwd.clone()],
+                    };
+                    if self.treemap.invalidate(&dirs) {
+                        self.refresh_treemap();
+                    }
+                }
                 // If a command removed a directory we were inside (trash, `rm`, a
                 // move), drop the now-dangling columns and cwd (items the monitor
                 // can't fix on its own — `nav.path` has no monitor). Runs for typed

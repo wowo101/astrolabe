@@ -5,6 +5,37 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-19 — Review fixes: console input, results, powerline, treemap (merged branch)
+
+The `T*` share of the review, done in a worktree and merged here.
+
+- **Shell-shaped input is read the way `sh` reads words**, in completion, env folding and `cd`;
+  anything not modelled runs in `sh` as typed instead of being guessed. Before: `cd build && make`
+  navigated to a folder named "build && make"; `export A=1 && make` stored `A="1 && make"`;
+  completions went in unquoted (`rm my file.txt` hit two other names); an NBSP pasted into the input
+  panicked the completer; and a typed character landing on ghost text was deleted with it (the
+  ghost's start mark had left gravity — reproduced in a TextBuffer test).
+- **Treemap sizing follows `du -x`**: allocated blocks at every level (files at the framed level
+  used apparent size, so a sparse VM image read 2 GB as a cell and 64 GB framed), one filesystem,
+  hard links once. On btrfs that leaves `/home` out of `/`; in exchange `/.snapshots` isn't counted
+  as copies. The cache checks inode + mtime and is invalidated for written directories.
+- **The 13 s settle for 2,000 subfolders was the main loop, not the disk** (`du` takes 0.4 s): each
+  child came back one at a time and re-rendered the whole layer. One worker plus 100 ms batches:
+  settle 12.7–13.3 s → 0.53–0.57 s; main-thread refine 539–569 ms → 4.5 ms; /usr/lib settle
+  4.9–7.5 s → 1.24 s. The framed directory is read off-thread (20k files: 47–52 ms blocked → 6.5 ms).
+- **Powerline** work is tied to location changes and commands: debounced 150 ms, stale answers
+  dropped, `git --no-optional-locks` (it used to take `index.lock`, which can fail a concurrent
+  `git commit` — real with several agents in one repo), `.git` files (worktrees) followed, versions
+  per project directory.
+- **Results** parse piped `rg`/`grep -r` output (`path:text`, no line numbers), which became bogus
+  paths. **ANSI stripping** is a streaming state machine (an OSC ended by `ESC \` swallowed the rest
+  of the output); `\r` redraws keep the line's last state. UTF-8 split across reads is carried over.
+- **Merge notes.** The streamed output now keeps one `AnsiStripper` and `Utf8Carry` per run (my
+  `take_utf8` is gone; it lost the carry when a chunk also held an invalid byte). The output cap
+  snaps to a newline only within an eighth of the cap — a reviewer showed one long line just over
+  the cap could empty the block, marker included. `CommandDone` carries the run's directory, so the
+  map invalidates where a typed command ran.
+
 ## 2026-11-19 — Review fixes: actions, command runs, selection (app.rs, actions.rs, console.rs)
 
 The `app.rs`/`actions.rs` share of the review (`A*`, `T4–T10` in the review notes). What changed:
