@@ -43,7 +43,7 @@ Astrolabe serves `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `Sh
 only while GIO reports it as the `inode/directory` default, checked when the instance starts; until
 then "Show in folder" keeps going to the default file manager. `set-default.sh` warns if GIO
 disagrees with `xdg-mime` (a desktop-specific `$XDG_CURRENT_DESKTOP-mimeapps.list` can override).
-A running instance takes up (or drops) the role at its next start.
+A running instance takes up (or drops) the role as soon as the default changes.
 
 `unset-default.sh` reverts both: it restores the recorded handler (only if the default is still
 Astrolabe), removes Astrolabe's service file and puts back one it displaced. `uninstall.sh` runs it
