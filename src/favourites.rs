@@ -2,13 +2,14 @@
 //! (the `console` feature). Each is a `{icon, label, path}`; clicking one jumps the
 //! browser there. The list is stored as escaped tab-separated lines in the user
 //! config dir, so it survives across sessions; with no saved file yet it starts
-//! from sensible defaults (Home and Trash). A saved empty list stays empty.
+//! from sensible defaults (Home and Trash). A saved empty list stays empty. The file
+//! is shared by every window: each re-reads it before changing it and [`watch`]es it.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use relm4::gtk::glib;
+use relm4::gtk::{gio, glib};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Favourite {
@@ -107,6 +108,26 @@ pub fn save(favs: &[Favourite]) {
     if let Err(e) = result {
         tracing::warn!(?path, "saving favourites failed: {e}");
     }
+}
+
+/// Call `on_change` whenever the saved favourites file changes — another window
+/// saved, or it was edited by hand. Watches the resolved file (a dotfiles link's
+/// target, which is where [`save`] writes). Keep the monitor alive for as long as
+/// the watch should last; `None` if the file can't be watched.
+pub fn watch(on_change: impl Fn() + 'static) -> Option<gio::FileMonitor> {
+    use relm4::gtk::prelude::{FileExt, FileMonitorExt};
+    let path = config_path();
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let monitor = gio::File::for_path(&path)
+        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .inspect_err(|e| tracing::warn!(?path, "can't watch favourites: {e}"))
+        .ok()?;
+    monitor.connect_changed(move |_, _, _, event| {
+        if event != gio::FileMonitorEvent::Changed {
+            on_change();
+        }
+    });
+    Some(monitor)
 }
 
 /// One `icon<TAB>label<TAB>path` line per favourite, label and path [`escape`]d.
