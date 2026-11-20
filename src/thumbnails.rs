@@ -62,14 +62,26 @@ const GNOME_FAIL_DIR: &str = "gnome-thumbnail-factory";
 const MAX_GENERATE_BYTES: u64 = 50 * 1024 * 1024;
 /// A thumbnailer still running after this is killed and the file recorded as failed.
 const GENERATE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Decoded row textures kept in memory (each is a few KB at row size).
+/// Decoded row textures kept in memory: 5–10 KB each at a typical 18 px slot, up to
+/// ~36 KB at the 48 px clamp on a 2× display (so at most ~75 MB).
 const TEXTURE_CACHE_ENTRIES: usize = 2048;
+/// Image files larger than this, or PNGs claiming a larger edge, are not decoded
+/// (a cached thumbnail is at most 1024 px; a thumbnailer is asked for 128 px), so a
+/// corrupt or hostile file can't make a worker allocate gigabytes.
+const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMAGE_EDGE: u32 = 4096;
+/// Inside the sandbox: the largest file a thumbnailer may write, and its CPU time.
+const SANDBOX_FSIZE: &str = "--fsize=67108864";
+const SANDBOX_CPU: &str = "--cpu=30";
+/// The sandbox's `/tmp` (input bind point, scratch space) is a tmpfs of this size.
+const SANDBOX_TMP_BYTES: &str = "268435456";
 /// When the queue grows past this, cancelled requests are swept out of it.
 const QUEUE_SWEEP_LEN: usize = 256;
-/// How long a request waits on the main thread before it reaches the workers. Rows
-/// churn while a directory loads (the sorted model reorders under the viewport with
-/// every batch) and during a fling; a row unbound within this window withdraws its
-/// request before any work is done. Measured on a 5000-image directory: the visible
+/// How long a request waits on the main thread before it reaches the workers (each
+/// request at least this long, at most twice it). Rows churn while a directory loads
+/// (the sorted model reorders under the viewport with every batch) and during a
+/// fling; a row unbound within this window withdraws its request before any work is
+/// done. Measured on a 5000-image directory: the visible
 /// rows of a loading column asked for ~205 files, which cost the load ~25 ms of
 /// contention, where ~30 rows were actually left showing.
 const SETTLE: Duration = Duration::from_millis(60);
@@ -100,6 +112,16 @@ pub fn uri_for(path: &Path) -> Option<String> {
 }
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A PNG's width and height from its header, or `None` when `bytes` isn't a PNG.
+pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let body = bytes.strip_prefix(PNG_SIGNATURE)?;
+    if body.get(4..8)? != b"IHDR" {
+        return None;
+    }
+    let be = |at: usize| Some(u32::from_be_bytes(body.get(at..at + 4)?.try_into().ok()?));
+    Some((be(8)?, be(12)?))
+}
 
 /// The `tEXt` key/value pairs of a PNG (Latin-1 decoded), or `None` when `bytes`
 /// isn't a PNG. Malformed trailing chunks end the scan rather than failing it.
@@ -215,7 +237,12 @@ pub fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 /// Downscale 4-byte-per-pixel premultiplied RGBA by area averaging (each output
 /// pixel is the mean of the source pixels under it — sharp, alias-free reduction,
 /// unlike sampling). `stride` is the source row length in bytes.
+/// All sizes must be non-zero (callers size the output with [`fit`]).
 pub fn downscale_rgba(src: &[u8], w: u32, h: u32, stride: usize, dw: u32, dh: u32) -> Vec<u8> {
+    debug_assert!(
+        w > 0 && h > 0 && dw > 0 && dh > 0,
+        "downscale of an empty image"
+    );
     let mut out = vec![0u8; (dw * dh * 4) as usize];
     for y in 0..dh {
         let y0 = (y as u64 * h as u64 / dh as u64) as u32;
@@ -341,24 +368,30 @@ pub fn is_remote_fs_magic(magic: u64) -> bool {
 
 struct Registry {
     thumbnailers: Vec<Thumbnailer>,
+    /// Each thumbnailer's program, resolved to an absolute path under `/usr` (the only
+    /// prefix the sandbox binds) — run by that path, never looked up inside.
+    programs: Vec<PathBuf>,
     /// MIME type → index into `thumbnailers` (the first entry claiming it wins).
     by_mime: HashMap<String, usize>,
 }
 
 /// The installed thumbnailers, read once. `$XDG_DATA_HOME` first, then
 /// `$XDG_DATA_DIRS`; a file name seen earlier shadows the same name later (the
-/// usual XDG override). Entries whose `TryExec` isn't installed are skipped, and so
-/// is everything when the desktop's `org.gnome.desktop.thumbnailers disable-all` is
-/// set (its `disable` list drops single MIME types).
+/// usual XDG override). Entries whose `TryExec` isn't installed are skipped, as are
+/// those whose program doesn't resolve to a file under `/usr` (the sandbox couldn't
+/// run it), and everything when the desktop's `org.gnome.desktop.thumbnailers
+/// disable-all` is set (its `disable` list drops single MIME types).
 fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut thumbnailers = Vec::new();
+        let mut programs = Vec::new();
         let mut by_mime = HashMap::new();
         let (disable_all, disabled) = desktop_thumbnailer_settings();
         if disable_all {
             return Registry {
                 thumbnailers,
+                programs,
                 by_mime,
             };
         }
@@ -394,6 +427,10 @@ fn registry() -> &'static Registry {
                 {
                     continue;
                 }
+                let Some(program) = sandboxed_program(&t.exec) else {
+                    tracing::debug!(exec = t.exec, "thumbnailer outside /usr: not run");
+                    continue;
+                };
                 let index = thumbnailers.len();
                 for mime in &t.mime_types {
                     if !disabled.contains(mime) {
@@ -401,6 +438,7 @@ fn registry() -> &'static Registry {
                     }
                 }
                 thumbnailers.push(t);
+                programs.push(program);
             }
         }
         tracing::debug!(
@@ -410,9 +448,19 @@ fn registry() -> &'static Registry {
         );
         Registry {
             thumbnailers,
+            programs,
             by_mime,
         }
     })
+}
+
+/// The absolute path of an `Exec` line's program when the sandbox can run it: found
+/// on the host `PATH` (or given absolutely) and, symlinks resolved, under `/usr`.
+fn sandboxed_program(exec: &str) -> Option<PathBuf> {
+    let argv = glib::shell_parse_argv(exec).ok()?;
+    let found = glib::find_program_in_path(argv.first()?)?;
+    let real = std::fs::canonicalize(&found).ok()?;
+    real.starts_with("/usr/").then_some(found)
 }
 
 /// `org.gnome.desktop.thumbnailers` (`disable-all`, `disable`), when that schema is
@@ -448,10 +496,14 @@ fn thumbnailer_for(content_type: &str) -> Option<usize> {
         }
         let reg = registry();
         let found = reg.by_mime.get(content_type).copied().or_else(|| {
-            reg.by_mime
+            // In a fixed order, so the choice among several parent types is stable.
+            let mut parents: Vec<(&String, &usize)> = reg
+                .by_mime
                 .iter()
-                .find(|(mime, _)| gio::content_type_is_a(content_type, mime))
-                .map(|(_, i)| *i)
+                .filter(|(mime, _)| gio::content_type_is_a(content_type, mime))
+                .collect();
+            parents.sort();
+            parents.first().map(|(_, i)| **i)
         });
         memo.borrow_mut().insert(content_type.to_owned(), found);
         found
@@ -477,6 +529,9 @@ struct Waiter {
     key: Key,
     image: glib::WeakRef<gtk::Image>,
     slot: i32,
+    /// The ticket's flag: a withdrawn request is never shown, even if its waiter
+    /// couldn't be removed when the ticket dropped.
+    cancelled: Arc<AtomicBool>,
 }
 
 struct State {
@@ -485,8 +540,9 @@ struct State {
     textures: lru::LruCache<Key, Option<gdk::Texture>>,
     /// Rows waiting for a result, by ticket id.
     waiting: HashMap<u64, Waiter>,
-    /// Requests not yet handed to the workers (see [`SETTLE`]).
-    settling: Vec<Job>,
+    /// Requests not yet handed to the workers, with when they were made (see
+    /// [`SETTLE`]).
+    settling: Vec<(Instant, Job)>,
     /// Whether a flush of `settling` is scheduled.
     flush_scheduled: bool,
     next_id: u64,
@@ -507,16 +563,20 @@ thread_local! {
 /// A bound row's outstanding thumbnail request. Dropping it (the row is unbound,
 /// recycled, or its column closes) withdraws the request: a queued job is skipped,
 /// and a result still in flight is cached but not shown.
+/// Main-thread only (it names main-thread state), hence `!Send`.
 #[derive(Debug)]
 pub struct Ticket {
     id: u64,
     cancelled: Arc<AtomicBool>,
+    _main_thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
-        STATE.with(|s| {
+        // Best effort (the flag above is what counts): not at all during thread
+        // teardown, and not while the state is borrowed.
+        let _ = STATE.try_with(|s| {
             if let Ok(mut s) = s.try_borrow_mut() {
                 s.waiting.remove(&self.id);
             }
@@ -594,9 +654,21 @@ fn eligible(info: &gio::FileInfo) -> Option<(PathBuf, u64, u64, usize)> {
     if !file.is_native() {
         return None;
     }
+    let path = file.path()?;
+    // Never thumbnail the thumbnail cache: each result would land beside its source
+    // and be the next thing to thumbnail.
+    if path.starts_with(cache_root()) {
+        return None;
+    }
     let mtime = info.attribute_uint64("time::modified");
     let size = u64::try_from(info.size()).unwrap_or(0);
-    Some((file.path()?, mtime, size, thumbnailer))
+    Some((path, mtime, size, thumbnailer))
+}
+
+/// `$XDG_CACHE_HOME/thumbnails`.
+fn cache_root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| glib::user_cache_dir().join("thumbnails"))
 }
 
 fn show_icon(image: &gtk::Image, info: &gio::FileInfo, width: i32) {
@@ -623,33 +695,48 @@ fn enqueue(key: Key, thumbnailer: usize, image: &gtk::Image, slot: i32) -> Ticke
                 key: key.clone(),
                 image: image.downgrade(),
                 slot,
+                cancelled: cancelled.clone(),
             },
         );
-        s.settling.push(Job {
-            key,
-            thumbnailer,
-            cancelled: cancelled.clone(),
-        });
+        s.settling.push((
+            Instant::now(),
+            Job {
+                key,
+                thumbnailer,
+                cancelled: cancelled.clone(),
+            },
+        ));
         if !s.flush_scheduled {
             s.flush_scheduled = true;
             glib::timeout_add_local_once(SETTLE, flush_settled);
         }
         id
     });
-    Ticket { id, cancelled }
+    Ticket {
+        id,
+        cancelled,
+        _main_thread: std::marker::PhantomData,
+    }
 }
 
-/// Hand the requests whose rows are still bound to the workers.
+/// Hand the requests that have waited [`SETTLE`] and whose rows are still bound to
+/// the workers; withdrawn ones are dropped, younger ones wait for the next flush.
 fn flush_settled() {
-    let jobs = STATE.with(|s| {
+    let ripe = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.flush_scheduled = false;
-        std::mem::take(&mut s.settling)
-    });
-    for job in jobs {
-        if !job.cancelled.load(Ordering::Relaxed) {
-            pool().push(job);
+        let (ripe, young): (Vec<_>, Vec<_>) = std::mem::take(&mut s.settling)
+            .into_iter()
+            .filter(|(_, job)| !job.cancelled.load(Ordering::Relaxed))
+            .partition(|(made, _)| made.elapsed() >= SETTLE);
+        s.settling = young;
+        s.flush_scheduled = !s.settling.is_empty();
+        if s.flush_scheduled {
+            glib::timeout_add_local_once(SETTLE, flush_settled);
         }
+        ripe
+    });
+    for (_, job) in ripe {
+        pool().push(job);
     }
 }
 
@@ -692,6 +779,7 @@ fn deliver(key: Key, texture: Option<gdk::Texture>) {
             .collect();
         ids.into_iter()
             .filter_map(|id| s.waiting.remove(&id))
+            .filter(|w| !w.cancelled.load(Ordering::Relaxed))
             .filter_map(|w| w.image.upgrade().map(|i| (i, w.slot)))
             .collect()
     });
@@ -795,7 +883,7 @@ fn produce(job: &Job) -> Option<Option<gdk::Texture>> {
         return Some(None);
     };
     let name = cache_file_name(&uri);
-    let root = glib::user_cache_dir().join("thumbnails");
+    let root = cache_root();
 
     for dir in lookup_order(*px) {
         if let Some(texture) = read_valid(&root.join(dir).join(&name), &uri, *mtime, *size)
@@ -822,22 +910,17 @@ fn produce(job: &Job) -> Option<Option<gdk::Texture>> {
     if job.cancelled.load(Ordering::Relaxed) || !same_version(path, *mtime, *size) {
         return None;
     }
-    match generate(
-        &registry().thumbnailers[job.thumbnailer],
-        path,
-        &uri,
-        *mtime,
-        *size,
-        &root,
-        &name,
-    ) {
+    match generate(job.thumbnailer, path, &uri, *mtime, *size, root, &name) {
         Ok(png) => Some(decode(&png, *px)),
         Err(Generate::Failed(why)) => {
             tracing::debug!(?path, "thumbnail failed: {why}");
-            record_failure(&root, &name, &uri, *mtime, *size);
+            record_failure(root, &name, &uri, *mtime, *size);
             Some(None)
         }
-        Err(Generate::Unavailable) => Some(None),
+        Err(Generate::Unavailable(why)) => {
+            tracing::debug!(?path, "thumbnail not made: {why}");
+            Some(None)
+        }
     }
 }
 
@@ -856,12 +939,36 @@ fn same_version(path: &Path, mtime: u64, size: u64) -> bool {
 
 /// The bytes of the PNG at `path` when it is a valid thumbnail of this file version.
 fn read_valid(path: &Path, uri: &str, mtime: u64, size: u64) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_image_file(path)?;
     is_valid(&png_text_chunks(&bytes)?, uri, mtime, size).then_some(bytes)
 }
 
-/// Load an image and scale it to fit `px`×`px` (never enlarging).
+/// The bytes of a regular file of at most [`MAX_IMAGE_BYTES`], opened without
+/// following a final symlink (an output a sandboxed thumbnailer controls must not
+/// point the host at another file).
+fn read_image_file(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_IMAGE_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Load a PNG and scale it to fit `px`×`px` (never enlarging). Anything but a PNG
+/// within [`MAX_IMAGE_EDGE`] is refused before decoding.
 fn decode(bytes: &[u8], px: u32) -> Option<gdk::Texture> {
+    let (w, h) = png_dimensions(bytes)?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_EDGE || h > MAX_IMAGE_EDGE {
+        return None;
+    }
     let texture = gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()?;
     Some(fit_texture(texture, px))
 }
@@ -888,8 +995,33 @@ fn fit_texture(texture: gdk::Texture, px: u32) -> gdk::Texture {
     .upcast()
 }
 
-/// Whether `path` lives on a network or FUSE filesystem (see [`is_remote_fs_magic`]).
+/// Whether `path` lives on a network or FUSE filesystem (see [`is_remote_fs_magic`]),
+/// decided once per directory: a hung mount then stalls one worker once, not every
+/// worker for every file in it.
 fn on_remote_fs(path: &Path) -> bool {
+    static BY_DIR: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
+    let Some(dir) = path.parent() else {
+        return true;
+    };
+    if let Some(known) = BY_DIR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(dir).copied())
+    {
+        return known;
+    }
+    let remote = statfs_is_remote(dir);
+    let mut guard = BY_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map.len() > 4096 {
+        map.clear();
+    }
+    map.insert(dir.to_path_buf(), remote);
+    remote
+}
+
+fn statfs_is_remote(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
         return true;
@@ -904,17 +1036,19 @@ fn on_remote_fs(path: &Path) -> bool {
 }
 
 enum Generate {
-    /// The thumbnailer ran and produced nothing usable (recorded as a failure).
+    /// The thumbnailer ran to completion and produced nothing usable — the file's
+    /// fault, so it is recorded as a failure (until the file changes).
     Failed(String),
-    /// Generation isn't possible here (no sandbox); nothing is recorded.
-    Unavailable,
+    /// Not the file's fault (no sandbox, a timeout on a busy machine, a full disk):
+    /// nothing is recorded, so a later session tries again.
+    Unavailable(String),
 }
 
 /// Run `thumbnailer` on `path` in a bubblewrap sandbox and write the result into the
 /// cache (`normal/<name>`), with the `Thumb::URI`/`Thumb::MTime`/`Thumb::Size` keys
 /// that make it valid. Returns the PNG bytes written.
 fn generate(
-    thumbnailer: &Thumbnailer,
+    thumbnailer: usize,
     path: &Path,
     uri: &str,
     mtime: u64,
@@ -923,15 +1057,17 @@ fn generate(
     name: &str,
 ) -> Result<Vec<u8>, Generate> {
     let Some(bwrap) = sandbox() else {
-        return Err(Generate::Unavailable);
+        return Err(Generate::Unavailable("no sandbox".into()));
     };
-    let work = scratch_dir().map_err(|_| Generate::Unavailable)?;
+    let work = scratch_dir().map_err(|e| Generate::Unavailable(format!("scratch dir: {e}")))?;
     let result = run_sandboxed(bwrap, thumbnailer, path, &work).and_then(|out| {
-        let texture =
-            gdk::Texture::from_filename(&out).map_err(|e| Generate::Failed(e.to_string()))?;
-        let png = fit_texture(texture, GENERATE_PX).save_to_png_bytes();
+        // The sandbox controls this file: read it defensively, and only as a PNG.
+        let texture = read_image_file(&out)
+            .and_then(|bytes| decode(&bytes, GENERATE_PX))
+            .ok_or_else(|| Generate::Failed("output isn't a usable PNG".into()))?;
+        let png = texture.save_to_png_bytes();
         write_thumbnail(&png, &root.join(GENERATE_DIR), name, uri, mtime, size)
-            .map_err(|e| Generate::Failed(format!("write: {e}")))
+            .map_err(|e| Generate::Unavailable(format!("write: {e}")))
     });
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -1009,36 +1145,56 @@ fn record_failure(root: &Path, name: &str, uri: &str, mtime: u64, size: u64) {
     }
 }
 
-/// Remove temporary files of ours that a killed run left in the cache directories.
+/// Remove what a killed run left behind: our temporary files in the cache
+/// directories, and sandbox scratch directories.
 fn sweep_stale_temporaries() {
-    let root = glib::user_cache_dir().join("thumbnails");
+    let root = cache_root();
     let dirs = CACHE_SIZES
         .iter()
         .map(|(d, _)| root.join(d))
         .chain(std::iter::once(root.join("fail").join(FAIL_DIR)));
+    let is_old = |entry: &std::fs::DirEntry| {
+        entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TMP))
+    };
+    if let Ok(entries) = std::fs::read_dir(scratch_root()) {
+        for entry in entries.flatten().filter(is_old) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let stale = entry.file_name().to_string_lossy().contains(TMP_MARK)
-                && entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TMP));
-            if stale {
+            if entry.file_name().to_string_lossy().contains(TMP_MARK) && is_old(&entry) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
 }
 
-/// A fresh private directory for one sandboxed run, under the runtime dir.
+/// Where sandboxed runs write: on disk under the user cache (not the small RAM
+/// tmpfs of `$XDG_RUNTIME_DIR`), private.
+fn scratch_root() -> PathBuf {
+    glib::user_cache_dir()
+        .join("astrolabe")
+        .join("thumbnailer-work")
+}
+
+/// A fresh private directory for one sandboxed run.
 fn scratch_dir() -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = glib::user_runtime_dir().join(format!(
-        "astrolabe-thumb-{}-{}",
+    let root = scratch_root();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)?;
+    let dir = root.join(format!(
+        "{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
@@ -1078,11 +1234,17 @@ fn sandbox() -> Option<&'static Path> {
         .as_deref()
 }
 
-/// The sandbox's fixed part (everything but the input/output binds and the command):
-/// a read-only `/usr` plus the dynamic-linker and font configuration, fresh
-/// `/proc`, `/dev` and `/tmp`, no network or IPC, no home directory, a new session
-/// (no terminal injection), a minimal environment, and it dies with us.
-fn sandbox_args() -> Vec<String> {
+/// The sandbox's fixed part (everything but the input/output binds and the command),
+/// built once: a read-only `/usr` plus the dynamic-linker and font configuration,
+/// fresh `/proc` and `/dev`, a size-capped `/tmp`, no network or IPC, its own user
+/// namespace with no further ones allowed, no home directory, a new session (no
+/// terminal injection), a minimal environment, and it dies with us.
+fn sandbox_args() -> &'static [String] {
+    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+    ARGS.get_or_init(build_sandbox_args)
+}
+
+fn build_sandbox_args() -> Vec<String> {
     let mut args: Vec<String> = ["--ro-bind", "/usr", "/usr"].map(String::from).to_vec();
     // /lib, /bin, … are symlinks into /usr on merged-/usr systems: recreate them;
     // where they're real directories, bind them.
@@ -1113,11 +1275,15 @@ fn sandbox_args() -> Vec<String> {
             "/proc",
             "--dev",
             "/dev",
+            "--size",
+            SANDBOX_TMP_BYTES,
             "--tmpfs",
             "/tmp",
             "--chdir",
             "/",
             "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
             "--die-with-parent",
             "--new-session",
             "--setenv",
@@ -1139,15 +1305,18 @@ fn sandbox_args() -> Vec<String> {
 }
 
 /// Run the thumbnailer inside the sandbox, the input bound read-only at
-/// `/tmp/astrolabe-input[.ext]` (a neutral name, so the thumbnailer learns nothing
-/// about where the file lives; the extension kept for thumbnailers that look at
-/// it) and `work` writable at `/tmp/astrolabe-out`. Returns the output's host path.
+/// `/tmp/astrolabe-input[.ext]` (a fixed name, the extension kept for thumbnailers
+/// that look at it; the host path is still visible in the sandbox's mount table)
+/// and `work` writable at `/tmp/astrolabe-out`, under `prlimit` caps on file size
+/// and CPU time when `prlimit` is installed. Returns the output's host path.
 fn run_sandboxed(
     bwrap: &Path,
-    thumbnailer: &Thumbnailer,
+    thumbnailer: usize,
     path: &Path,
     work: &Path,
 ) -> Result<PathBuf, Generate> {
+    let registry = registry();
+    let exec = &registry.thumbnailers[thumbnailer].exec;
     let ext = path
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
@@ -1155,15 +1324,16 @@ fn run_sandboxed(
     let input = format!("/tmp/astrolabe-input{ext}");
     let output_dir = "/tmp/astrolabe-out";
     let output = format!("{output_dir}/thumbnail.png");
-    let uri = uri_for(Path::new(&input)).ok_or_else(|| Generate::Failed("input URI".into()))?;
-    let argv = expand_exec(&thumbnailer.exec, GENERATE_PX, &uri, &input, &output)
+    let uri =
+        uri_for(Path::new(&input)).ok_or_else(|| Generate::Unavailable("input URI".into()))?;
+    let mut argv = expand_exec(exec, GENERATE_PX, &uri, &input, &output)
         .filter(|a| !a.is_empty())
-        .ok_or_else(|| Generate::Failed(format!("bad Exec: {}", thumbnailer.exec)))?;
-    // The sandbox's stderr goes to a host-side file (outside the bound directory), so
-    // a chatty thumbnailer can never block on a full pipe; its tail is the failure note.
-    let log_path = work.with_extension("log");
-    let log = std::fs::File::create(&log_path).map_err(|_| Generate::Unavailable)?;
-    let spawned = Command::new(bwrap)
+        .ok_or_else(|| Generate::Unavailable(format!("bad Exec: {exec}")))?;
+    argv[0] = registry.programs[thumbnailer]
+        .to_string_lossy()
+        .into_owned();
+    let mut command = Command::new(bwrap);
+    command
         .args(sandbox_args())
         .arg("--ro-bind")
         .arg(path)
@@ -1171,41 +1341,53 @@ fn run_sandboxed(
         .arg("--bind")
         .arg(work)
         .arg(output_dir)
-        .arg("--")
+        .arg("--");
+    if let Some(prlimit) = prlimit() {
+        command
+            .arg(prlimit)
+            .args([SANDBOX_FSIZE, SANDBOX_CPU, "--"]);
+    }
+    // stderr is discarded: kept, a chatty thumbnailer could fill a pipe or a disk.
+    let spawned = command
         .args(&argv)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(log)
+        .stderr(Stdio::null())
         .spawn();
-    let outcome = spawned
-        .map_err(|_| Generate::Unavailable)
-        .and_then(|mut child| {
-            let started = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Ok(None) if started.elapsed() > GENERATE_TIMEOUT => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Err(Generate::Failed("timed out".into()));
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                    Err(e) => break Err(Generate::Failed(e.to_string())),
-                }
+    let mut child = spawned.map_err(|e| Generate::Unavailable(format!("spawn: {e}")))?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > GENERATE_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Generate::Unavailable("timed out".into()));
             }
-        });
-    let mut note = String::new();
-    if let Ok(f) = std::fs::File::open(&log_path) {
-        let _ = f.take(2048).read_to_string(&mut note);
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Generate::Unavailable(format!("wait: {e}")));
+            }
+        }
+    };
+    if !status.success() {
+        return Err(Generate::Failed(status.to_string()));
     }
-    let _ = std::fs::remove_file(&log_path);
-    let status = outcome?;
-    let host_output = work.join("thumbnail.png");
-    if !status.success() || !host_output.is_file() {
-        return Err(Generate::Failed(format!("{status}: {}", note.trim())));
-    }
-    Ok(host_output)
+    Ok(work.join("thumbnail.png"))
+}
+
+/// `/usr/bin/prlimit`, when installed (util-linux).
+fn prlimit() -> Option<&'static Path> {
+    static PRLIMIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PRLIMIT
+        .get_or_init(|| {
+            let path = PathBuf::from("/usr/bin/prlimit");
+            path.is_file().then_some(path)
+        })
+        .as_deref()
 }
 
 #[cfg(test)]
@@ -1250,6 +1432,46 @@ mod tests {
         assert!(png_text_chunks(b"GIF89a....").is_none());
         // A truncated file yields what was readable, without panicking.
         assert!(png_text_chunks(&png[..png.len() / 2]).is_some());
+    }
+
+    #[test]
+    fn image_reads_refuse_symlinks_and_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("astrolabe_thumbread_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.png");
+        std::fs::write(&real, pixbuf_png(&[])).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link.png")).unwrap();
+        assert!(read_image_file(&real).is_some());
+        assert!(read_image_file(&dir.join("link.png")).is_none());
+        let big = std::fs::File::create(dir.join("big.png")).unwrap();
+        big.set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        assert!(read_image_file(&dir.join("big.png")).is_none());
+        assert!(read_image_file(&dir).is_none(), "a directory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn png_dimensions_come_from_the_header() {
+        let png = pixbuf_png(&[]);
+        assert_eq!(png_dimensions(&png), Some((2, 2)));
+        assert_eq!(png_dimensions(b"GIF89a"), None);
+        assert_eq!(
+            png_dimensions(&png[..12]),
+            None,
+            "truncated before the size"
+        );
+        // A header claiming a huge image is refused before any decoding.
+        let mut huge = png.clone();
+        huge[16..20].copy_from_slice(&30000u32.to_be_bytes());
+        assert!(decode(&huge, 18).is_none());
+    }
+
+    #[test]
+    fn sandboxed_programs_resolve_under_usr_only() {
+        assert!(sandboxed_program("sh -c true").is_some_and(|p| p.is_absolute()));
+        assert!(sandboxed_program("no-such-thumbnailer-here %i %o").is_none());
+        assert!(sandboxed_program("'unterminated").is_none());
     }
 
     #[test]
