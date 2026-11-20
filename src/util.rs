@@ -200,6 +200,19 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Whether `p` has genuinely vanished from the filesystem — its entry is gone — as
+/// opposed to merely unreadable. Uses `symlink_metadata` (lstat), so a *present* entry
+/// (including a dangling symlink whose target was deleted) counts as existing; only
+/// `NotFound` says it's gone. Any other error (permission, I/O, too many symlinks) is
+/// treated as "still there", so a transient stat failure on a path member can't
+/// collapse the whole navigation to root (the `prune_missing` over-collapse hazard).
+pub fn path_vanished(p: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => false,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_size;

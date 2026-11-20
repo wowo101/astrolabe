@@ -495,6 +495,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       to its deepest still-existing directory (the monitors reflect a folder's contents, but the path
       itself has no monitor — see `DESIGN.md` P8), so no stale columns linger and the `cwd` a console
       command runs in can't point at a folder that's gone.
+      Deleting the **selected** entry, by any means (an action, a typed command, another app),
+      deselects it: the column notices its selected path is gone from disk and collapses as if
+      empty space was clicked, so its preview closes and the map comes back.
 - [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
       bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
       the held set once it succeeds; a copy keeps it (paste into several places). **Copy and Cut also

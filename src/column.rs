@@ -1353,6 +1353,8 @@ impl FactoryComponent for Column {
         {
             let desired = self.desired.clone();
             let cause = self.cause.clone();
+            let sender = sender.clone();
+            let index = self.index.clone();
             // Weak: the list view holds the selection as its model, so a strong
             // capture here (a handler *on* the selection) would be a cycle.
             let list_view = widgets.list_view.downgrade();
@@ -1369,6 +1371,8 @@ impl FactoryComponent for Column {
                     };
                     let list_view = list_view.clone();
                     let pending = pending.clone();
+                    let sender = sender.clone();
+                    let index = index.clone();
                     gtk::glib::idle_add_local_once(move || {
                         pending.set(false);
                         // A live re-apply (async load / file monitor) is
@@ -1384,6 +1388,21 @@ impl FactoryComponent for Column {
                         // fight the user's scroll during an async load).
                         if let (true, Some(list_view)) = (changed, list_view.upgrade()) {
                             scroll_to_selected(&list_view, &selection);
+                        }
+                        // The selected entry was deleted (here or by another app):
+                        // removing a selected item empties the selection without a
+                        // selection-changed, so nothing else would tell the app, and
+                        // its preview and the columns opened from it would stay. Only
+                        // a path gone from disk counts: during a load or re-enumerate
+                        // the entry is merely not listed yet, and a rename has already
+                        // pointed `desired` at the new name.
+                        let gone = selection.selection().size() == 0
+                            && desired.borrow().as_deref().is_some_and(crate::util::path_vanished);
+                        if gone {
+                            *desired.borrow_mut() = None;
+                            let _ = sender.output(ColumnOutput::Deselected {
+                                index: index.current_index(),
+                            });
                         }
                     });
                 });

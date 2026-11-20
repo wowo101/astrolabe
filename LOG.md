@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Deleting the previewed file closes its preview
+
+Wolfgang reported that deleting a PDF in Downloads left its preview open. Instrumented on Broadway:
+trashing the selected file fired the selection model's `items-changed` (one removed) and left the
+selection empty, with no `selection-changed`, so the column never told the app. `prune_missing`
+only covers directories in `nav.path`, not a selected file.
+
+- **Which layer gave (DESIGN P8, the design):** "the monitor reflects contents, not `nav.path`"
+  gained a second exception, the selection. The column's coalesced re-apply pass (already run after
+  every live change) now checks whether `desired` is gone from disk; if so it clears it and emits
+  `Deselected`, the same path as clicking empty space. `path_vanished` moved to `util.rs` for this.
+- **Checked:** with `a.txt` selected, trashing `b.txt` emitted nothing; trashing `a.txt` emitted
+  the deselect and the bottom pane went back to the map.
+- **Accepted cost:** undoing the trash brings the file back unselected.
+
+---
+
 ## 2026-11-20 — Double-click-to-fit, second pass: the drag measured from the moved handle
 
 The first fix (below) didn't hold on Wolfgang's machine (niri, scale 1.5, trackpad): each

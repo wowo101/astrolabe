@@ -303,6 +303,14 @@ navigation — leaves the horizontal scroll where it was. And a spawn failure (t
 `cwd` still takes if one slips through) is now surfaced: it reveals the log like any other error,
 rather than appending into a closed panel.
 
+The **selection** is a second thing the monitor doesn't carry. When a selected item leaves the
+model, GTK's selection model empties without emitting `selection-changed`, so the app would keep
+previewing a file that no longer exists. After each live model change, a column whose remembered
+selection is gone from disk (ENOENT, the same test as the prune) clears it and reports a
+deselection. The disk check is what separates a deletion from a load or re-enumerate in progress,
+where the entry is only not listed yet. It covers deletions by any route, since it rides the
+monitor and not the command.
+
 **The log reveals only what's worth seeing — output, not the act.** No command forces the transcript
 open just by running (it would startle and, on a silent success, add nothing); the reveal is tied to
 *output*. A successful trash/cp/mv — or any command that prints nothing — stays closed; a command

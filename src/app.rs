@@ -545,20 +545,6 @@ fn quick_look(path: &Path) {
     );
 }
 
-/// Whether `p` has genuinely vanished from the filesystem — its entry is gone — as
-/// opposed to merely unreadable. Uses `symlink_metadata` (lstat), so a *present* entry
-/// (including a dangling symlink whose target was deleted) counts as existing; only
-/// `NotFound` says it's gone. Any other error (permission, I/O, too many symlinks) is
-/// treated as "still there", so a transient stat failure on a path member can't
-/// collapse the whole navigation to root (the `prune_missing` over-collapse hazard).
-#[cfg(feature = "console")]
-fn path_vanished(p: &Path) -> bool {
-    match std::fs::symlink_metadata(p) {
-        Ok(_) => false,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 /// The browser's keyboard shortcuts (active while focus is in the columns): the
 /// message to send, and whether the key is consumed. GNOME Files' keys where they
 /// exist (Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N), plus vim
@@ -1003,7 +989,7 @@ impl App {
             .nav
             .path
             .iter()
-            .position(|d| path_vanished(d))
+            .position(|d| crate::util::path_vanished(d))
             .unwrap_or(self.nav.path.len())
             .max(1);
         if keep >= self.nav.path.len() {
@@ -1034,7 +1020,7 @@ impl App {
         // before the collapse drops the columns beyond `keep`, so it still exists).
         self.columns.send(keep - 1, ColumnInput::Deselect);
         // The acted-on selection pointed into the vanished subtree — drop what's gone.
-        self.selection.borrow_mut().retain(|p| !path_vanished(p));
+        self.selection.borrow_mut().retain(|p| !crate::util::path_vanished(p));
         self.update_action_bar();
 
         self.collapse_to(keep);
