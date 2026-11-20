@@ -1406,65 +1406,83 @@ impl FactoryComponent for Column {
             // Root and handle are captured weakly: the controllers live on the handle
             // inside the root, so strong captures would keep a closed column alive.
             //
-            // Resizing starts only once the pointer has moved past the drag threshold.
-            // Every press begins a drag, so without it the slightest wobble during a
-            // double-click's second press set the width back to the pointer — undoing
-            // the fit the press had just made.
+            // Two guards keep a double-click's fit from being undone by the drag that
+            // every press also starts. Resizing begins only once the pointer has moved
+            // past the drag threshold, measured in the root's frame: when the fit moves
+            // the handle out from under a still pointer, GTK reports a motion whose
+            // handle-relative offset is the whole jump (660 px in one log). And the
+            // press that fits disarms the drag until its release: the columns pane may
+            // scroll to keep the widened column in view, which moves the root too.
+            let pointer_x = |g: &gtk::GestureDrag, root: &gtk::Box, x: f64| {
+                let handle = g.widget()?;
+                let p = gtk::graphene::Point::new(x as f32, 0.0);
+                handle.compute_point(root, &p).map(|p| f64::from(p.x()))
+            };
+            // Pointer x in the root's frame at the press; `None` while disarmed.
+            let start = Rc::new(Cell::new(None::<f64>));
+            let dragging = Rc::new(Cell::new(false));
+            let fitted = Rc::new(Cell::new(false));
             let drag = gtk::GestureDrag::new();
             {
-                let dragging = Rc::new(Cell::new(false));
-                let d = dragging.clone();
-                drag.connect_drag_begin(move |_, _, _| d.set(false));
-                let root = root.downgrade();
-                drag.connect_drag_update(move |g, dx, dy| {
-                    let (Some(root), Some(handle)) = (root.upgrade(), g.widget()) else {
+                let (root, start, dragging) = (root.downgrade(), start.clone(), dragging.clone());
+                drag.connect_drag_begin(move |g, x, _| {
+                    dragging.set(false);
+                    start.set(root.upgrade().and_then(|root| pointer_x(g, &root, x)));
+                });
+            }
+            {
+                let fitted = fitted.clone();
+                drag.connect_drag_end(move |_, _, _| fitted.set(false));
+            }
+            {
+                let fitted = fitted.clone();
+                drag.connect_cancel(move |_, _| fitted.set(false));
+            }
+            {
+                let (root, fitted) = (root.downgrade(), fitted.clone());
+                drag.connect_drag_update(move |g, _, dy| {
+                    let Some(root) = root.upgrade() else {
                         return;
                     };
+                    let (Some(from), Some((x, _))) = (start.get(), g.point(None)) else {
+                        return;
+                    };
+                    let Some(x) = pointer_x(g, &root, x) else {
+                        return;
+                    };
+                    if fitted.get() {
+                        return;
+                    }
                     if !dragging.get() {
-                        let threshold = handle.settings().gtk_dnd_drag_threshold().max(1) as f64;
-                        if dx.hypot(dy) < threshold {
+                        let threshold = root.settings().gtk_dnd_drag_threshold().max(1) as f64;
+                        if (x - from).hypot(dy) < threshold {
                             return;
                         }
                         dragging.set(true);
+                        tracing::debug!(moved = x - from, dy, threshold, "column resize: drag started");
                     }
-                    if let Some((x, _)) = g.point(None) {
-                        let p = gtk::graphene::Point::new(x as f32, 0.0);
-                        if let Some(rp) = handle.compute_point(&root, &p) {
-                            root.set_width_request((rp.x() as i32).clamp(MIN_WIDTH, MAX_WIDTH));
-                        }
-                    }
+                    root.set_width_request((x as i32).clamp(MIN_WIDTH, MAX_WIDTH));
                 });
             }
             widgets.resize_handle.add_controller(drag);
 
-            // Double-click → fit the widest *realised* row. The name labels ellipsize,
-            // so their natural width collapses to almost nothing — which made a naive
-            // `list_view.measure()` fit far too narrow ("snaps back"). Measure with
-            // ellipsis off: disable it on every realised label, take the list's natural
-            // width (now the full filename widths, incl. icon + insets), then restore.
-            // Synchronous, so no intermediate frame flashes.
+            // Double-click → fit the widest *realised* row: the list's natural width
+            // (a label's natural width is its full text even while it ellipsizes),
+            // plus the column's own chrome beside the list (the handle and its rule).
             let click = gtk::GestureClick::new();
             let root = root.downgrade();
             let list_view = widgets.list_view.downgrade();
-            let rows = self.rows.clone();
             click.connect_pressed(move |_, n, _, _| {
                 let (Some(root), Some(list_view)) = (root.upgrade(), list_view.upgrade()) else {
                     return;
                 };
                 if n == 2 {
-                    let labels: Vec<gtk::Label> = rows
-                        .borrow()
-                        .iter()
-                        .filter_map(|r| row_name_label(&r.row))
-                        .collect();
-                    for l in &labels {
-                        l.set_ellipsize(pango::EllipsizeMode::None);
-                    }
+                    fitted.set(true);
                     let natural = list_view.measure(gtk::Orientation::Horizontal, -1).1;
-                    for l in &labels {
-                        l.set_ellipsize(pango::EllipsizeMode::Middle);
-                    }
-                    root.set_width_request(natural.clamp(MIN_WIDTH, MAX_WIDTH));
+                    let chrome = (root.width() - list_view.width()).max(0);
+                    let width = (natural + chrome).clamp(MIN_WIDTH, MAX_WIDTH);
+                    tracing::debug!(natural, chrome, from = root.width(), to = width, "column resize: fit");
+                    root.set_width_request(width);
                 }
             });
             widgets.resize_handle.add_controller(click);
@@ -2134,14 +2152,6 @@ fn row_widgets(row: &gtk::Box) -> Option<RowWidgets> {
 /// layout assumption stays in one place.
 fn name_stack(row: &gtk::Box) -> Option<gtk::Stack> {
     row_widgets(row).map(|w| w.name_stack)
-}
-
-/// The name *label* of a row (the stack's "view" child) — used by double-click-to-fit
-/// to measure filenames with ellipsis off.
-fn row_name_label(row: &gtk::Box) -> Option<gtk::Label> {
-    name_stack(row)?
-        .child_by_name("view")
-        .and_downcast::<gtk::Label>()
 }
 
 /// The name an inline rename commits, or `None` when there is nothing to do.

@@ -5,6 +5,27 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Double-click-to-fit, second pass: the drag measured from the moved handle
+
+The first fix (below) didn't hold on Wolfgang's machine (niri, scale 1.5, trackpad): each
+double-click left the column a few pixels narrower. A debug log from his session showed it: in
+Downloads (a 248-character name) the fit measured 1744 px and set 900 (the cap); about 35 ms later,
+with no real movement, `drag-update` reported an offset of −660 px, the threshold passed, and the
+width went back to the pointer: 240 → 218 → 204 → 188 over three double-clicks. When the fit moves
+the handle out from under a still pointer, GTK reports the pointer against the handle's new
+position, so the handle-relative offset is the whole jump. The headless test missed it because
+injected Broadway events stop reaching the gesture once the pointer leaves the handle.
+
+- **Now:** the threshold is measured in the column root's frame (its left edge stays put), and the
+  press that fits disarms the drag until release, since the pane may scroll to show the widened
+  column and move the root too.
+- **The fit adds the column's chrome** (handle and rule, 6 px), so the widest name isn't still
+  ellipsized by those pixels.
+- **Ellipsis toggling removed:** a label's natural width is its full text while ellipsized
+  (measured on Broadway, GTK 4.24.1: 127/150/174/1911/248 px with and without, in Downloads and its
+  parents). The old comment's "naive measure fits far too narrow" was most likely this same
+  snap-back, misread.
+
 ## 2026-11-20 — Double-click-to-fit: the fit was undone by the drag, and floored by the rename entry
 
 Wolfgang reported that a double-click on a column divider made it jump out and back instead of

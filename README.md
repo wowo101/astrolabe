@@ -58,8 +58,8 @@ porting Pantheon's Vala/GTK3.
   only thing that changes a column's width is the user — **drag** the thin handle on its right edge
   (which carries the inter-column separator; once the pointer passes the system drag threshold, the
   drag tracks it 1:1, referenced to the column's fixed left edge), or **double-click** it to fit the
-  widest visible filename (measured with ellipsis off, and with the hidden rename entry left out of
-  each row's width). The stack
+  widest visible filename, up to 900 px (the list's natural width plus the handle; the hidden rename
+  entry is left out of each row's width). The stack
   scrolls horizontally to keep the active edge visible rather than shrinking columns to fit.
 
 **Favourites:** a narrow icon-only **rail to the left of the browser** (the `console`
