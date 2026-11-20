@@ -98,6 +98,19 @@ pub struct App {
     clipboard: RefCell<Vec<PathBuf>>,
     #[cfg(feature = "console")]
     clip_mode: Cell<ClipMode>,
+    /// The content Copy/Cut put on the system clipboard, while it is still there
+    /// (compared with `Clipboard::content()` to tell our claim from another's).
+    #[cfg(feature = "console")]
+    clip_provider: RefCell<Option<gtk::gdk::ContentProvider>>,
+    /// When the held set was read from another app's clipboard (a paste), the
+    /// mode and URIs read — so a re-announced clipboard can be compared with it,
+    /// and a cut can clear that app's clipboard once the move succeeds.
+    #[cfg(feature = "console")]
+    clip_foreign: RefCell<Option<(ClipMode, Vec<String>)>>,
+    /// Whether the system clipboard (not ours) offers files, which enables Paste
+    /// with nothing held.
+    #[cfg(feature = "console")]
+    clip_offers_files: Cell<bool>,
     /// Reversible actions performed this session (newest last); `ActionUndo` pops the
     /// top, runs its inverse, and moves it to `redo_stack`. Global, not per-directory:
     /// undo is "reverse my last action, wherever I am" (a *temporal* axis), unlike the
@@ -150,8 +163,8 @@ pub struct App {
     show_hidden_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column's sorter — one switch re-sorts them all.
     sort_mode: Rc<Cell<SortMode>>,
-    /// Shared with every column: whether a copy/move set is held (the context
-    /// menu shows Paste only when it is).
+    /// Shared with every column: whether Paste has something to paste – a held set,
+    /// or files on the system clipboard (the context menu shows Paste only then).
     clipboard_held: Rc<Cell<bool>>,
     /// Treemap "insight" view: a third, co-visible pane below the browser.
     #[cfg(feature = "treemap")]
@@ -329,9 +342,24 @@ pub enum AppMsg {
     /// Remove the favourite for `path` from the rail (its right-click menu).
     #[cfg(feature = "console")]
     RemoveFavourite(PathBuf),
-    /// Cancel a held copy/move set (Escape) — clears the clipboard + cut dimming.
+    /// Cancel a held copy/move set (Escape) — clears it, the cut dimming and our claim
+    /// on the system clipboard.
     #[cfg(feature = "console")]
     ClipboardCancel,
+    /// The system clipboard changed owner or content (its `changed` signal).
+    #[cfg(feature = "console")]
+    ClipboardChanged,
+    /// Another app's clipboard was read for a paste into `dest`: its mode and
+    /// URIs, or why it couldn't be read.
+    #[cfg(feature = "console")]
+    ClipboardRead {
+        dest: PathBuf,
+        files: Result<(ClipMode, Vec<String>), String>,
+    },
+    /// A re-announced clipboard no longer holds the set read from it earlier
+    /// (`uris`), so that mirrored set is dropped.
+    #[cfg(feature = "console")]
+    ClipboardMirrorStale(Vec<String>),
     /// A column's empty space was clicked — deselect it and collapse its children.
     ColumnDeselected { index: usize },
     /// A chunk of run `run`'s output (streamed live).
@@ -848,9 +876,11 @@ impl App {
             button.set_sensitive(has_selection);
         }
         let held = self.clipboard.borrow().len();
-        self.clipboard_held.set(held > 0); // gates the context menu's Paste item
+        // Paste works on a held set, or on files another app put on the clipboard.
+        let can_paste = held > 0 || self.clip_offers_files.get();
+        self.clipboard_held.set(can_paste); // gates the context menu's Paste item
         if let Some(b) = &self.buttons.paste {
-            b.set_sensitive(held > 0);
+            b.set_sensitive(can_paste);
         }
         if let Some(l) = &self.buttons.clip_label {
             if held > 0 {
@@ -939,11 +969,38 @@ impl App {
         self.broadcast(ColumnInput::SetCut(paths));
     }
 
-    /// Hold a set for copy/move — the single place clipboard state is set, so the
-    /// derived `clipboard_held` flag and the cut dimming can't drift. A cut dims
-    /// its rows until paste/cancel; a copy leaves them as is.
+    /// The display's system clipboard (shared with every other app).
+    #[cfg(feature = "console")]
+    fn system_clipboard(&self) -> gtk::gdk::Clipboard {
+        self.console.widget.clipboard()
+    }
+
+    /// Hold a set for copy/move (Copy/Cut) and publish it on the system clipboard
+    /// in the formats other file managers read, so it can be pasted there too.
     #[cfg(feature = "console")]
     fn hold_clipboard(&self, paths: Vec<PathBuf>, mode: ClipMode) {
+        let provider = crate::clipboard::clipboard_content(&paths, mode);
+        match self.system_clipboard().set_content(Some(&provider)) {
+            Ok(()) => *self.clip_provider.borrow_mut() = Some(provider),
+            Err(e) => tracing::warn!("couldn't put the set on the clipboard: {e}"),
+        }
+        *self.clip_foreign.borrow_mut() = None;
+        self.set_held(paths, mode);
+    }
+
+    /// Hold a set read from another app's clipboard (`uris`, in `mode`) for the
+    /// paste it was read for, without claiming the clipboard.
+    #[cfg(feature = "console")]
+    fn mirror_clipboard(&self, paths: Vec<PathBuf>, mode: ClipMode, uris: Vec<String>) {
+        *self.clip_foreign.borrow_mut() = Some((mode, uris));
+        self.set_held(paths, mode);
+    }
+
+    /// The single place the held set is stored, so the derived `clipboard_held`
+    /// flag and the cut dimming can't drift. A cut dims its rows until paste or
+    /// cancel; a copy leaves them as is.
+    #[cfg(feature = "console")]
+    fn set_held(&self, paths: Vec<PathBuf>, mode: ClipMode) {
         self.clip_mode.set(mode);
         let dim = if mode == ClipMode::Move {
             paths.clone()
@@ -955,12 +1012,78 @@ impl App {
         self.update_action_bar();
     }
 
-    /// Release the held set (paste-success or cancel) — the single clear path.
+    /// Forget the held set without touching the system clipboard.
     #[cfg(feature = "console")]
-    fn clear_clipboard(&self) {
+    fn drop_held(&self) {
         self.clipboard.borrow_mut().clear();
+        *self.clip_foreign.borrow_mut() = None;
         self.broadcast_cut(Vec::new());
         self.update_action_bar();
+    }
+
+    /// Release the held set (paste-success or cancel) — the single clear path. Our
+    /// own claim on the system clipboard goes with it, so a cancelled cut is no
+    /// longer offered as a cut. `moved` (a cut's move succeeded) also empties
+    /// another app's clipboard the set was read from, if it still holds that set:
+    /// the files have left the places it names.
+    #[cfg(feature = "console")]
+    fn clear_clipboard(&self, moved: bool) {
+        let cb = self.system_clipboard();
+        let ours = self.clip_provider.borrow_mut().take();
+        if ours.is_some() && cb.content() == ours {
+            let _ = cb.set_content(None::<&gtk::gdk::ContentProvider>);
+        }
+        let foreign = self.clip_foreign.borrow().clone();
+        if let (true, Some(read)) = (moved, foreign) {
+            glib::spawn_future_local(async move {
+                if matches!(crate::clipboard::read_files(&cb).await, Ok(now) if now == read) {
+                    let _ = cb.set_content(None::<&gtk::gdk::ContentProvider>);
+                }
+            });
+        }
+        self.drop_held();
+    }
+
+    /// The system clipboard changed: track whether it offers files to paste, and
+    /// drop a held set it no longer carries — ours once another app (or window)
+    /// takes the clipboard, or one read from another app once its content differs
+    /// (Wayland re-announces an unchanged clipboard on focus, so that is checked by
+    /// reading it again).
+    #[cfg(feature = "console")]
+    fn clipboard_changed(&self, sender: &ComponentSender<Self>) {
+        let cb = self.system_clipboard();
+        let content = cb.content();
+        let ours = content.is_some() && *self.clip_provider.borrow() == content;
+        let offers = !ours && crate::clipboard::offers_files(&cb.formats().mime_types());
+        self.clip_offers_files.set(offers);
+        if !ours {
+            let published = self.clip_provider.borrow_mut().take();
+            let foreign = self.clip_foreign.borrow().clone();
+            if published.is_some() || (foreign.is_some() && !offers) {
+                self.drop_held();
+            } else if let Some(read) = foreign {
+                let input = sender.input_sender().clone();
+                glib::spawn_future_local(async move {
+                    let now = crate::clipboard::read_files(&cb).await;
+                    if !matches!(now, Ok(now) if now == read) {
+                        let _ = input.send(AppMsg::ClipboardMirrorStale(read.1));
+                    }
+                });
+            }
+        }
+        self.update_action_bar();
+    }
+
+    /// Paste another app's files: read the clipboard asynchronously, then paste
+    /// what it holds into `dest` (`ClipboardRead`).
+    #[cfg(feature = "console")]
+    fn paste_from_system(&self, dest: PathBuf, sender: &ComponentSender<Self>) {
+        let cb = self.system_clipboard();
+        let input = sender.input_sender().clone();
+        glib::spawn_future_local(async move {
+            let files = crate::clipboard::read_files(&cb).await;
+            let _ = input.send(AppMsg::ClipboardRead { dest, files });
+        });
     }
 
     /// Ask before overwriting: a modal Replace/Cancel dialog listing the conflicts.
@@ -1278,6 +1401,9 @@ impl App {
     fn paste_into(&self, dest: &Path, confirmed: bool, sender: &ComponentSender<Self>) {
         let held = self.clipboard.borrow().clone();
         if held.is_empty() {
+            if confirmed {
+                self.refuse("paste: the clipboard changed meanwhile; nothing was pasted");
+            }
             return;
         }
         let mode = self.clip_mode.get();
@@ -1533,6 +1659,12 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             clip_mode: Cell::new(ClipMode::Copy),
             #[cfg(feature = "console")]
+            clip_provider: RefCell::new(None),
+            #[cfg(feature = "console")]
+            clip_foreign: RefCell::new(None),
+            #[cfg(feature = "console")]
+            clip_offers_files: Cell::new(false),
+            #[cfg(feature = "console")]
             #[cfg(feature = "console")]
             undo_stack: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
@@ -1767,6 +1899,18 @@ impl SimpleComponent for App {
                 paste: Some(paste),
                 clip_label: Some(clip_label),
             };
+        }
+
+        // Follow the system clipboard: Paste is enabled while it offers files,
+        // and a held set it no longer carries is dropped. Read once now for the
+        // clipboard as it stands at startup.
+        #[cfg(feature = "console")]
+        {
+            let input = sender.input_sender().clone();
+            model.system_clipboard().connect_changed(move |_| {
+                let _ = input.send(AppMsg::ClipboardChanged);
+            });
+            sender.input(AppMsg::ClipboardChanged);
         }
 
         // Treemap insight view: a third, co-visible pane below the browser in a
@@ -2504,11 +2648,49 @@ impl SimpleComponent for App {
                 self.transfer(&srcs, &dest, mode, false, proceed, &sender);
             }
 
-            // Cancel a held set (Escape): clear the clipboard and the cut dimming.
+            // Cancel a held set (Escape): clear it, the cut dimming and our claim on
+            // the system clipboard (a set read from another app leaves its clipboard be).
             #[cfg(feature = "console")]
             AppMsg::ClipboardCancel => {
                 if !self.clipboard.borrow().is_empty() {
-                    self.clear_clipboard();
+                    self.clear_clipboard(false);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ClipboardChanged => self.clipboard_changed(&sender),
+
+            // Another app's clipboard was read for a paste: hold what it named (so
+            // the overwrite dialog, undo and the release-on-move rule work as for
+            // our own set) and paste it. A Copy/Cut made while reading wins.
+            #[cfg(feature = "console")]
+            AppMsg::ClipboardRead { dest, files } => {
+                if self.clipboard.borrow().is_empty() {
+                    let read = files.and_then(|(mode, uris)| {
+                        crate::clipboard::local_paths(&uris).map(|paths| (mode, uris, paths))
+                    });
+                    match read {
+                        Ok((_, _, paths)) if paths.is_empty() => {
+                            self.refuse("paste: the clipboard holds no files")
+                        }
+                        Ok((mode, uris, paths)) => {
+                            self.mirror_clipboard(paths, mode, uris);
+                            self.paste_into(&dest, false, &sender);
+                        }
+                        Err(why) => self.refuse(&format!("paste: {why}")),
+                    }
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ClipboardMirrorStale(uris) => {
+                let stale = self
+                    .clip_foreign
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(_, read)| *read == uris);
+                if stale {
+                    self.drop_held();
                 }
             }
 
@@ -2521,14 +2703,20 @@ impl SimpleComponent for App {
             }
 
             // Drop the held set into a directory (the given one, or the current/
-            // deepest), as a real `cp -r`/`mv` (P8). A move empties the clipboard
-            // *on success* (deferred to CommandDone, so a failed move keeps the held
-            // set); a copy keeps it, so the set can be pasted into several places.
+            // deepest), as a real `cp -r`/`mv` (P8). With nothing held, files another
+            // app put on the system clipboard are read and pasted instead. A move
+            // empties the clipboard *on success* (deferred to CommandDone, so a failed
+            // move keeps the held set); a copy keeps it, so the set can be pasted into
+            // several places.
             #[cfg(feature = "console")]
             AppMsg::ActionPaste(target) => {
                 let dest = target.or_else(|| self.nav.deepest());
                 if let Some(dest) = dest {
-                    self.paste_into(&dest, false, &sender);
+                    if self.clipboard.borrow().is_empty() && self.clip_offers_files.get() {
+                        self.paste_from_system(dest, &sender);
+                    } else {
+                        self.paste_into(&dest, false, &sender);
+                    }
                 }
             }
 
@@ -2802,7 +2990,7 @@ impl SimpleComponent for App {
                 self.prune_missing();
                 // A move-paste releases its held set only once the move succeeded.
                 if release_clipboard && success {
-                    self.clear_clipboard();
+                    self.clear_clipboard(true);
                 }
                 // Record the result on the undo/redo stacks. An entry moves between
                 // stacks only when its command succeeded; on failure it returns to the

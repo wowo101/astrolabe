@@ -6,6 +6,8 @@
 #[cfg(feature = "console")]
 mod actions;
 mod app;
+#[cfg(feature = "console")]
+mod clipboard;
 mod column;
 #[cfg(feature = "console")]
 mod complete;

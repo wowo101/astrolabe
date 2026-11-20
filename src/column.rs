@@ -97,8 +97,8 @@ pub enum SortMode {
 pub struct ColumnInit {
     pub dir: gio::File,
     pub show_hidden: Rc<Cell<bool>>,
-    /// Shared with the app: whether a copy/move set is held (gates the context
-    /// menu's Paste item).
+    /// Shared with the app: whether Paste has something to paste – a held set, or
+    /// files on the system clipboard (gates the context menu's Paste item).
     pub clipboard_held: Rc<Cell<bool>>,
     /// Shared search hits (badges + match highlight); empty when no search.
     pub search: SharedSearch,
@@ -165,7 +165,7 @@ pub struct Column {
     /// A path to start renaming as soon as its row binds — set after creating a
     /// folder (the row appears asynchronously via the file monitor).
     pending_rename: Rc<RefCell<Option<PathBuf>>>,
-    /// Shared flag: whether a copy/move set is held (gates the menu's Paste).
+    /// Shared flag: whether Paste has something to paste (gates the menu's Paste).
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
     clipboard_held: Rc<Cell<bool>>,
     /// Pending "single-click on a selected file → rename" timer, cancelled if a
