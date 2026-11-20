@@ -344,6 +344,9 @@ pub enum AppMsg {
     /// Stop running command `run` (its stop button in the transcript).
     #[cfg(feature = "console")]
     StopCommand(u64),
+    /// A long copy/move's progress: `done` of `total` bytes so far.
+    #[cfg(feature = "console")]
+    Progress { run: u64, done: u64, total: u64 },
     /// Undo the last reversible action (action bar / Ctrl+Z in the browser): pop the
     /// undo stack and run its inverse.
     #[cfg(feature = "console")]
@@ -568,6 +571,37 @@ fn window_shortcut(
         Key::r | Key::R if ctrl => Some(AppMsg::Reload),
         _ => None,
     }
+}
+
+/// While run `run` copies or moves `pairs`, report the targets' size against the
+/// sources' about once a second, starting after a second (so quick transfers show
+/// no bar). Sizes are walked off the main thread; a tick is skipped while the last
+/// walk is still going. Stops when the process exits.
+#[cfg(feature = "console")]
+fn watch_progress(
+    run: u64,
+    pairs: Vec<(PathBuf, PathBuf)>,
+    proc: gio::Subprocess,
+    input: relm4::Sender<AppMsg>,
+) {
+    let (srcs, targets): (Vec<PathBuf>, Vec<PathBuf>) = pairs.into_iter().unzip();
+    glib::spawn_future_local(async move {
+        let size_of = |paths: Vec<PathBuf>| {
+            gio::spawn_blocking(move || paths.iter().map(|p| tree_size(p)).sum::<u64>())
+        };
+        let total = size_of(srcs).await.unwrap_or(0);
+        loop {
+            glib::timeout_future(std::time::Duration::from_secs(1)).await;
+            if proc.has_exited() {
+                break;
+            }
+            let done = size_of(targets.clone()).await.unwrap_or(0);
+            if proc.has_exited() {
+                break;
+            }
+            let _ = input.send(AppMsg::Progress { run, done, total });
+        }
+    });
 }
 
 /// The chain of directories from `root` down to `target` (or just `[target]`
@@ -3185,6 +3219,11 @@ impl SimpleComponent for App {
                     }
                 };
                 self.running.borrow_mut().insert(run_id, proc.clone());
+                if let Some(UndoCommit::Action(r) | UndoCommit::Redo(r)) = &commit {
+                    if !r.progress.is_empty() {
+                        watch_progress(run_id, r.progress.clone(), proc.clone(), sender.input_sender().clone());
+                    }
+                }
                 let input = sender.input_sender().clone();
                 if is_search {
                     // Read stdout (→ results) and stderr (→ transcript) at the same
@@ -3258,6 +3297,14 @@ impl SimpleComponent for App {
             AppMsg::StopCommand(run) => {
                 if let Some(proc) = self.running.borrow().get(&run) {
                     stop_process_group(proc);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::Progress { run, done, total } => {
+                if self.running.borrow().contains_key(&run) {
+                    self.reveal_history();
+                    self.console.set_progress(run, done, total);
                 }
             }
 

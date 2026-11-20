@@ -32,6 +32,9 @@ pub(crate) struct Reversible {
     /// The overwrite check for **redoing** (the paths `forward` creates), so a redo
     /// re-decides against the *current* filesystem instead of replaying blindly.
     pub redo_check: OverwriteCheck,
+    /// Source → target pairs whose growth shows the action's progress while it runs
+    /// (copies and moves); empty for actions that finish at once.
+    pub progress: Vec<(PathBuf, PathBuf)>,
     /// The overwrite check for **undoing** (the paths `inverse` creates) — the
     /// symmetric guard, so an undo (an `mv` back) can't silently clobber either.
     pub undo_check: OverwriteCheck,
@@ -51,7 +54,15 @@ impl Reversible {
             write_dirs,
             redo_check,
             undo_check,
+            progress: Vec::new(),
         }
+    }
+
+    /// Show progress while this runs, measured as the targets' size against the
+    /// sources'.
+    pub(crate) fn watching(mut self, pairs: Vec<(PathBuf, PathBuf)>) -> Self {
+        self.progress = pairs;
+        self
     }
 
     /// Call right before the forward (or a redo) runs: remember which trash entries
@@ -428,7 +439,8 @@ impl Transfer {
             // appeared there after the original run.
             OverwriteCheck::Targets(targets),
             undo_check,
-        ))
+        )
+        .watching(self.pairs.clone()))
     }
 }
 
@@ -506,6 +518,31 @@ pub(crate) fn restore_from_trash(items: &[PathBuf]) -> Result<Reversible, String
         OverwriteCheck::Targets(origins),
         OverwriteCheck::Skip,
     ))
+}
+
+/// The apparent size of `path` and everything under it (symlinks not followed;
+/// unreadable entries count as 0). For progress, where it's compared with itself.
+pub(crate) fn tree_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let mut total = 0;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
 }
 
 /// Archive suffixes bsdtar can extract, longest first so `.tar.gz` wins over `.gz`.
@@ -1051,6 +1088,18 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).ok();
         assert!(restored && gone);
+    }
+
+    #[test]
+    fn tree_size_sums_files_below() {
+        let dir = scratch("treesize");
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/x"), [0u8; 10]).unwrap();
+        std::fs::write(dir.join("a/b/y"), [0u8; 5]).unwrap();
+        assert_eq!(tree_size(&dir.join("a")), 15);
+        assert_eq!(tree_size(&dir.join("a/x")), 10);
+        assert_eq!(tree_size(&dir.join("missing")), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

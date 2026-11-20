@@ -5,6 +5,16 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Progress for long copies and moves
+
+The transfer stays a plain `cp -r -T` / `mv -T` command (P8), so progress is measured from the
+outside: the sources' total size once, then the targets' size about once a second, walked off the
+main thread (a tick is skipped while the previous walk runs). No bar for the first second, so quick
+transfers show nothing. Considered: copying in-process with `g_file_copy` progress callbacks —
+exact, but it would make the transfer stop being a command the log can show and teach. `rsync
+--info=progress2` was the other option; it isn't installed everywhere and changes the command's
+semantics (merging) — the very thing `-T` exists to prevent.
+
 ## 2026-11-20 — Devices in the favourites rail
 
 GIO's volume monitor (backed by gvfs' udisks2 monitor here) supplies the list; a mount shows if it

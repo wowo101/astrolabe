@@ -593,8 +593,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Trash view** with Restore and Empty Trash (Phase 6 list).
 - [x] **Devices** in the rail (below the favourites; see Favourites).
 - [x] **Extract archives** (Extract Here, above).
-- [ ] **Properties & permissions**, **progress** for long transfers (Stop already cancels them),
-      **thumbnails**.
+- [x] **Progress** for long copies and moves: after a second, a bar under the command in the log
+      shows bytes copied of the total (targets' size against the sources', walked off the main
+      thread about once a second); Stop cancels.
+- [ ] **Properties & permissions**, **thumbnails**.
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**

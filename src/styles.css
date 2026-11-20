@@ -436,3 +436,9 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
 .favourite.unmounted {
     opacity: 0.35;
 }
+
+/* A long copy/move's progress under its command in the log. */
+.console-progress {
+    margin: 2px 0 4px 18px;
+    font-size: 0.85em;
+}

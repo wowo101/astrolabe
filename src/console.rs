@@ -42,6 +42,8 @@ struct RunBlock {
     acc: String,
     /// Strips escape sequences across chunk boundaries.
     ansi: AnsiStripper,
+    /// Progress of a long copy or move, under the command (created on first report).
+    progress: Option<gtk::ProgressBar>,
     /// Whether the head of the output was dropped to stay under `OUTPUT_CAP`.
     trimmed: bool,
     /// A redraw is already scheduled.
@@ -471,6 +473,7 @@ impl Console {
                         stop,
                         acc: String::new(),
                         ansi: AnsiStripper::default(),
+                        progress: None,
                         trimmed: false,
                         pending: false,
                     },
@@ -517,6 +520,30 @@ impl Console {
         });
     }
 
+    /// Show run `id`'s progress: `done` of `total` bytes, as a bar with the figures.
+    pub fn set_progress(&self, id: u64, done: u64, total: u64) {
+        let mut runs = self.runs.borrow_mut();
+        let Some(b) = runs.get_mut(&id) else {
+            return;
+        };
+        let bar = b.progress.get_or_insert_with(|| {
+            let bar = gtk::ProgressBar::new();
+            bar.set_show_text(true);
+            bar.add_css_class("console-progress");
+            if let Some(parent) = b.label.parent().and_downcast::<gtk::Box>() {
+                parent.insert_child_after(&bar, Some(&b.label));
+            }
+            bar
+        });
+        let fraction = if total == 0 { 0.0 } else { (done as f64 / total as f64).min(1.0) };
+        bar.set_fraction(fraction);
+        bar.set_text(Some(&format!(
+            "{} of {}",
+            crate::util::format_size(done.min(total)),
+            crate::util::format_size(total)
+        )));
+    }
+
     /// Run `id` finished: draw its final output (or drop the block if it printed
     /// nothing) and hide its stop button.
     pub fn finish_output(&self, id: u64) {
@@ -526,6 +553,11 @@ impl Console {
         let tail = b.ansi.finish();
         append_capped(&mut b.acc, &tail, OUTPUT_CAP);
         b.stop.set_visible(false);
+        if let Some(bar) = b.progress.take() {
+            if let Some(parent) = bar.parent().and_downcast::<gtk::Box>() {
+                parent.remove(&bar);
+            }
+        }
         if b.acc.trim().is_empty() {
             if let Some(parent) = b.label.parent().and_downcast::<gtk::Box>() {
                 parent.remove(&b.label);
