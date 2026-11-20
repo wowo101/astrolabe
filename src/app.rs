@@ -1922,10 +1922,6 @@ impl SimpleComponent for App {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        // Force the whole app dark for a cohesive surface (and to avoid dark-theme
-        // text on our dark panes under a light system theme).
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-
         // Slightly translucent window. Backdrop *blur* needs a compositor protocol
         // GTK/niri don't expose, so we keep it nearly opaque (95%) instead, which
         // is the agreed fallback — just a hint of the desktop behind.

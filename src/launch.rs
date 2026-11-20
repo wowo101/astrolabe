@@ -202,8 +202,9 @@ impl Windows {
 /// Build the application and run it; returns the process exit code.
 pub fn run() -> glib::ExitCode {
     // relm4's global application, so `relm4::main_application()` is this one. An
-    // `adw::Application`: it wires up the `StyleManager` (`App::init` forces dark)
-    // and lets the system accent colour flow into `@accent_color`.
+    // `adw::Application`: its `StyleManager` follows the desktop's light/dark
+    // preference live (see theme.rs) and lets the system accent colour flow into
+    // `@accent_color`.
     let app = relm4::main_adw_application();
     app.set_application_id(Some(APP_ID));
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;

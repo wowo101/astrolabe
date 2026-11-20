@@ -5,6 +5,36 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Light mode: follow the system's colour scheme
+
+Wolfgang asked for a light mode that switches with the system. The app forced dark from its first
+libadwaita commit, to keep text readable on panes styled for dark. The stylesheet had since moved
+to named colours and `currentColor`, so dropping `ForceDark` was enough for the chrome;
+`StyleManager`'s default scheme follows the settings portal live.
+
+- **Fixed colours audited** (grep for hex and `rgba` in `src/`): GtkSourceView schemes (preview,
+  console input and transcript), powerline markup (clock, separators, git state, runtime colours),
+  Markdown quote and link tags. Each now has a light and a dark value in `theme.rs`. Light values
+  are set by contrast against the powerline's ground as rendered in light (`#dbdbdc`): 4.5–5.6:1.
+  A first set chosen against the window background (`#fafafb`) fell to 3.5:1 on that ground, so it
+  was darkened. The separator stays faint in both. Python's yellow (1.3:1 on light) became Python's
+  blue.
+- **Left alone:** the search-match tag, the "Copied" toast and the treemap's labels set both
+  foreground and background, so they read on either scheme; the treemap picks its ink by cell
+  luminance already; the completion ghost (`#888a85`) is mid-grey on purpose.
+- **Live switching:** source buffers and Markdown tags subscribe to `StyleManager`'s `dark`
+  notification through `theme::follow`, which holds the object weakly and disconnects when it is
+  finalised, since the console makes one buffer per command. The powerline re-composes its markup
+  each second and only touches the label on change, so it picks up a switch within a second with no
+  subscription.
+- **Checked on Broadway** with a throwaway build that rendered the window to PNG, started light
+  (`ADW_DEBUG_COLOR_SCHEME=prefer-light`), then flipped `StyleManager` to dark and back: chrome,
+  columns, rail, powerline and the preview's highlighting all followed both ways. Not seen: the
+  rendered-Markdown tags, the treemap and the console transcript in light, and a switch driven by
+  the real desktop setting (the portal path).
+
+---
+
 ## 2026-11-20 — Thumbnails and the properties dialog (merged branch)
 
 Built in a worktree (each feature reviewed independently there), merged here.

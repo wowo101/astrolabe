@@ -629,8 +629,8 @@ fn entry_label(text: &str) -> gtk::Label {
         .build()
 }
 
-/// A `GtkSourceView` buffer set up for shell highlighting (language + the app's
-/// dark scheme). Shared by the input and the transcript command entries.
+/// A `GtkSourceView` buffer set up for shell highlighting (language + a scheme
+/// that follows the app's light or dark look). Shared by the input and the transcript command entries.
 #[cfg(feature = "syntax")]
 fn sh_buffer() -> sourceview5::Buffer {
     use sourceview5::prelude::*;
@@ -638,9 +638,7 @@ fn sh_buffer() -> sourceview5::Buffer {
     if let Some(lang) = sourceview5::LanguageManager::default().language("sh") {
         buffer.set_language(Some(&lang));
     }
-    if let Some(scheme) = crate::preview::pick_scheme() {
-        buffer.set_style_scheme(Some(&scheme));
-    }
+    crate::theme::follow_scheme(&buffer);
     buffer.set_highlight_syntax(true);
     buffer
 }

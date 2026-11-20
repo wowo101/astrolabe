@@ -238,9 +238,7 @@ impl SimpleComponent for Preview {
         #[cfg(feature = "syntax")]
         let (source_buffer, text_view) = {
             let buffer = sourceview5::Buffer::new(None);
-            if let Some(scheme) = pick_scheme() {
-                buffer.set_style_scheme(Some(&scheme));
-            }
+            crate::theme::follow_scheme(&buffer);
             let view = sourceview5::View::with_buffer(&buffer);
             view.set_editable(false);
             view.set_cursor_visible(false);
@@ -948,6 +946,23 @@ fn tag(buffer: &gtk::TextBuffer, name: &str, props: &[(&str, &dyn gtk::glib::val
         .unwrap_or_else(|| buffer.create_tag(Some(name), props).expect("create tag"))
 }
 
+/// Like [`tag`], with a foreground from the light/dark palette that follows the
+/// app's scheme for as long as the tag lives.
+fn ink_tag(
+    buffer: &gtk::TextBuffer,
+    name: &str,
+    props: &[(&str, &dyn gtk::glib::value::ToValue)],
+    pick: fn(&crate::theme::Ink) -> &'static str,
+) -> gtk::TextTag {
+    buffer.tag_table().lookup(name).unwrap_or_else(|| {
+        let tag = buffer.create_tag(Some(name), props).expect("create tag");
+        crate::theme::follow(&tag, move |tag, dark| {
+            tag.set_foreground(Some(pick(crate::theme::ink(dark))));
+        });
+        tag
+    })
+}
+
 /// A style a Markdown run carries; [`render_markdown`] maps each to a text tag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum MdStyle {
@@ -1084,8 +1099,8 @@ fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
         MdStyle::Em => tag(buffer, "md-em", &[("style", &gtk::pango::Style::Italic)]),
         MdStyle::Code => tag(buffer, "md-code", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.15)")]),
         MdStyle::CodeBlock => tag(buffer, "md-codeblock", &[("family", &"monospace"), ("background", &"rgba(127,127,127,0.10)"), ("left-margin", &24i32)]),
-        MdStyle::Quote => tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32), ("foreground", &"#9aa0a6")]),
-        MdStyle::Link => tag(buffer, "md-link", &[("foreground", &"#5aa2ff"), ("underline", &gtk::pango::Underline::Single)]),
+        MdStyle::Quote => ink_tag(buffer, "md-quote", &[("style", &gtk::pango::Style::Italic), ("left-margin", &24i32)], |ink| ink.muted),
+        MdStyle::Link => ink_tag(buffer, "md-link", &[("underline", &gtk::pango::Underline::Single)], |ink| ink.link),
     };
     for (s, styles) in markdown_runs(text) {
         let off = buffer.end_iter().offset();
@@ -1133,15 +1148,6 @@ fn shebang_lang(text: &str) -> Option<&'static str> {
         "r" | "Rscript" => "r",
         _ => return None,
     })
-}
-
-/// Pick a dark style scheme that matches the rest of the UI, with fallbacks.
-#[cfg(feature = "syntax")]
-pub(crate) fn pick_scheme() -> Option<sourceview5::StyleScheme> {
-    let manager = sourceview5::StyleSchemeManager::default();
-    ["Adwaita-dark", "classic-dark", "oblivion", "solarized-dark"]
-        .into_iter()
-        .find_map(|id| manager.scheme(id))
 }
 
 pub fn is_textual(content_type: &str) -> bool {

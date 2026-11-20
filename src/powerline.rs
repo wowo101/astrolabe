@@ -37,15 +37,16 @@ struct Runtime {
     cmd: &'static str,
     args: &'static [&'static str],
     icon: &'static str,
-    color: &'static str,
+    /// The language's colour, for dark and for light backgrounds.
+    color: (&'static str, &'static str),
 }
 
 const RUNTIMES: &[Runtime] = &[
-    Runtime { marker: "Cargo.toml", tool: "rust", cmd: "rustc", args: &["--version"], icon: "\u{e7a8}", color: "#dea584" },
-    Runtime { marker: "package.json", tool: "node", cmd: "node", args: &["--version"], icon: "\u{e718}", color: "#8cc84b" },
-    Runtime { marker: "go.mod", tool: "go", cmd: "go", args: &["version"], icon: "\u{e627}", color: "#79d4fd" },
-    Runtime { marker: "pyproject.toml", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: "#ffd43b" },
-    Runtime { marker: "requirements.txt", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: "#ffd43b" },
+    Runtime { marker: "Cargo.toml", tool: "rust", cmd: "rustc", args: &["--version"], icon: "\u{e7a8}", color: ("#dea584", "#a33a0d") },
+    Runtime { marker: "package.json", tool: "node", cmd: "node", args: &["--version"], icon: "\u{e718}", color: ("#8cc84b", "#2f6a1e") },
+    Runtime { marker: "go.mod", tool: "go", cmd: "go", args: &["version"], icon: "\u{e627}", color: ("#79d4fd", "#00687d") },
+    Runtime { marker: "pyproject.toml", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: ("#ffd43b", "#2c5e8f") },
+    Runtime { marker: "requirements.txt", tool: "python", cmd: "python3", args: &["--version"], icon: "\u{e606}", color: ("#ffd43b", "#2c5e8f") },
 ];
 
 /// The breadcrumb: its widgets, the path it shows, and what it was last built for
@@ -95,8 +96,10 @@ impl Crumbs {
 /// The right-hand group's state: fragments composed into `info`'s markup.
 #[derive(Default)]
 struct Status {
-    git: RefCell<String>,
-    runtimes: RefCell<String>,
+    /// The current repo's branch, if in a repo.
+    branch: RefCell<Option<String>>,
+    /// Detected runtimes with a known version, for the current directory.
+    runtimes: RefCell<Vec<(&'static Runtime, String)>>,
     /// Unix time of the repo's last commit (the "last change"), if in a repo.
     git_time: Cell<Option<i64>>,
     /// The repo the git fragment describes, and its last known dirty state (kept
@@ -108,13 +111,15 @@ struct Status {
     /// Bumped per probe; a subprocess result from an older probe is dropped.
     generation: Cell<u64>,
     /// The markup last set — the per-second tick only touches the label when the
-    /// text actually changed.
+    /// text (or, after a light/dark switch, its colours) actually changed.
     shown: RefCell<String>,
 }
 
 impl Status {
     fn recompose(&self, info: &gtk::Label) {
-        let markup = compose(&self.runtimes.borrow(), &self.git.borrow(), self.git_time.get());
+        let branch = self.branch.borrow();
+        let git = branch.as_deref().map(|b| (b, self.dirty.get()));
+        let markup = compose(&self.runtimes.borrow(), git, self.git_time.get(), crate::theme::is_dark());
         if *self.shown.borrow() != markup {
             info.set_markup(&markup);
             *self.shown.borrow_mut() = markup;
@@ -240,12 +245,12 @@ impl Powerline {
                     status.dirty.set(false);
                     status.git_time.set(None);
                 }
-                *status.git.borrow_mut() = git_frag(&branch, status.dirty.get());
+                *status.branch.borrow_mut() = Some(branch);
                 *status.repo.borrow_mut() = Some(repo.clone());
-                Some((repo, branch))
+                Some(repo)
             }
             None => {
-                status.git.borrow_mut().clear();
+                *status.branch.borrow_mut() = None;
                 status.git_time.set(None);
                 *status.repo.borrow_mut() = None;
                 None
@@ -254,7 +259,7 @@ impl Powerline {
 
         // Runtimes: detect by marker; show cached versions now, fetch the rest.
         let detected = detect_runtimes(&dir);
-        *status.runtimes.borrow_mut() = runtime_frag(&detected, &status.versions.borrow(), &dir);
+        *status.runtimes.borrow_mut() = known_versions(&detected, &status.versions.borrow(), &dir);
         status.recompose(&self.info);
 
         let status = status.clone();
@@ -267,7 +272,7 @@ impl Powerline {
                 let status = status.clone();
                 move || status.generation.get() == generation
             };
-            if let Some((repo, branch)) = repo {
+            if let Some(repo) = repo {
                 {
                     let (status, info, current) = (status.clone(), info.clone(), current.clone());
                     let argv = ["git", "--no-optional-locks", "status", "--porcelain"];
@@ -275,7 +280,6 @@ impl Powerline {
                         if current() {
                             let dirty = !out.trim().is_empty();
                             status.dirty.set(dirty);
-                            *status.git.borrow_mut() = git_frag(&branch, dirty);
                             status.recompose(&info);
                         }
                     });
@@ -304,7 +308,7 @@ impl Powerline {
                     status.versions.borrow_mut().insert((tool, dir.clone()), parse_version(&out));
                     if current() {
                         *status.runtimes.borrow_mut() =
-                            runtime_frag(&detected, &status.versions.borrow(), &dir);
+                            known_versions(&detected, &status.versions.borrow(), &dir);
                         status.recompose(&info);
                     }
                 });
@@ -489,30 +493,38 @@ fn rebuild_breadcrumb(
     }
 }
 
-/// Compose the right group markup: runtimes · git · clock, joined by thin seps.
+/// Compose the right group markup: runtimes · git · clock, joined by thin seps,
+/// in the light or dark palette. `git` is the branch and whether the tree is dirty.
 /// The clock shows time since the last commit when in a repo, else the wall clock.
-fn compose(runtimes: &str, git: &str, git_time: Option<i64>) -> String {
+fn compose(
+    runtimes: &[(&'static Runtime, String)],
+    git: Option<(&str, bool)>,
+    git_time: Option<i64>,
+    dark: bool,
+) -> String {
+    let ink = crate::theme::ink(dark);
+    let muted = ink.muted;
     let clock = match git_time {
         Some(ts) => {
             let now = glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(ts);
-            format!("<span foreground='#9aa0a6'>{CLOCK} {}</span>", relative(now - ts))
+            format!("<span foreground='{muted}'>{CLOCK} {}</span>", relative(now - ts))
         }
         None => {
             let now = glib::DateTime::now_local()
                 .and_then(|dt| dt.format("%H:%M"))
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            format!("<span foreground='#9aa0a6'>{CLOCK} {now}</span>")
+            format!("<span foreground='{muted}'>{CLOCK} {now}</span>")
         }
     };
 
-    let sep = format!("<span foreground='#5a5a5a'> {THIN} </span>");
-    let mut parts: Vec<&str> = Vec::new();
+    let sep = format!("<span foreground='{}'> {THIN} </span>", ink.faint);
+    let mut parts: Vec<String> = Vec::new();
     if !runtimes.is_empty() {
-        parts.push(runtimes);
+        parts.push(runtime_frag(runtimes, dark));
     }
-    if !git.is_empty() {
-        parts.push(git);
+    if let Some((branch, dirty)) = git {
+        parts.push(git_frag(branch, dirty, ink));
     }
     let mut markup = parts.join(&sep);
     if !markup.is_empty() {
@@ -538,8 +550,8 @@ fn relative(secs: i64) -> String {
     }
 }
 
-fn git_frag(branch: &str, dirty: bool) -> String {
-    let color = if dirty { "#ebcb8b" } else { "#a3be8c" };
+fn git_frag(branch: &str, dirty: bool, ink: &crate::theme::Ink) -> String {
+    let color = if dirty { ink.dirty } else { ink.clean };
     let mark = if dirty { "*" } else { "" };
     format!(
         "<span foreground='{color}'>{BRANCH} {}{mark}</span>",
@@ -547,25 +559,31 @@ fn git_frag(branch: &str, dirty: bool) -> String {
     )
 }
 
-fn runtime_frag(
-    detected: &[&'static Runtime],
-    versions: &HashMap<(&'static str, PathBuf), String>,
-    dir: &Path,
-) -> String {
-    detected
+fn runtime_frag(runtimes: &[(&'static Runtime, String)], dark: bool) -> String {
+    runtimes
         .iter()
-        .filter_map(|rt| {
-            versions.get(&(rt.tool, dir.to_path_buf())).map(|v| {
-                format!(
-                    "<span foreground='{}'>{} {}</span>",
-                    rt.color,
-                    rt.icon,
-                    glib::markup_escape_text(v)
-                )
-            })
+        .map(|(rt, v)| {
+            let color = if dark { rt.color.0 } else { rt.color.1 };
+            format!(
+                "<span foreground='{color}'>{} {}</span>",
+                rt.icon,
+                glib::markup_escape_text(v)
+            )
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The detected runtimes whose version for `dir` is already known, in order.
+fn known_versions(
+    detected: &[&'static Runtime],
+    versions: &HashMap<(&'static str, PathBuf), String>,
+    dir: &Path,
+) -> Vec<(&'static Runtime, String)> {
+    detected
+        .iter()
+        .filter_map(|rt| versions.get(&(rt.tool, dir.to_path_buf())).map(|v| (*rt, v.clone())))
+        .collect()
 }
 
 /// Walk up from `dir` to a repository; return (work-tree root, branch name — or

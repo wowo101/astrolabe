@@ -246,6 +246,7 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
 - `src/clipboard.rs` — system-clipboard and drag-and-drop formats (gnome-copied-files, uri-list).
 - `src/devices.rs` — the rail's removable drives and network mounts (GIO volume monitor).
 - `src/launch.rs` — single instance, one window per launch, `org.freedesktop.FileManager1`.
+- `src/theme.rs` — light/dark: follows the system scheme; the fixed colours' light and dark sets.
 - `src/util.rs` — shared helpers (`format_size`, `file_of`, `DIR_ATTRS`, `set_row_icon`). Row icons
   derive from the cheap `fast-content-type` at bind time; **file** MIME icons resolve against a fuller
   icon theme (Papirus, if installed) so specific types get real icons where the base theme (Adwaita)
@@ -300,8 +301,8 @@ logic only (path chains, config parsing, formatting), no display server needed.
       → tags: headings, emphasis, code blocks, lists, quotes, links), **JSON pretty-printed +
       highlighted** (`serde_json`; minified blobs become readable), other text (UTF-8, capped), else a generic
       icon — with a metadata header on top. Width is robustly capped (scroller with hscroll Never +
-      wrapping content). Code text is syntax-highlighted via GtkSourceView with a dark scheme +
-      line numbers (`syntax` feature) — broad language coverage by name/content-type, with a
+      wrapping content). Code text is syntax-highlighted via GtkSourceView with a scheme
+      matching the app's light or dark look + line numbers (`syntax` feature) — broad language coverage by name/content-type, with a
       **shebang fallback** so extensionless scripts still highlight.
 
 **Phase 2 — Seam bar & split**
@@ -321,8 +322,11 @@ logic only (path chains, config parsing, formatting), no display server needed.
       (it owns the window's bottom-left), both bottom corners without it.
 - [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
       base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
-      `@accent_*` — resolve and the system **accent** flows in), with the colour scheme **forced
-      dark** via `StyleManager`.
+      `@accent_*` — resolve and the system **accent** flows in). The colour scheme **follows the
+      system's light/dark preference**, live: `StyleManager` tracks the settings portal, the
+      stylesheet uses named colours and `currentColor`, and the few fixed colours (highlighting
+      schemes, powerline markup, Markdown quote and link tags) come in a light and a dark set
+      (`src/theme.rs`).
 
 (Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
 preview bullet. The **icon-theme** half of the once-dropped "thumbnails/icon-theme" item is now
@@ -611,7 +615,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       submit; **↓** walks back toward newer and restores the draft past the newest. (↑/↓ drive the
       completion dropdown when it's open; recall takes over when it isn't.)
 - [x] **Syntax highlighting** in the input: with `syntax`, the command line is a `GtkSourceView` with
-      the shell language + the app's dark scheme (plain `TextView` fallback otherwise). Ghost text is
+      the shell language + the app's light or dark scheme (plain `TextView` fallback otherwise). Ghost text is
       forced to stay dim above the highlighting (top tag priority).
 - [x] **Ownership / sudo elevation**: a mutating action (trash / paste-move / paste-copy / rename /
       new-folder / compress / drag-drop) whose **write target isn't user-writable** (the directory's

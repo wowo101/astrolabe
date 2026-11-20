@@ -27,6 +27,7 @@ mod results;
 mod powerline;
 mod preview;
 mod properties;
+mod theme;
 mod thumbnails;
 #[cfg(feature = "treemap")]
 mod treemap;
