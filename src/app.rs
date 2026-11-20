@@ -121,6 +121,10 @@ pub struct App {
     /// Folder shortcuts shown in the left rail; persisted across sessions.
     #[cfg(feature = "console")]
     favourites: RefCell<Vec<crate::favourites::Favourite>>,
+    /// GIO's volume monitor, the source of the rail's device section (kept alive
+    /// for its change signals).
+    #[cfg(feature = "console")]
+    volume_monitor: gio::VolumeMonitor,
     /// The left rail's button container, rebuilt when the set changes.
     #[cfg(feature = "console")]
     favourites_bar: Option<gtk::Box>,
@@ -369,6 +373,18 @@ pub enum AppMsg {
     /// The icon picker chose `icon` for the pending favourite `path` — commit it.
     #[cfg(feature = "console")]
     FavouriteChosen { path: PathBuf, icon: String },
+    /// A drive, volume or mount appeared, changed or went away — rebuild the rail.
+    #[cfg(feature = "console")]
+    DevicesChanged,
+    /// Mount the volume with this key (a click on an unmounted device), then go there.
+    #[cfg(feature = "console")]
+    MountVolume(String),
+    /// Eject (or unmount) the mount whose root is this path.
+    #[cfg(feature = "console")]
+    EjectMount(PathBuf),
+    /// A device operation failed; show why in the log.
+    #[cfg(feature = "console")]
+    DeviceError(String),
     /// Remove the favourite for `path` from the rail (its right-click menu).
     #[cfg(feature = "console")]
     RemoveFavourite(PathBuf),
@@ -1282,6 +1298,69 @@ impl App {
             bar.append(&btn);
         }
 
+        // Devices: removable drives, phones and network mounts, below the favourites.
+        let devices = crate::devices::list(&self.volume_monitor);
+        if !devices.is_empty() {
+            let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+            sep.add_css_class("favourites-sep");
+            bar.append(&sep);
+        }
+        for device in devices {
+            let btn = gtk::Button::new();
+            btn.set_child(Some(&gtk::Image::from_gicon(device.icon())));
+            btn.add_css_class("flat");
+            btn.add_css_class("favourite");
+            btn.set_cursor_from_name(Some("pointer"));
+            let input = sender.input_sender().clone();
+            match device {
+                crate::devices::Device::Mounted { name, root, mount, .. } => {
+                    btn.set_tooltip_text(Some(&format!("{name} — right-click to eject")));
+                    self.favourite_buttons.borrow_mut().push((root.clone(), btn.clone()));
+                    {
+                        let input = input.clone();
+                        let root = root.clone();
+                        btn.connect_clicked(move |_| {
+                            let _ = input.send(AppMsg::NavigateTo(root.clone()));
+                        });
+                    }
+                    let label = if mount.can_eject() { "Eject" } else { "Unmount" };
+                    let rc = gtk::GestureClick::new();
+                    rc.set_button(gtk::gdk::BUTTON_SECONDARY);
+                    let btn_weak = btn.downgrade();
+                    rc.connect_pressed(move |_, _, _, _| {
+                        let pop = gtk::Popover::new();
+                        pop.add_css_class("menu");
+                        let item = gtk::Button::with_label(label);
+                        item.add_css_class("flat");
+                        let input = input.clone();
+                        let root = root.clone();
+                        let pop_weak = pop.downgrade();
+                        item.connect_clicked(move |_| {
+                            let _ = input.send(AppMsg::EjectMount(root.clone()));
+                            if let Some(p) = pop_weak.upgrade() {
+                                p.popdown();
+                            }
+                        });
+                        pop.set_child(Some(&item));
+                        pop.connect_closed(|p| p.unparent());
+                        if let Some(b) = btn_weak.upgrade() {
+                            pop.set_parent(&b);
+                            pop.popup();
+                        }
+                    });
+                    btn.add_controller(rc);
+                }
+                crate::devices::Device::Unmounted { name, key, .. } => {
+                    btn.set_tooltip_text(Some(&format!("{name} — click to mount")));
+                    btn.add_css_class("unmounted");
+                    btn.connect_clicked(move |_| {
+                        let _ = input.send(AppMsg::MountVolume(key.clone()));
+                    });
+                }
+            }
+            bar.append(&btn);
+        }
+
         // A spacer pushes the "+" (favourite the current directory) to the bottom.
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
@@ -1771,6 +1850,8 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             favourites: RefCell::new(crate::favourites::load()),
             #[cfg(feature = "console")]
+            volume_monitor: gio::VolumeMonitor::get(),
+            #[cfg(feature = "console")]
             favourites_bar: None,
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
@@ -2171,6 +2252,10 @@ impl SimpleComponent for App {
             row.append(&content);
             widgets.outer.append(&row);
             model.rebuild_favourites(&sender);
+            let input = sender.input_sender().clone();
+            crate::devices::watch(&model.volume_monitor, move || {
+                let _ = input.send(AppMsg::DevicesChanged);
+            });
         }
 
         // Keyboard shortcuts for the browser, scoped to the columns area so they
@@ -2612,6 +2697,47 @@ impl SimpleComponent for App {
                 }
                 self.rebuild_favourites(&sender);
             }
+
+            #[cfg(feature = "console")]
+            AppMsg::DevicesChanged => self.rebuild_favourites(&sender),
+
+            #[cfg(feature = "console")]
+            AppMsg::MountVolume(key) => {
+                let Some(volume) = crate::devices::find_volume(&self.volume_monitor, &key) else {
+                    return;
+                };
+                let input = sender.input_sender().clone();
+                crate::devices::mount(&volume, &self.window, move |res| {
+                    let _ = input.send(match res {
+                        Ok(root) => AppMsg::NavigateTo(root),
+                        Err(e) => AppMsg::DeviceError(format!("mount: {e}")),
+                    });
+                });
+            }
+
+            // Leave the device first: open columns watch their folders, and a watched
+            // folder keeps the filesystem busy, so the unmount would fail.
+            #[cfg(feature = "console")]
+            AppMsg::EjectMount(root) => {
+                let Some(mount) = crate::devices::find_mount(&self.volume_monitor, &root) else {
+                    return;
+                };
+                if self.nav.path.iter().any(|d| d.starts_with(&root)) {
+                    self.go_to(&glib::home_dir());
+                }
+                let input = sender.input_sender().clone();
+                let window = self.window.clone();
+                glib::idle_add_local_once(move || {
+                    crate::devices::eject(&mount, &window, move |res| {
+                        if let Err(e) = res {
+                            let _ = input.send(AppMsg::DeviceError(format!("eject: {e}")));
+                        }
+                    });
+                });
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::DeviceError(why) => self.refuse(&why),
 
             #[cfg(feature = "console")]
             AppMsg::RemoveFavourite(path) => {

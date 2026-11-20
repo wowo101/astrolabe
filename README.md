@@ -70,7 +70,12 @@ shown full-strength with an accent (exact match, not an ancestor). It starts wit
 Favourites"** (a directory's right-click menu) — both open an **icon picker** drawn from the app's
 own symbolic icon set — and **persists** across sessions (tab-separated lines under the XDG config
 dir). Clicking a favourite reveals the **destination** (the deepest column, with its near-context
-filling leftward); a favourite is just a saved jump target in the one tree.
+filling leftward); a favourite is just a saved jump target in the one tree. Below the favourites, a
+**device section** lists removable drives, phones and network mounts from GIO's volume monitor (the
+source GNOME Files uses): a mounted device jumps to its root (and lights up when you're there),
+right-click **Ejects** or **Unmounts** it (leaving its folders first — an open column watches its
+folder, which would keep the device busy); an unmounted one is dimmed and **mounts on click**, asking
+for a password in a dialog if needed. Phones need `gvfs-mtp`, SMB shares `gvfs-smb`.
 
 **State model:** navigation state is a **path = list of selected entries**; the visible
 columns are a pure function of that path. Predictable, and fully keyboard-driveable
@@ -586,7 +591,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [ ] **Clipboard & drag-and-drop with other apps** (`text/uri-list`, `x-special/gnome-copied-files`).
 - [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
 - [x] **Trash view** with Restore and Empty Trash (Phase 6 list).
-- [ ] **Devices**: mounted volumes in the rail with mount/eject.
+- [x] **Devices** in the rail (below the favourites; see Favourites).
 - [x] **Extract archives** (Extract Here, above).
 - [ ] **Properties & permissions**, **progress** for long transfers (Stop already cancels them),
       **thumbnails**.

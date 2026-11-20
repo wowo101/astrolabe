@@ -427,3 +427,12 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
 .map-toggle:hover {
     opacity: 1;
 }
+
+/* Device section of the favourites rail. */
+.favourites-sep {
+    margin: 4px 6px;
+    opacity: 0.5;
+}
+.favourite.unmounted {
+    opacity: 0.35;
+}

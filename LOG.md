@@ -5,6 +5,18 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Devices in the favourites rail
+
+GIO's volume monitor (backed by gvfs' udisks2 monitor here) supplies the list; a mount shows if it
+has no volume (network), its drive is removable, or it sits under `/run/media`, `/media`, `/mnt` or
+gvfs' FUSE tree — so internal partitions and `/` stay out, as in Files. Mount/eject call GIO
+directly with a `GtkMountOperation` (passwords, "device busy"): they change what is reachable, not
+what is stored, so per P3 they aren't recorded file actions; failures go to the log. Eject first
+navigates out of the device, because an open column's directory monitor holds the filesystem busy.
+App messages must be `Send`, so devices travel as keys (UUID / device node / root path) and are
+re-resolved against the monitor. **Unverified on hardware**: no removable device was attached; the
+listing was checked to be empty here, which is correct but proves little.
+
 ## 2026-11-20 — Trash view: Restore, Empty Trash, delete permanently inside the Trash
 
 The Trash favourite already led to `$XDG_DATA_HOME/Trash/files`, a plain folder of trashed items
