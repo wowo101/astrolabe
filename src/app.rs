@@ -296,6 +296,9 @@ pub enum AppMsg {
     /// Action bar: zip the selection into an archive in the current directory.
     #[cfg(feature = "console")]
     ActionCompress,
+    /// Extract an archive into a new folder next to it (context menu).
+    #[cfg(feature = "console")]
+    ActionExtract(PathBuf),
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
@@ -1605,6 +1608,8 @@ impl SimpleComponent for App {
                         Rename => AppMsg::ActionRename,
                         Trash => AppMsg::ActionTrash,
                         Compress => AppMsg::ActionCompress,
+                        // `dir` here is the clicked archive.
+                        Extract => AppMsg::ActionExtract(dir),
                         // Dir-scoped: act on the right-clicked column's directory.
                         Paste => AppMsg::ActionPaste(Some(dir)),
                         NewFolder => AppMsg::ActionNewFolder(Some(dir)),
@@ -2674,6 +2679,42 @@ impl SimpleComponent for App {
                 );
                 if let Some(col) = self.nav.path.iter().position(|d| *d == parent) {
                     self.columns.send(col, ColumnInput::RenamePath(archive_path));
+                }
+            }
+
+            // Extract an archive into a new folder beside it, named after it ("x.tar.gz"
+            // → "x/", or "x 2/" if taken), with bsdtar (libarchive: zip, tar.*, 7z, rar,
+            // iso, cpio …). Undo trashes the folder; then drop into rename on it.
+            #[cfg(feature = "console")]
+            AppMsg::ActionExtract(archive) => {
+                let (Some(parent), Some(name)) = (archive.parent(), archive.file_name()) else {
+                    return;
+                };
+                let Some(stem) = archive_stem(&name.to_string_lossy()).map(str::to_string) else {
+                    return;
+                };
+                if archive.to_str().is_none() {
+                    self.refuse("extract: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
+                    return;
+                }
+                let parent = parent.to_path_buf();
+                let dest = unique_path(&parent, &stem, "");
+                self.run_reversible(
+                    Reversible::new(
+                        extract_command(&archive, &dest),
+                        Inverse::cmd(format!(
+                            "gio trash -- {}",
+                            shell_quote(&dest.to_string_lossy())
+                        )),
+                        vec![parent.clone()],
+                        OverwriteCheck::Targets(vec![dest.clone()]),
+                        OverwriteCheck::Skip,
+                    ),
+                    false,
+                    &sender,
+                );
+                if let Some(col) = self.nav.path.iter().position(|d| *d == parent) {
+                    self.columns.send(col, ColumnInput::RenamePath(dest));
                 }
             }
 

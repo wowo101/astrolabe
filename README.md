@@ -513,6 +513,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
+- [x] **Extract Here** (context menu on an archive — zip, tar.*, 7z, rar, iso, deb …): unpacks with
+      `bsdtar` into a new folder beside it named after the archive ("photos.tar.gz" → "photos/", or
+      "photos 2/" if taken), then drops into rename on it. Undo trashes the folder.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).
 - [x] **Search → results view** (`results.rs`): a recognised search on the command line —
       `grep`/`rg`/`find`/`fd`, the **index-backed** `locate`/`plocate` (a whole-machine filename search
@@ -578,8 +581,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
 - [ ] **Devices & trash**: mounted volumes in the rail with mount/eject; trash view with Restore
       and Empty Trash.
-- [ ] **Extract archives**, **properties & permissions**, **progress & cancel** for long
-      transfers, **thumbnails**.
+- [x] **Extract archives** (Extract Here, above).
+- [ ] **Properties & permissions**, **progress** for long transfers (Stop already cancels them),
+      **thumbnails**.
 
 ## Key references
 - [`euclio/fm`](https://github.com/euclio/fm) (MIT) — Rust/GTK4/relm4 Miller-columns FM — **primary reference / base**

@@ -254,6 +254,8 @@ pub enum MenuAction {
     Rename,
     Trash,
     Compress,
+    /// Extract the clicked archive (the `dir` field carries the archive's path).
+    Extract,
     Paste,
     NewFolder,
     /// Add the clicked directory to the favourites rail (the `dir` field of the
@@ -1891,6 +1893,10 @@ fn build_context_menu(
     };
     let item = |label: &str, action: MenuAction| menu.append(&action_item(label, action, dir.to_path_buf()));
 
+    let archive = clicked_file
+        .as_ref()
+        .filter(|f| f.file_name().is_some_and(|n| crate::actions::archive_stem(&n.to_string_lossy()).is_some()))
+        .cloned();
     // Open / Open With — top of the menu (where macOS and GNOME agree), for a file.
     // Launches are leaf actions (not filesystem mutations), so they run here rather
     // than routing through the action path.
@@ -1951,6 +1957,9 @@ fn build_context_menu(
         item("Rename", MenuAction::Rename);
         item("Move to Trash", MenuAction::Trash);
         item("Compress", MenuAction::Compress);
+        if let Some(archive) = archive {
+            menu.append(&action_item("Extract Here", MenuAction::Extract, archive));
+        }
     } else if can_paste {
         item("Paste", MenuAction::Paste);
     }

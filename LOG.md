@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Extract Here
+
+Mirror of Compress: `mkdir dest && bsdtar -x -f archive -C dest`, recorded and reversible (undo
+trashes the folder). Always into a fresh folder named after the archive, instead of Nautilus'
+"single top-level item goes straight in" heuristic — one predictable rule, and a tarbomb can't
+scatter files into the current folder. A test builds a zip with a quote in a member name and a space
+in the archive name and extracts it through the real command string.
+
 ## 2026-11-20 — Standard keyboard shortcuts; '/' find
 
 GNOME Files' keys where they exist (Ctrl+C/X/V, F2, Delete, Shift+Delete, Ctrl+A, Ctrl+Shift+N,

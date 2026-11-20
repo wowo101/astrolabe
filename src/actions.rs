@@ -432,6 +432,32 @@ impl Transfer {
     }
 }
 
+/// Archive suffixes bsdtar can extract, longest first so `.tar.gz` wins over `.gz`.
+const ARCHIVE_SUFFIXES: &[&str] = &[
+    ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.lzma", ".tar.Z", ".tgz",
+    ".tbz", ".tbz2", ".txz", ".tzst", ".tar", ".zip", ".7z", ".rar", ".iso", ".cpio", ".xar",
+    ".cab", ".lha", ".lzh", ".deb", ".rpm", ".jar", ".apk", ".epub",
+];
+
+/// If `name` is an archive bsdtar can extract, its name without the archive suffix
+/// (the folder to extract into): "photos.tar.gz" → "photos". Case-insensitive.
+pub(crate) fn archive_stem(name: &str) -> Option<&str> {
+    ARCHIVE_SUFFIXES.iter().find_map(|suffix| {
+        let cut = name.len().checked_sub(suffix.len()).filter(|&c| c > 0)?;
+        (name.is_char_boundary(cut) && name[cut..].eq_ignore_ascii_case(suffix))
+            .then(|| &name[..cut])
+    })
+}
+
+/// The command that extracts `archive` into the new folder `dest`.
+pub(crate) fn extract_command(archive: &Path, dest: &Path) -> String {
+    let dest_q = shell_quote(&dest.to_string_lossy());
+    format!(
+        "mkdir -- {dest_q} && bsdtar -x -f {} -C {dest_q}",
+        shell_quote(&archive.to_string_lossy())
+    )
+}
+
 /// Why `name` can't be a file name, if it can't: empty, `.`/`..`, or containing a
 /// `/` or NUL (a `/` would move the item elsewhere instead of renaming it).
 pub(crate) fn invalid_name(name: &str) -> Option<&'static str> {
@@ -902,6 +928,40 @@ mod tests {
         let alive = unsafe { libc::kill(-pgid, 0) } == 0;
         let _ = proc.wait(gio::Cancellable::NONE);
         assert!(!alive, "processes of group {pgid} survived the stop");
+    }
+
+    #[test]
+    fn archive_stems() {
+        assert_eq!(archive_stem("photos.tar.gz"), Some("photos"));
+        assert_eq!(archive_stem("Data.ZIP"), Some("Data"));
+        assert_eq!(archive_stem("a.b.tgz"), Some("a.b"));
+        assert_eq!(archive_stem(".zip"), None);
+        assert_eq!(archive_stem("notes.txt"), None);
+        assert_eq!(archive_stem("İstanbul.zip"), Some("İstanbul"));
+    }
+
+    #[test]
+    fn extract_command_unpacks_into_the_new_folder() {
+        let dir = scratch("extract");
+        std::fs::write(dir.join("it's.txt"), b"hi").unwrap();
+        let zip = dir.join("my archive.zip");
+        let made = std::process::Command::new("bsdtar")
+            .current_dir(&dir)
+            .args(["-a", "-c", "-f", "my archive.zip", "it's.txt"])
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            std::fs::remove_dir_all(&dir).ok();
+            return; // no bsdtar here
+        }
+        let dest = dir.join("my archive");
+        let ok = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(extract_command(&zip, &dest))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        assert_eq!(std::fs::read(dest.join("it's.txt")).unwrap(), b"hi");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
