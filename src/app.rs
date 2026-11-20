@@ -235,6 +235,15 @@ pub enum AppMsg {
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
     NavigateTo(PathBuf),
+    /// Show the properties dialog for these paths (one or many): the context menu's
+    /// Properties, Alt+Enter, and the FileManager1 `ShowItemProperties` D-Bus call.
+    // Sent by the console build's context menu (and by Alt+Enter and D-Bus once bound).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    ShowProperties(Vec<PathBuf>),
+    /// The properties dialog's Apply: run the permission change as a recorded,
+    /// reversible `chmod` (elevated when the user doesn't own a target).
+    #[cfg(feature = "console")]
+    ApplyPermissions(crate::properties::PermissionChange),
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
     /// Change the sort mode (re-sorts every column). The switch is in the console
@@ -1155,7 +1164,7 @@ impl App {
                         names.join(", ")
                     ));
                 }
-                let cmd = elevate_if_needed(inverse, &r.write_dirs);
+                let cmd = r.elevate(inverse);
                 sender.input(AppMsg::RunCommand {
                     cmd,
                     reveal: false,
@@ -1177,7 +1186,7 @@ impl App {
             return;
         };
         r.before_forward();
-        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        let cmd = r.elevate(r.forward.clone());
         sender.input(AppMsg::RunCommand {
             cmd,
             reveal: false,
@@ -1192,7 +1201,7 @@ impl App {
     #[cfg(feature = "console")]
     fn run_reversible(&self, mut r: Reversible, release_clipboard: bool, sender: &ComponentSender<Self>) {
         r.before_forward();
-        let cmd = elevate_if_needed(r.forward.clone(), &r.write_dirs);
+        let cmd = r.elevate(r.forward.clone());
         sender.input(AppMsg::RunCommand {
             cmd,
             reveal: false,
@@ -1414,6 +1423,8 @@ impl SimpleComponent for App {
                 ColumnOutput::ContextTarget { index, path } => {
                     AppMsg::ColumnContextTarget { index, path }
                 }
+                #[cfg(feature = "console")]
+                ColumnOutput::ShowProperties(paths) => AppMsg::ShowProperties(paths),
                 #[cfg(feature = "console")]
                 ColumnOutput::Menu { action, dir } => {
                     use crate::column::MenuAction::*;
@@ -2165,6 +2176,33 @@ impl SimpleComponent for App {
                 // twice"). A mouse jump leaves focus where it is.
                 self.go_to(&path);
                 self.preview.emit(PreviewMsg::Hide);
+            }
+
+            AppMsg::ShowProperties(paths) => {
+                let navigate = sender.input_sender().clone();
+                #[cfg(feature = "console")]
+                let apply: Option<Box<dyn Fn(crate::properties::PermissionChange)>> = {
+                    let input = sender.input_sender().clone();
+                    Some(Box::new(move |change| {
+                        let _ = input.send(AppMsg::ApplyPermissions(change));
+                    }))
+                };
+                #[cfg(not(feature = "console"))]
+                let apply = None;
+                let hooks = crate::properties::Hooks {
+                    navigate: Box::new(move |dir| {
+                        let _ = navigate.send(AppMsg::NavigateTo(dir));
+                    }),
+                    apply,
+                };
+                crate::properties::present(self.columns.widget(), paths, hooks);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ApplyPermissions(change) => {
+                if let Some(r) = crate::properties::chmod_reversible(&change) {
+                    self.run_reversible(r, false, &sender);
+                }
             }
 
             AppMsg::SetShowHidden(show) => {

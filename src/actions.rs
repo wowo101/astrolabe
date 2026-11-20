@@ -18,7 +18,8 @@ pub enum ClipMode {
 }
 
 /// A reversible action as a pair — the `forward` command it performs and the
-/// `inverse` that reverses it — plus the directories they write to (the same in
+/// `inverse` that reverses it — plus what each direction needs permission for: the
+/// directories they write to and the paths whose attributes they change (the same in
 /// both directions, since reversing touches the same places), so either direction
 /// elevates via `pkexec` when needed. Undo runs the inverse, redo re-runs the
 /// forward; an entry moves between the undo and redo stacks rather than being
@@ -35,6 +36,11 @@ pub(crate) struct Reversible {
     /// The overwrite check for **undoing** (the paths `inverse` creates) — the
     /// symmetric guard, so an undo (an `mv` back) can't silently clobber either.
     pub undo_check: OverwriteCheck,
+    /// Paths whose attributes the commands change in place (`chmod`). Changing a
+    /// mode takes *ownership* of the path — the parent's writability is irrelevant —
+    /// so these elevate when the user doesn't own one (see [`Reversible::elevate`]).
+    /// Empty for actions that add, remove or rename entries.
+    pub attr_targets: Vec<PathBuf>,
 }
 
 impl Reversible {
@@ -51,6 +57,35 @@ impl Reversible {
             write_dirs,
             redo_check,
             undo_check,
+            attr_targets: Vec::new(),
+        }
+    }
+
+    /// The same action, also needing ownership of `paths` (an attribute change).
+    pub(crate) fn changing_attributes_of(mut self, paths: Vec<PathBuf>) -> Self {
+        self.attr_targets = paths;
+        self
+    }
+
+    /// `cmd` (this action's forward or inverse) wrapped in `pkexec` when running it
+    /// needs rights the user lacks — the padlock-state → elevation tie (P8): a write
+    /// directory that isn't user-writable, or an attribute target the user doesn't
+    /// own. Checked against the filesystem *now*, at each run (forward, undo, redo).
+    ///
+    /// `pkexec` (not `sudo`) because the app is a Wayland GUI with no controlling TTY:
+    /// a polkit agent prompts graphically, whereas `sudo` would block reading a
+    /// password from a stdin that isn't there. The wrap is the single uniform form
+    /// `pkexec sh -c '<cmd>'`, which also covers the subshell that `compress` builds;
+    /// the inner command keeps its `--` and per-path quoting, and the whole command is
+    /// one shell-quoted argument, so the path-safety invariant survives the wrap.
+    /// Returns `cmd` unchanged when the user already has every right it needs.
+    pub(crate) fn elevate(&self, cmd: String) -> String {
+        let needs = self.write_dirs.iter().any(|d| !dir_user_writable(d))
+            || self.attr_targets.iter().any(|p| !user_owns(p));
+        if needs {
+            format!("pkexec sh -c {}", shell_quote(&cmd))
+        } else {
+            cmd
         }
     }
 
@@ -251,24 +286,14 @@ fn dir_user_writable(dir: &Path) -> bool {
     }
 }
 
-/// Wrap an action command in `pkexec` when any directory it writes to isn't
-/// user-writable — the padlock-state → elevation tie (P8). So a GUI action on a
-/// root-owned location raises a polkit prompt and runs elevated instead of just
-/// failing with EACCES.
-///
-/// `pkexec` (not `sudo`) because the app is a Wayland GUI with no controlling TTY:
-/// a polkit agent prompts graphically, whereas `sudo` would block reading a
-/// password from a stdin that isn't there. The wrap is the single uniform form
-/// `pkexec sh -c '<cmd>'`, which also covers the subshell that `compress` builds;
-/// the inner command keeps its `--` and per-path quoting, and the whole command is
-/// one shell-quoted argument, so the path-safety invariant survives the wrap.
-/// Returns `cmd` unchanged when every write target is already writable.
-pub(crate) fn elevate_if_needed(cmd: String, write_dirs: &[PathBuf]) -> String {
-    if write_dirs.iter().any(|d| !dir_user_writable(d)) {
-        format!("pkexec sh -c {}", shell_quote(&cmd))
-    } else {
-        cmd
-    }
+/// Whether the current user may change `path`'s mode: they own it (following a
+/// symlink, as `chmod` does), or are root. A path that can't be read is treated as
+/// owned, so a vanished file fails visibly rather than raising a gratuitous prompt.
+pub(crate) fn user_owns(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    euid == 0 || std::fs::metadata(path).map_or(true, |m| m.uid() == euid)
 }
 
 /// A planned copy or move of `srcs` into a directory: each source paired with the
@@ -785,6 +810,32 @@ mod tests {
         assert!(search_command("glob").is_none());
         // Ordinary commands aren't searches.
         assert!(search_command("ls -la").is_none());
+    }
+
+    #[test]
+    fn attribute_changes_elevate_on_ownership_not_writability() {
+        let dir = scratch("owned");
+        let mine = dir.join("mine");
+        std::fs::write(&mine, b"x").unwrap();
+        let r = |targets: Vec<PathBuf>| {
+            Reversible::new(
+                "chmod g+w -- x".into(),
+                Inverse::cmd("chmod 00644 -- x".into()),
+                Vec::new(),
+                OverwriteCheck::Skip,
+                OverwriteCheck::Skip,
+            )
+            .changing_attributes_of(targets)
+        };
+        assert_eq!(r(vec![mine.clone()]).elevate("chmod g+w -- x".into()), "chmod g+w -- x");
+        // A root-owned path (any test run but root's): chmod needs ownership.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(
+                r(vec![mine, PathBuf::from("/")]).elevate("chmod g+w -- x".into()),
+                "pkexec sh -c 'chmod g+w -- x'"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn scratch(tag: &str) -> PathBuf {

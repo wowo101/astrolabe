@@ -310,6 +310,10 @@ pub enum ColumnOutput {
     /// (without navigating into it, the way a left-click selection would).
     #[cfg(feature = "console")]
     ContextTarget { index: usize, path: PathBuf },
+    /// The menu's Properties was chosen: show the properties of these paths (the
+    /// right-clicked selection, or the column's own directory from empty space).
+    #[cfg(feature = "console")]
+    ShowProperties(Vec<PathBuf>),
 }
 
 #[relm4::factory(pub)]
@@ -1134,6 +1138,9 @@ impl FactoryComponent for Column {
                         .map(|r| (r.path.clone(), r.is_dir(), r.is_regular()))
                 });
                 let on_path = on_row.as_ref().map(|(p, _, _)| p.clone());
+                // What Properties describes: the menu's target set (below), or the
+                // column's own directory when the click landed on empty space.
+                let mut properties = vec![col_dir.clone()];
                 // Target the right-clicked row for the menu. If it's already part
                 // of a multi-selection, act on the whole set; otherwise make it the
                 // single target — highlighting it *programmatically* so it doesn't
@@ -1141,6 +1148,11 @@ impl FactoryComponent for Column {
                 if let Some(path) = &on_path {
                     let already_in_set =
                         selection.selection().size() > 1 && selected_paths(&selection).contains(path);
+                    properties = if already_in_set {
+                        selected_paths(&selection)
+                    } else {
+                        vec![path.clone()]
+                    };
                     if !already_in_set {
                         // Exclusive select, even over a multi-selection
                         // (`apply_desired` leaves a set alone): the highlight must
@@ -1166,6 +1178,7 @@ impl FactoryComponent for Column {
                     &col_dir,
                     fav_dir,
                     clicked_file,
+                    properties,
                     &sender,
                 );
                 menu.set_parent(&list_view);
@@ -1861,9 +1874,9 @@ fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
 
 /// Build the right-click context menu. Open/Open-With (for a file) lead; object
 /// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
-/// held; New Folder always. Building it does no filesystem I/O: the caller passes
-/// what the row's listing entry already knows, and Open With resolves the file's
-/// content type only when it's chosen.
+/// held; New Folder always; Properties (of `properties`) last. Building it does no
+/// filesystem I/O: the caller passes what the row's listing entry already knows, and
+/// Open With resolves the file's content type only when it's chosen.
 #[cfg(feature = "console")]
 fn build_context_menu(
     on_row: bool,
@@ -1871,6 +1884,7 @@ fn build_context_menu(
     dir: &std::path::Path,
     fav_dir: Option<PathBuf>,
     clicked_file: Option<PathBuf>,
+    properties: Vec<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1965,6 +1979,13 @@ fn build_context_menu(
     // would send the column's dir, so this one carries `fav_dir` explicitly).
     if let Some(fav) = fav_dir {
         menu.append(&action_item("Add to Favourites", MenuAction::AddFavourite, fav));
+    }
+    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    {
+        let s = sender.clone();
+        menu.append(&menu_button("Properties", move || {
+            let _ = s.output(ColumnOutput::ShowProperties(properties.clone()));
+        }));
     }
     menu_popover(&menu)
 }
