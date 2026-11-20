@@ -5,6 +5,14 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — A left click after a right-click opens the row
+
+Right-click selects its row without opening it (so a folder doesn't descend under the menu). The
+next left click on that row then looked like a click on an already-open selection, which for a file
+starts the slow-click rename — so "right-click, dismiss, click to preview" renamed instead. The
+column remembers a right-click-only selection until the user moves the selection, and a left click
+on it opens it.
+
 ## 2026-11-20 — Progress for long copies and moves
 
 The transfer stays a plain `cp -r -T` / `mv -T` command (P8), so progress is measured from the

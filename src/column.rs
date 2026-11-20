@@ -171,6 +171,10 @@ pub struct Column {
     /// Pending "single-click on a selected file → rename" timer, cancelled if a
     /// double-click (open) arrives first.
     rename_timer: Rc<RefCell<Option<gtk::glib::SourceId>>>,
+    /// The row a right-click selected without opening it. A left click on it then
+    /// opens it (preview / descend) instead of counting as a click on an
+    /// already-open selection (which would start a rename).
+    context_only: Rc<RefCell<Option<PathBuf>>>,
     /// Debounce for `ReconcileIfStale`: the staleness re-check is deferred so an
     /// in-flight monitor event can land before we treat a count gap as a dropped
     /// one. One pending check per column (coalesced).
@@ -434,6 +438,7 @@ impl FactoryComponent for Column {
             clipboard_held: init.clipboard_held,
             search: init.search,
             rename_timer: Rc::new(RefCell::new(None)),
+            context_only: Rc::new(RefCell::new(None)),
             reconcile_timer: Rc::new(RefCell::new(None)),
             spring_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
@@ -460,6 +465,7 @@ impl FactoryComponent for Column {
         let setup_dir = self.dir.clone();
         #[cfg(feature = "console")]
         let setup_timer = self.rename_timer.clone();
+        let setup_context_only = self.context_only.clone();
         #[cfg(feature = "console")]
         let setup_spring = self.spring_timer.clone();
         factory.connect_setup(move |_, item| {
@@ -612,6 +618,7 @@ impl FactoryComponent for Column {
                 let cause = setup_cause.clone();
                 #[cfg(feature = "console")]
                 let timer = setup_timer.clone();
+                let context_only = setup_context_only.clone();
                 let row_ref = row.downgrade();
                 let click = gtk::GestureClick::new();
                 click.set_button(gtk::gdk::BUTTON_PRIMARY);
@@ -657,7 +664,9 @@ impl FactoryComponent for Column {
                     // — but only after a short delay so a double-click (open) wins.
                     // We don't claim the event, so the ListView still sees the
                     // double-click and emits `activate`.
-                    if !crate::util::is_dir(&info) {
+                    // Selected by a right-click but never opened: this click opens it.
+                    let opening = context_only.borrow_mut().take().is_some_and(|p| Some(p) == clicked);
+                    if !crate::util::is_dir(&info) && !opening {
                         // The timer is cancelled by a selection change (arrowing
                         // away) or a drag starting; on fire it still checks that
                         // the clicked row is the sole selection, so it can only ever
@@ -698,7 +707,7 @@ impl FactoryComponent for Column {
                     let _ = sender.output(ColumnOutput::Selected {
                         index: index.current_index(),
                         file,
-                        is_dir: true,
+                        is_dir: crate::util::is_dir(&info),
                         size: info.size().max(0) as u64,
                     });
                 });
@@ -1119,6 +1128,7 @@ impl FactoryComponent for Column {
             let held = self.clipboard_held.clone();
             let index = self.index.clone();
             let col_dir = self.dir.clone();
+            let context_only = self.context_only.clone();
             let sender = sender.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_SECONDARY);
@@ -1147,6 +1157,7 @@ impl FactoryComponent for Column {
                         cause.set(SelectionCause::Programmatic);
                         select_path(&selection, path);
                         cause.set(SelectionCause::User);
+                        *context_only.borrow_mut() = Some(path.clone());
                         let _ = sender.output(ColumnOutput::ContextTarget {
                             index: index.current_index(),
                             path: path.clone(),
@@ -1182,11 +1193,16 @@ impl FactoryComponent for Column {
             let desired = self.desired.clone();
             let cause = self.cause.clone();
             let rename_timer = self.rename_timer.clone();
+            let context_only = self.context_only.clone();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
                     // The selection moved on: a pending slow-click rename is void.
                     if let Some(id) = rename_timer.borrow_mut().take() {
                         id.remove();
+                    }
+                    // …and so is a right-click-only selection, once the user moves it.
+                    if cause.get() == SelectionCause::User {
+                        context_only.borrow_mut().take();
                     }
                     let set = selection.selection();
                     let count = set.size();

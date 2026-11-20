@@ -512,7 +512,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       then **Copy / Cut / Paste** (Paste when a set is held) **/ Rename / Move to Trash / Compress**
       on the clicked row, plus **New Folder** and **Open Terminal Here** — each routed through the same
       action as the bar (the terminal launch is a leaf, like Open). Items are normal weight. Right-click
-      targets the row without navigating into it.
+      targets the row without navigating into it; a left click on that row afterwards opens it
+      (preview or descend) instead of starting a rename.
 - [x] **Open Terminal Here**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
       first known terminal on `PATH`) running your shell in the clicked directory (or the column's
       directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
