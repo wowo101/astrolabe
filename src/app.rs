@@ -232,6 +232,8 @@ pub enum AppMsg {
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
     NavigateTo(PathBuf),
+    /// Open another window at this window's current folder (Ctrl+N).
+    NewWindow,
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
     /// Change the sort mode (re-sorts every column). The switch is in the console
@@ -518,6 +520,21 @@ impl App {
         // Navigation always lands on a directory → show the map.
         #[cfg(feature = "treemap")]
         self.show_map_pane();
+    }
+
+    /// Steer to `path`: a directory is navigated to; a file is selected in its
+    /// folder's column and previewed (scrolled to `line` for a grep hit). Shown even
+    /// when it is hidden (show-hidden switches on).
+    fn reveal_entry(&mut self, path: &Path, line: Option<u32>) {
+        if path.is_dir() {
+            self.go_to(path);
+        } else if let Some(parent) = path.parent() {
+            self.reveal_hidden_in_path(path);
+            self.go_to(parent);
+            let last = self.columns.len().saturating_sub(1);
+            self.columns.send(last, ColumnInput::SelectChild(path.to_path_buf()));
+            self.show_file(path, last, line, None);
+        }
     }
 
     /// Drop every column past `depth` and truncate `nav.path` with them, keeping the
@@ -1294,7 +1311,7 @@ impl App {
 
 #[relm4::component(pub)]
 impl SimpleComponent for App {
-    type Init = PathBuf;
+    type Init = crate::launch::OpenTarget;
     type Input = AppMsg;
     type Output = ();
 
@@ -1355,7 +1372,7 @@ impl SimpleComponent for App {
     }
 
     fn init(
-        root_path: Self::Init,
+        target: Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -2020,8 +2037,12 @@ impl SimpleComponent for App {
 
         // Expand from `/` down to the starting directory (builds the intermediate
         // columns, selects the trail, refreshes the breadcrumb, and records the
-        // first history entry). When the start dir *is* `/` this is a no-op chain.
-        model.go_to(&root_path);
+        // first history entry) — and, when the window was opened for an entry in
+        // it, select that entry. When the start dir *is* `/` this is a no-op chain.
+        match &target.select {
+            Some(entry) => model.reveal_entry(entry, None),
+            None => model.go_to(&target.dir),
+        }
 
         ComponentParts { model, widgets }
     }
@@ -2144,6 +2165,14 @@ impl SimpleComponent for App {
                 // twice"). A mouse jump leaves focus where it is.
                 self.go_to(&path);
                 self.preview.emit(PreviewMsg::Hide);
+            }
+
+            // Open the current folder in a new window — through the application's
+            // `open`, the same path a second launch takes (see launch.rs).
+            AppMsg::NewWindow => {
+                if let (Some(app), Some(dir)) = (self.window.application(), self.nav.path.last()) {
+                    app.open(&[gio::File::for_path(dir)], "");
+                }
             }
 
             AppMsg::SetShowHidden(show) => {
@@ -2911,16 +2940,7 @@ impl SimpleComponent for App {
             // A results row was activated → steer the browser to that path (and, for
             // a grep hit, scroll the preview to the matched line).
             #[cfg(feature = "console")]
-            AppMsg::ResultSelected { path, line } => {
-                if path.is_dir() {
-                    self.go_to(&path);
-                } else if let Some(parent) = path.parent() {
-                    self.go_to(parent);
-                    let last = self.columns.len().saturating_sub(1);
-                    self.columns.send(last, ColumnInput::SelectChild(path.clone()));
-                    self.show_file(&path, last, line, None);
-                }
-            }
+            AppMsg::ResultSelected { path, line } => self.reveal_entry(&path, line),
 
             #[cfg(feature = "console")]
             AppMsg::CloseResults => {
