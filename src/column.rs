@@ -102,7 +102,7 @@ pub struct ColumnInit {
     pub clipboard_held: Rc<Cell<bool>>,
     /// Shared search hits (badges + match highlight); empty when no search.
     pub search: SharedSearch,
-    /// Shared sort mode — the column's sorter reads it, and a `Resort` re-applies it.
+    /// Shared sort mode — the column sorts by it, and a `Resort` re-sorts by its new value.
     pub sort_mode: Rc<Cell<SortMode>>,
     /// The width this column opens at (see `App::default_col_width`). Sticky: only
     /// a manual drag/double-click on the handle changes it afterward.
@@ -122,11 +122,15 @@ enum SelectionCause {
 pub struct Column {
     selection: gtk::MultiSelection,
     filter: gtk::CustomFilter,
-    /// The row comparator (reads the shared `SortMode`); a `Resort` calls
-    /// `changed()` on it so the switch re-sorts every column in place. (The switch is
-    /// console-only; the sorter still sorts by the default in other builds.)
+    /// The sorted model (under the selection); a `Resort` gives it a fresh
+    /// [`file_sorter`] for the shared `sort_mode`, re-sorting the column in place.
+    /// (The switch is console-only; other builds always sort by name.)
     #[cfg_attr(not(feature = "console"), allow(dead_code))]
-    sorter: gtk::Sorter,
+    sort_model: gtk::SortListModel,
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    sort_mode: Rc<Cell<SortMode>>,
+    /// The hidden-files filter's output (under the sort) — the header tallies it.
+    filter_model: gtk::FilterListModel,
     /// The backing directory model (under the filter/sort/selection chain), kept so
     /// a stale-reconcile can force it to re-enumerate when a file monitor misses a
     /// change (see `ReconcileIfStale`).
@@ -136,9 +140,10 @@ pub struct Column {
     /// via the create-then-rename ("atomic write") pattern that sync tools (Syncthing,
     /// rsync) and many editors use: the create and the rename coalesce within one
     /// monitor cycle and the new name never lands in the model. This monitor is only a
-    /// *trigger* — on any change it schedules a `ReconcileIfStale`, whose on-disk-vs-
-    /// model count check re-enumerates whatever the built-in monitor missed. `None` if
-    /// the directory couldn't be monitored (a no-op, as before).
+    /// *trigger* — when an entry is added, removed or renamed it schedules a
+    /// `ReconcileIfStale`, whose on-disk-vs-model count check re-enumerates whatever
+    /// the built-in monitor missed. `None` if the directory couldn't be monitored
+    /// (the built-in monitor alone applies then). Cancelled in `shutdown`.
     _dir_monitor: Option<gio::FileMonitor>,
     /// This column's directory (drop target when a drag lands on empty space; also
     /// the path the stale-reconcile re-enumerates).
@@ -150,9 +155,9 @@ pub struct Column {
     desired: Rc<RefCell<Option<PathBuf>>>,
     /// How `desired` was chosen — decides whether re-applying it emits.
     cause: Rc<Cell<SelectionCause>>,
-    /// Currently-bound rows by path — for cross-modal hover highlight (we hold
-    /// the child box we own, never the GTK-managed row node).
-    hover_rows: Rc<RefCell<Vec<(PathBuf, gtk::Box)>>>,
+    /// Currently-bound rows with their paths and listing entries (see
+    /// [`RowRegistry`]). Holds the child box we own, never the GTK-managed row node.
+    rows: SharedRows,
     /// Path highlighted by an external (map) hover, if any.
     hover: Rc<RefCell<Option<PathBuf>>>,
     /// Paths "cut" (held for a move) — dimmed until pasted or cancelled.
@@ -206,7 +211,8 @@ pub enum ColumnInput {
     /// file monitor missed a change (a mutating action, or an external write the
     /// built-in monitor coalesced away, e.g. a sync tool's create-then-rename). A
     /// no-op (no flicker) when the monitor already updated. Fired by the column's own
-    /// `_dir_monitor` on any change, and by the app after its own actions.
+    /// `_dir_monitor` when an entry is added, removed or renamed, and by the app after
+    /// its own actions.
     ReconcileIfStale,
     /// Highlight the row for this child path *without* emitting (used when
     /// navigation is driven from outside the column — a console `cd` or a
@@ -257,6 +263,11 @@ pub enum ColumnOutput {
         index: usize,
         file: gio::File,
         is_dir: bool,
+        /// The entry's size from its listing entry (bytes; following a working
+        /// symlink), so a consumer needn't query the file again. The app doesn't
+        /// read it yet (it queries the size itself).
+        #[allow(dead_code)]
+        size: u64,
     },
     /// More than one entry is selected (Ctrl/Shift) — a set to act on, not to
     /// descend into (DESIGN.md P6). Carries the count and total size so the
@@ -358,18 +369,24 @@ impl FactoryComponent for Column {
         // already has a built-in monitor, but it drops files written via create-then-
         // rename (the atomic-write pattern Syncthing/rsync/editors use): the create and
         // rename coalesce within one monitor cycle and the new name never enters the
-        // model. On any change we schedule a `ReconcileIfStale`, whose on-disk-vs-model
-        // count check re-enumerates whatever the built-in monitor missed. WATCH_MOVES so
-        // a rename-into-place fires too. Best-effort — `None` if monitoring fails (then
-        // we simply behave as before, relying on the built-in monitor).
+        // model. On an event that can change the entry count we schedule a
+        // `ReconcileIfStale`, whose on-disk-vs-model count check re-enumerates whatever
+        // the built-in monitor missed. WATCH_MOVES so a rename-into-place fires too.
+        // Content and attribute changes are ignored: they can't change the count, and
+        // a file being appended to (a log) would otherwise keep a check running every
+        // `RECONCILE_DELAY_MS`. Best-effort — `None` if monitoring fails (then the
+        // built-in monitor alone applies).
         let dir_monitor = init
             .dir
             .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
             .ok();
         if let Some(monitor) = &dir_monitor {
             let sender = sender.clone();
-            monitor.connect_changed(move |_, _, _, _| {
-                sender.input(ColumnInput::ReconcileIfStale);
+            monitor.connect_changed(move |_, _, _, event| {
+                use gio::FileMonitorEvent as E;
+                if matches!(event, E::Created | E::Deleted | E::MovedIn | E::MovedOut | E::Renamed) {
+                    sender.input(ColumnInput::ReconcileIfStale);
+                }
             });
         }
 
@@ -381,16 +398,20 @@ impl FactoryComponent for Column {
         });
         let filter_model =
             gtk::FilterListModel::new(Some(directory_list.clone()), Some(filter.clone()));
-        let sorter = file_sorter(init.sort_mode.clone());
-        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(sorter.clone()));
+        let sort_model = gtk::SortListModel::new(
+            Some(filter_model.clone()),
+            Some(file_sorter(init.sort_mode.get())),
+        );
         // Multi-selection so Ctrl/Shift-click can build a set; a plain click
         // still selects one (unselecting the rest) — see the selection handler.
-        let selection = gtk::MultiSelection::new(Some(sort_model));
+        let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
 
         Column {
             selection,
             filter,
-            sorter,
+            sort_model,
+            sort_mode: init.sort_mode,
+            filter_model,
             directory_list,
             _dir_monitor: dir_monitor,
             dir: init.dir.path().unwrap_or_default(),
@@ -398,7 +419,7 @@ impl FactoryComponent for Column {
             list_view: None,
             desired: Rc::new(RefCell::new(None)),
             cause: Rc::new(Cell::new(SelectionCause::User)),
-            hover_rows: Rc::new(RefCell::new(Vec::new())),
+            rows: SharedRows::default(),
             hover: Rc::new(RefCell::new(None)),
             cut: Rc::new(RefCell::new(HashSet::new())),
             pending_rename: Rc::new(RefCell::new(None)),
@@ -421,7 +442,7 @@ impl FactoryComponent for Column {
     ) -> Self::Widgets {
         let factory = gtk::SignalListItemFactory::new();
 
-        let setup_rows = self.hover_rows.clone();
+        let setup_rows = self.rows.clone();
         let setup_sender = sender.clone();
         let setup_scrolling = self.scrolling.clone();
         let setup_selection = self.selection.clone();
@@ -485,47 +506,56 @@ impl FactoryComponent for Column {
             // is only ever shown via `RenameSelected` (the action button).
             #[cfg(feature = "console")]
             {
+                // Widget captures are weak throughout `setup`: each closure lives on a
+                // controller or signal of the row (or a descendant), so a strong
+                // capture would be a row → closure → row cycle that keeps every row of
+                // a closed column alive.
                 let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
-                let stack = name_stack.clone();
-                let entry_ref = entry.clone();
-                let row_ref = row.clone();
-                entry.connect_activate(move |_| {
-                    let new_name = entry_ref.text().to_string();
+                let stack = name_stack.downgrade();
+                let row_ref = row.downgrade();
+                entry.connect_activate(move |entry_ref| {
+                    let (Some(stack), Some(row_ref)) = (stack.upgrade(), row_ref.upgrade()) else {
+                        return;
+                    };
+                    let typed = entry_ref.text();
+                    // The edit started from the row's display name (`begin_edit`), so
+                    // that is what "unchanged" is measured against.
+                    let original = stack
+                        .child_by_name("view")
+                        .and_downcast::<gtk::Label>()
+                        .map(|l| l.label())
+                        .unwrap_or_default();
                     stack.set_visible_child_name("view");
                     // The old path is the *edited row's* path — not the selection
                     // (a just-created folder is edited without being selected).
-                    let old = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_ref)
-                        .map(|(p, _)| p.clone());
-                    if let Some(old) = old {
-                        let trimmed = new_name.trim();
-                        let current = old.file_name().and_then(|n| n.to_str());
-                        if !trimmed.is_empty() && Some(trimmed) != current {
-                            let _ = sender.output(ColumnOutput::Renamed {
-                                old_path: old,
-                                new_name: trimmed.to_string(),
-                            });
-                        }
+                    let old = rows.borrow().path_of(&row_ref);
+                    if let (Some(old), Some(new_name)) = (old, rename_target(&original, &typed)) {
+                        let _ = sender.output(ColumnOutput::Renamed {
+                            old_path: old,
+                            new_name,
+                        });
                     }
                 });
-                let stack_esc = name_stack.clone();
+                let stack_esc = name_stack.downgrade();
                 let key = gtk::EventControllerKey::new();
                 key.connect_key_pressed(move |_, keyval, _, _| {
                     if keyval == gtk::gdk::Key::Escape {
-                        stack_esc.set_visible_child_name("view");
+                        if let Some(stack) = stack_esc.upgrade() {
+                            stack.set_visible_child_name("view");
+                        }
                         gtk::glib::Propagation::Stop
                     } else {
                         gtk::glib::Propagation::Proceed
                     }
                 });
                 entry.add_controller(key);
-                let stack_focus = name_stack.clone();
+                let stack_focus = name_stack.downgrade();
                 let focus = gtk::EventControllerFocus::new();
                 focus.connect_leave(move |_| {
-                    stack_focus.set_visible_child_name("view");
+                    if let Some(stack) = stack_focus.upgrade() {
+                        stack.set_visible_child_name("view");
+                    }
                 });
                 entry.add_controller(focus);
             }
@@ -536,18 +566,15 @@ impl FactoryComponent for Column {
                 let rows = setup_rows.clone();
                 let sender = setup_sender.clone();
                 let scrolling = setup_scrolling.clone();
-                let row = row.clone();
+                let row = row.downgrade();
                 motion.connect_enter(move |_, _, _| {
                     // Ignore crossings synthesized by rows sliding under the pointer
                     // during a scroll — they're not pointer intent.
                     if scrolling.get() {
                         return;
                     }
-                    let path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row)
-                        .map(|(p, _)| p.clone());
+                    let Some(row) = row.upgrade() else { return };
+                    let path = rows.borrow().path_of(&row);
                     let _ = sender.output(ColumnOutput::Hovered(path));
                 });
             }
@@ -577,11 +604,12 @@ impl FactoryComponent for Column {
                 let cause = setup_cause.clone();
                 #[cfg(feature = "console")]
                 let timer = setup_timer.clone();
-                let row_ref = row.clone();
+                let row_ref = row.downgrade();
                 let click = gtk::GestureClick::new();
                 click.set_button(gtk::gdk::BUTTON_PRIMARY);
                 click.set_propagation_phase(gtk::PropagationPhase::Capture);
                 click.connect_pressed(move |gesture, _, _, _| {
+                    let Some(row_ref) = row_ref.upgrade() else { return };
                     // A real pointer press is unambiguously a *user* selection — assert
                     // it at the source. Otherwise, if any programmatic path (a coalesced
                     // reselect, a map/result-driven select) left `cause` on
@@ -601,11 +629,7 @@ impl FactoryComponent for Column {
                     }
                     // Only when this row is *already* the sole selection (a fresh
                     // click changes the selection → handled by selection-changed).
-                    let clicked = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_ref)
-                        .map(|(p, _)| p.clone());
+                    let clicked = rows.borrow().path_of(&row_ref);
                     let already = selection.selection().size() == 1
                         && selected_path(&selection).as_deref()
                             == clicked.as_deref();
@@ -626,6 +650,10 @@ impl FactoryComponent for Column {
                     // We don't claim the event, so the ListView still sees the
                     // double-click and emits `activate`.
                     if !crate::util::is_dir(&info) {
+                        // The timer is cancelled by a selection change (arrowing
+                        // away) or a drag starting; on fire it still checks that
+                        // the clicked row is the sole selection, so it can only ever
+                        // rename the file that was clicked.
                         #[cfg(feature = "console")]
                         {
                             if let Some(id) = timer.borrow_mut().take() {
@@ -633,11 +661,20 @@ impl FactoryComponent for Column {
                             }
                             let timer2 = timer.clone();
                             let sender2 = sender.clone();
+                            let selection = selection.clone();
+                            // Wait out the system double-click time, so a double-
+                            // click (open) always cancels it first.
+                            let delay = gtk::Settings::default()
+                                .map_or(400, |s| s.gtk_double_click_time().max(1) as u64);
                             let id = gtk::glib::timeout_add_local_once(
-                                Duration::from_millis(400),
+                                Duration::from_millis(delay),
                                 move || {
                                     timer2.borrow_mut().take();
-                                    sender2.input(ColumnInput::RenameSelected);
+                                    if selection.selection().size() == 1
+                                        && selected_path(&selection) == clicked
+                                    {
+                                        sender2.input(ColumnInput::RenameSelected);
+                                    }
                                 },
                             );
                             *timer.borrow_mut() = Some(id);
@@ -654,6 +691,7 @@ impl FactoryComponent for Column {
                         index: index.current_index(),
                         file,
                         is_dir: true,
+                        size: info.size().max(0) as u64,
                     });
                 });
                 row.add_controller(click);
@@ -668,13 +706,10 @@ impl FactoryComponent for Column {
                 drag.set_actions(gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY);
                 let rows = setup_rows.clone();
                 let selection = setup_selection.clone();
-                let row_src = row.clone();
+                let row_src = row.downgrade();
                 drag.connect_prepare(move |_, _, _| {
-                    let path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_src)
-                        .map(|(p, _)| p.clone())?;
+                    let row_src = row_src.upgrade()?;
+                    let path = rows.borrow().path_of(&row_src)?;
                     // If the dragged row is part of a multi-selection, drag the set.
                     let sel = selected_paths(&selection);
                     let paths = if sel.len() > 1 && sel.contains(&path) {
@@ -684,6 +719,13 @@ impl FactoryComponent for Column {
                     };
                     Some(gtk::gdk::ContentProvider::for_value(&join_paths(&paths).to_value()))
                 });
+                // A drag is not a slow click: drop any pending click-to-rename.
+                let drag_timer = setup_timer.clone();
+                drag.connect_drag_begin(move |_, _| {
+                    if let Some(id) = drag_timer.borrow_mut().take() {
+                        id.remove();
+                    }
+                });
                 row.add_controller(drag);
 
                 let drop = gtk::DropTarget::new(
@@ -691,11 +733,14 @@ impl FactoryComponent for Column {
                     gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::COPY,
                 );
                 let rows = setup_rows.clone();
-                let row_dst = row.clone();
+                let row_dst = row.downgrade();
                 let sender = setup_sender.clone();
                 let col_dir = setup_dir.clone();
                 let spring_drop = setup_spring.clone();
                 drop.connect_drop(move |_, value, _, _| {
+                    let Some(row_dst) = row_dst.upgrade() else {
+                        return false;
+                    };
                     // A drop landed here — cancel any pending spring-open (no point
                     // descending into the folder we just dropped onto).
                     if let Some(id) = spring_drop.borrow_mut().take() {
@@ -705,16 +750,13 @@ impl FactoryComponent for Column {
                     let Ok(joined) = value.get::<String>() else {
                         return false;
                     };
-                    let row_path = rows
-                        .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_dst)
-                        .map(|(p, _)| p.clone());
                     // Into the row if it's a directory, else into the column's dir.
-                    let dest = match row_path {
-                        Some(p) if p.is_dir() => p,
-                        _ => col_dir.clone(),
-                    };
+                    let dest = rows
+                        .borrow()
+                        .of_row(&row_dst)
+                        .filter(|r| r.is_dir())
+                        .map(|r| r.path.clone())
+                        .unwrap_or_else(|| col_dir.clone());
                     let _ = sender.output(ColumnOutput::Dropped {
                         srcs: split_paths(&joined),
                         dest,
@@ -722,7 +764,7 @@ impl FactoryComponent for Column {
                     });
                     true
                 });
-                // Default to move; Alt switches to copy (drives the cursor too).
+                // Default to move; Ctrl switches to copy (drives the cursor too).
                 drop.connect_motion(move |_, _, _| drop_action());
                 // While a drag hovers a directory row: highlight it as a drop target,
                 // and spring-load it — after a short blink (`.spring-pending`), open it
@@ -731,17 +773,19 @@ impl FactoryComponent for Column {
                 // already the open child: re-selecting it would collapse its column
                 // mid-drag.
                 let rows_hl = setup_rows.clone();
-                let row_hl = row.clone();
+                let row_hl = row.downgrade();
                 let spring_arm = setup_spring.clone();
                 let spring_sel = setup_selection.clone();
                 let spring_cause = setup_cause.clone();
                 drop.connect_enter(move |_, _, _| {
+                    let Some(row_hl) = row_hl.upgrade() else {
+                        return drop_action();
+                    };
                     let dir_path = rows_hl
                         .borrow()
-                        .iter()
-                        .find(|(_, b)| *b == row_hl)
-                        .map(|(p, _)| p.clone())
-                        .filter(|p| p.is_dir());
+                        .of_row(&row_hl)
+                        .filter(|r| r.is_dir())
+                        .map(|r| r.path.clone());
                     if let Some(path) = dir_path {
                         row_hl.add_css_class("drop-target");
                         if !selected_paths(&spring_sel).contains(&path) {
@@ -770,11 +814,13 @@ impl FactoryComponent for Column {
                     }
                     drop_action()
                 });
-                let row_hl2 = row.clone();
+                let row_hl2 = row.downgrade();
                 let spring_leave = setup_spring.clone();
                 drop.connect_leave(move |_| {
-                    row_hl2.remove_css_class("drop-target");
-                    row_hl2.remove_css_class("spring-pending");
+                    if let Some(row) = row_hl2.upgrade() {
+                        row.remove_css_class("drop-target");
+                        row.remove_css_class("spring-pending");
+                    }
                     if let Some(id) = spring_leave.borrow_mut().take() {
                         id.remove();
                     }
@@ -783,7 +829,7 @@ impl FactoryComponent for Column {
             }
         });
 
-        let bind_rows = self.hover_rows.clone();
+        let bind_rows = self.rows.clone();
         let bind_hover = self.hover.clone();
         let bind_cut = self.cut.clone();
         let bind_pending = self.pending_rename.clone();
@@ -853,9 +899,7 @@ impl FactoryComponent for Column {
             }
             // Register this row by path; reflect any active external hover.
             if let Some(path) = crate::util::file_of(&info).and_then(|f| f.path()) {
-                let mut rows = bind_rows.borrow_mut();
-                rows.retain(|(_, b)| *b != row);
-                rows.push((path.clone(), row.clone()));
+                bind_rows.borrow_mut().bind(path.clone(), info.clone(), &row);
                 if bind_hover.borrow().as_deref() == Some(path.as_path()) {
                     row.add_css_class("hover-hl");
                 } else {
@@ -881,12 +925,18 @@ impl FactoryComponent for Column {
             }
         });
 
-        let unbind_rows = self.hover_rows.clone();
+        let unbind_rows = self.rows.clone();
         factory.connect_unbind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             if let Some(row) = item.child().and_downcast::<gtk::Box>() {
-                unbind_rows.borrow_mut().retain(|(_, b)| *b != row);
+                unbind_rows.borrow_mut().unbind(&row);
                 row.remove_css_class("hover-hl");
+                // A row leaving its item drops any inline edit in progress, so a
+                // recycled row can never carry an open entry over to another file
+                // (whose Enter would then rename the wrong one).
+                if let Some(stack) = name_stack(&row) {
+                    stack.set_visible_child_name("view");
+                }
             }
         });
 
@@ -987,38 +1037,36 @@ impl FactoryComponent for Column {
             let selection = self.selection.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
-            let rows = self.hover_rows.clone();
+            let rows = self.rows.clone();
             let sender = sender.clone();
             let index = self.index.clone();
-            let list_view = widgets.list_view.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_PRIMARY);
-            click.connect_pressed(move |_, _, x, y| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let Some(list_view) = gesture.widget() else { return };
                 // Did the click land on a row? Pick the widget under it and see if
                 // any of our row boxes is it (or an ancestor of it).
                 let on_row = list_view
                     .pick(x, y, gtk::PickFlags::DEFAULT)
-                    .map(|w| {
-                        rows.borrow().iter().any(|(_, b)| {
-                            b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b)
-                        })
-                    })
-                    .unwrap_or(false);
+                    .is_some_and(|w| rows.borrow().under(&w).is_some());
                 if on_row {
                     return;
                 }
                 // Empty space: cancel any in-progress inline rename (a click here
                 // doesn't move focus, so the entry's focus-out cancel won't fire).
-                for (_, b) in rows.borrow().iter() {
-                    if let Some(stack) = name_stack(b) {
+                for r in rows.borrow().iter() {
+                    if let Some(stack) = name_stack(&r.row) {
                         stack.set_visible_child_name("view");
                     }
                 }
                 // Clear this column's selection (and the desired re-apply), then
-                // have the app collapse the columns to its right.
+                // have the app collapse the columns to its right. The unselect is
+                // marked programmatic so the selection handler doesn't emit a
+                // second `Deselected` for it.
                 *desired.borrow_mut() = None;
-                cause.set(SelectionCause::User);
+                cause.set(SelectionCause::Programmatic);
                 selection.unselect_all();
+                cause.set(SelectionCause::User);
                 let _ = sender.output(ColumnOutput::Deselected {
                     index: index.current_index(),
                 });
@@ -1056,7 +1104,7 @@ impl FactoryComponent for Column {
         // the applicable items (object actions only on a row; Paste only if held).
         #[cfg(feature = "console")]
         {
-            let rows = self.hover_rows.clone();
+            let rows = self.rows.clone();
             let selection = self.selection.clone();
             let cause = self.cause.clone();
             let desired = self.desired.clone();
@@ -1064,16 +1112,18 @@ impl FactoryComponent for Column {
             let index = self.index.clone();
             let col_dir = self.dir.clone();
             let sender = sender.clone();
-            let list_view = widgets.list_view.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_SECONDARY);
-            click.connect_pressed(move |_, _, x, y| {
-                let on_path = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let Some(list_view) = gesture.widget() else { return };
+                // The clicked row's path and kind come from the bound listing entry —
+                // no filesystem query on the right-click.
+                let on_row = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
                     rows.borrow()
-                        .iter()
-                        .find(|(_, b)| b.upcast_ref::<gtk::Widget>() == &w || w.is_ancestor(b))
-                        .map(|(p, _)| p.clone())
+                        .under(&w)
+                        .map(|r| (r.path.clone(), r.is_dir(), r.is_regular()))
                 });
+                let on_path = on_row.as_ref().map(|(p, _, _)| p.clone());
                 // Target the right-clicked row for the menu. If it's already part
                 // of a multi-selection, act on the whole set; otherwise make it the
                 // single target — highlighting it *programmatically* so it doesn't
@@ -1082,9 +1132,12 @@ impl FactoryComponent for Column {
                     let already_in_set =
                         selection.selection().size() > 1 && selected_paths(&selection).contains(path);
                     if !already_in_set {
+                        // Exclusive select, even over a multi-selection
+                        // (`apply_desired` leaves a set alone): the highlight must
+                        // show exactly what the menu's actions will act on.
                         *desired.borrow_mut() = Some(path.clone());
                         cause.set(SelectionCause::Programmatic);
-                        apply_desired(&selection, &desired);
+                        select_path(&selection, path);
                         cause.set(SelectionCause::User);
                         let _ = sender.output(ColumnOutput::ContextTarget {
                             index: index.current_index(),
@@ -1094,8 +1147,9 @@ impl FactoryComponent for Column {
                 }
                 // "Add to Favourites" targets the clicked row only when it's a
                 // directory (favourites are folders); Open/Open-With only for a file.
-                let fav_dir = on_path.as_ref().filter(|p| p.is_dir()).cloned();
-                let clicked_file = on_path.as_ref().filter(|p| p.is_file()).cloned();
+                let fav_dir = on_row.as_ref().filter(|(_, dir, _)| *dir).map(|(p, _, _)| p.clone());
+                let clicked_file =
+                    on_row.as_ref().filter(|(_, _, file)| *file).map(|(p, _, _)| p.clone());
                 let menu = build_context_menu(
                     on_path.is_some(),
                     held.get(),
@@ -1119,11 +1173,26 @@ impl FactoryComponent for Column {
             let index = self.index.clone();
             let desired = self.desired.clone();
             let cause = self.cause.clone();
+            let rename_timer = self.rename_timer.clone();
             self.selection
                 .connect_selection_changed(move |selection, _, _| {
+                    // The selection moved on: a pending slow-click rename is void.
+                    if let Some(id) = rename_timer.borrow_mut().take() {
+                        id.remove();
+                    }
                     let set = selection.selection();
                     let count = set.size();
                     if count == 0 {
+                        // The user emptied the selection (Ctrl-click on the only
+                        // selected row): forget `desired`, or the next live refresh
+                        // re-selects it, and have the app collapse the columns to
+                        // the right — the same as clicking empty space.
+                        if cause.get() == SelectionCause::User {
+                            *desired.borrow_mut() = None;
+                            let _ = sender.output(ColumnOutput::Deselected {
+                                index: index.current_index(),
+                            });
+                        }
                         return;
                     }
                     if count > 1 {
@@ -1180,31 +1249,29 @@ impl FactoryComponent for Column {
                         index: index.current_index(),
                         file,
                         is_dir,
+                        size: info.size().max(0) as u64,
                     });
                 });
         }
 
         // The list loads asynchronously and updates live (file monitor), firing
-        // items-changed in many bursts. Two reactions, each kept O(of the change):
+        // items-changed in bursts. Two reactions, each kept O(of the change):
         //
-        // - The **header** counts are maintained incrementally. The async load only
-        //   ever *appends* (removed == 0), so a burst adds its items' contributions
-        //   in O(added); the full O(n) recount runs only on a *removal* (a filter
-        //   toggle or a deletion — rare). Summed over the load that's O(n) total.
+        // - The **header** counts are maintained incrementally on the *filter* model,
+        //   below the sort. There a load batch is a pure append (removed == 0), so it
+        //   adds its items' contributions in O(added); the full O(n) recount runs
+        //   only on a *removal* (a filter toggle or a deletion — rare). Above the
+        //   sort, a batch reads as a re-sorted range (removed > 0), which would force
+        //   a full recount per batch.
         // - The **reselect** scan is O(n) worst case, so it stays coalesced into a
         //   single idle pass guarded by a flag: a burst schedules it once and the
         //   idle (lower priority than the load I/O) runs after the burst settles.
-        let seed = recount_header(&self.selection);
+        let seed = recount_header(&self.filter_model);
         widgets.header.set_text(&header_text(seed));
         {
             let header = widgets.header.clone();
-            let desired = self.desired.clone();
-            let cause = self.cause.clone();
-            let selection = self.selection.clone();
-            let list_view = widgets.list_view.clone();
-            let counts = Rc::new(Cell::new(seed));
-            let pending = Rc::new(Cell::new(false));
-            self.selection
+            let counts = Cell::new(seed);
+            self.filter_model
                 .connect_items_changed(move |model, pos, removed, added| {
                     let mut c = counts.get();
                     if removed > 0 {
@@ -1218,13 +1285,25 @@ impl FactoryComponent for Column {
                     }
                     counts.set(c);
                     header.set_text(&header_text(c));
-
+                });
+        }
+        {
+            let desired = self.desired.clone();
+            let cause = self.cause.clone();
+            // Weak: the list view holds the selection as its model, so a strong
+            // capture here (a handler *on* the selection) would be a cycle.
+            let list_view = widgets.list_view.downgrade();
+            let pending = Rc::new(Cell::new(false));
+            self.selection
+                .connect_items_changed(move |model, _, _, _| {
                     if pending.replace(true) {
                         return;
                     }
                     let desired = desired.clone();
                     let cause = cause.clone();
-                    let selection = selection.clone();
+                    let Ok(selection) = model.clone().downcast::<gtk::MultiSelection>() else {
+                        return;
+                    };
                     let list_view = list_view.clone();
                     let pending = pending.clone();
                     gtk::glib::idle_add_local_once(move || {
@@ -1240,7 +1319,7 @@ impl FactoryComponent for Column {
                         // it back into view. A steady-state persistence re-apply
                         // doesn't change the selection, so this won't fire (and won't
                         // fight the user's scroll during an async load).
-                        if changed {
+                        if let (true, Some(list_view)) = (changed, list_view.upgrade()) {
                             scroll_to_selected(&list_view, &selection);
                         }
                     });
@@ -1261,11 +1340,15 @@ impl FactoryComponent for Column {
             // motion (the "rubber-band" feel) and the columns to the right vibrate.
             // Translating the pointer into the column root's frame (whose left edge
             // doesn't move) cancels that shift, so width tracks the pointer 1:1.
+            // Root and handle are captured weakly: the controllers live on the handle
+            // inside the root, so strong captures would keep a closed column alive.
             let drag = gtk::GestureDrag::new();
             {
-                let root = root.clone();
-                let handle = widgets.resize_handle.clone();
+                let root = root.downgrade();
                 drag.connect_drag_update(move |g, _, _| {
+                    let (Some(root), Some(handle)) = (root.upgrade(), g.widget()) else {
+                        return;
+                    };
                     if let Some((x, _)) = g.point(None) {
                         let p = gtk::graphene::Point::new(x as f32, 0.0);
                         if let Some(rp) = handle.compute_point(&root, &p) {
@@ -1283,15 +1366,18 @@ impl FactoryComponent for Column {
             // width (now the full filename widths, incl. icon + insets), then restore.
             // Synchronous, so no intermediate frame flashes.
             let click = gtk::GestureClick::new();
-            let root = root.clone();
-            let list_view = widgets.list_view.clone();
-            let rows = self.hover_rows.clone();
+            let root = root.downgrade();
+            let list_view = widgets.list_view.downgrade();
+            let rows = self.rows.clone();
             click.connect_pressed(move |_, n, _, _| {
+                let (Some(root), Some(list_view)) = (root.upgrade(), list_view.upgrade()) else {
+                    return;
+                };
                 if n == 2 {
                     let labels: Vec<gtk::Label> = rows
                         .borrow()
                         .iter()
-                        .filter_map(|(_, b)| row_name_label(b))
+                        .filter_map(|r| row_name_label(&r.row))
                         .collect();
                     for l in &labels {
                         l.set_ellipsize(pango::EllipsizeMode::None);
@@ -1351,7 +1437,8 @@ impl FactoryComponent for Column {
             }
             #[cfg(feature = "console")]
             ColumnInput::Resort => {
-                self.sorter.changed(gtk::SorterChange::Different);
+                self.sort_model
+                    .set_sorter(Some(&file_sorter(self.sort_mode.get())));
             }
             // Belt-and-suspenders for a *missed* file-monitor event: if the entry
             // count on disk differs from the model's, the monitor may have dropped a
@@ -1360,59 +1447,28 @@ impl FactoryComponent for Column {
             // for a drop and re-enumerates needlessly, which (a) double-adds a
             // just-moved file (the queued monitor event then fires against the fresh
             // model) and (b) resets the scroll to top. So *defer* the check: let the
-            // event land, and only a genuine miss survives the delay. Cheap: one
-            // `read_dir` (a `getdents`, no per-entry `stat`) vs the model's count,
+            // event land, and only a genuine miss survives the delay. The count is one
+            // `read_dir` (a `getdents`, no per-entry `stat`) on a worker thread,
             // once per column (coalesced), and a no-op when the monitor worked (the
             // common case). The raw `directory_list` count is comparable to
             // `read_dir` (both list all entries; the hidden-files filter sits above).
+            // While the model is still loading its count is partial, so the check
+            // re-arms instead of comparing — otherwise a big or slow directory under
+            // churn would be re-enumerated before it ever finished loading.
             ColumnInput::ReconcileIfStale => {
                 if self.reconcile_timer.borrow().is_some() {
                     return; // a check is already pending
                 }
                 let dir = self.dir.clone();
-                let list = self.directory_list.clone();
+                let list = self.directory_list.downgrade();
                 let vadj = self.list_view.as_ref().and_then(|lv| lv.vadjustment());
                 let timer = self.reconcile_timer.clone();
+                let sender = _sender.clone();
                 let id = gtk::glib::timeout_add_local_once(
                     Duration::from_millis(RECONCILE_DELAY_MS),
                     move || {
                         timer.borrow_mut().take();
-                        let stale = std::fs::read_dir(&dir)
-                            .map(|it| it.count())
-                            .is_ok_and(|n| n != list.n_items() as usize);
-                        if !stale {
-                            return; // the monitor caught up — no genuine miss
-                        }
-                        // A genuine miss: re-enumerate. Preserve the vertical scroll
-                        // so this rare rebuild doesn't jump to top — restore it once
-                        // the async reload settles (a one-shot on `loading`).
-                        if let Some(vadj) = vadj {
-                            let keep = vadj.value();
-                            let handler = Rc::new(RefCell::new(None));
-                            let handler2 = handler.clone();
-                            let list2 = list.clone();
-                            let h = list.connect_loading_notify(move |l| {
-                                if l.is_loading() {
-                                    return;
-                                }
-                                // Defer the restore to idle: when `loading` flips
-                                // false the ListView may not have re-laid-out yet, so
-                                // `vadj.upper()` can still be stale and the clamp would
-                                // undershoot. One idle tick later the extent is settled.
-                                let vadj = vadj.clone();
-                                gtk::glib::idle_add_local_once(move || {
-                                    let max = (vadj.upper() - vadj.page_size()).max(0.0);
-                                    vadj.set_value(keep.min(max));
-                                });
-                                if let Some(id) = handler2.borrow_mut().take() {
-                                    list2.disconnect(id);
-                                }
-                            });
-                            *handler.borrow_mut() = Some(h);
-                        }
-                        let file = gio::File::for_path(&dir);
-                        list.set_file(None::<&gio::File>);
-                        list.set_file(Some(&file));
+                        gtk::glib::spawn_future_local(reconcile_if_stale(dir, list, vadj, sender));
                     },
                 );
                 *self.reconcile_timer.borrow_mut() = Some(id);
@@ -1448,19 +1504,19 @@ impl FactoryComponent for Column {
                 // The shared hits changed — re-apply badges/highlight to realized
                 // rows (newly-bound rows already read the hits in `bind`).
                 let hits = self.search.borrow();
-                for (path, row) in self.hover_rows.borrow().iter() {
-                    if let Some(badge) = row_badge(row) {
-                        apply_search_marks(row, &badge, Some(path), &hits);
+                for r in self.rows.borrow().iter() {
+                    if let Some(badge) = row_badge(&r.row) {
+                        apply_search_marks(&r.row, &badge, Some(&r.path), &hits);
                     }
                 }
             }
             ColumnInput::SetHover(path) => {
                 *self.hover.borrow_mut() = path.clone();
-                for (p, row) in self.hover_rows.borrow().iter() {
-                    if Some(p.as_path()) == path.as_deref() {
-                        row.add_css_class("hover-hl");
+                for r in self.rows.borrow().iter() {
+                    if Some(r.path.as_path()) == path.as_deref() {
+                        r.row.add_css_class("hover-hl");
                     } else {
-                        row.remove_css_class("hover-hl");
+                        r.row.remove_css_class("hover-hl");
                     }
                 }
             }
@@ -1468,11 +1524,11 @@ impl FactoryComponent for Column {
             ColumnInput::SetCut(paths) => {
                 let set: HashSet<PathBuf> = paths.into_iter().collect();
                 // Update the currently-realized rows; future binds read `self.cut`.
-                for (p, row) in self.hover_rows.borrow().iter() {
-                    if set.contains(p) {
-                        row.add_css_class("cut");
+                for r in self.rows.borrow().iter() {
+                    if set.contains(&r.path) {
+                        r.row.add_css_class("cut");
                     } else {
-                        row.remove_css_class("cut");
+                        r.row.remove_css_class("cut");
                     }
                 }
                 *self.cut.borrow_mut() = set;
@@ -1486,28 +1542,243 @@ impl FactoryComponent for Column {
                 if let Some(list_view) = &self.list_view {
                     scroll_to_selected(list_view, &self.selection);
                 }
-                let rows = self.hover_rows.borrow();
-                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
-                    begin_edit(row);
+                let row = self.rows.borrow().row_for(&path);
+                if let Some(row) = row {
+                    begin_edit(&row);
                 }
             }
             #[cfg(feature = "console")]
             ColumnInput::RenamePath(path) => {
                 // The row may not exist yet (a just-created folder arrives via the
                 // monitor) — start now if it's here, else let `bind` start it.
-                let rows = self.hover_rows.borrow();
-                if let Some((_, row)) = rows.iter().find(|(p, _)| *p == path) {
-                    begin_edit(row);
+                let row = self.rows.borrow().row_for(&path);
+                if let Some(row) = row {
+                    begin_edit(&row);
                 } else {
                     *self.pending_rename.borrow_mut() = Some(path);
                 }
             }
         }
     }
+
+    /// The column is closing (popped off the stack): stop everything that would
+    /// outlive it. The directory model stops monitoring and enumerating, our own
+    /// monitor is cancelled, pending timers are removed, the list view drops its
+    /// model and factory, and the row registry is cleared. In debug builds a
+    /// tripwire then checks, a moment later, that the model and list view were
+    /// actually freed — a capture cycle that keeps either alive shows up as a
+    /// warning.
+    fn shutdown(&mut self, widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
+        #[cfg(debug_assertions)]
+        let tripwire = LeakTripwire::arm(self, widgets);
+
+        for timer in [&self.rename_timer, &self.reconcile_timer, &self.spring_timer] {
+            if let Some(id) = timer.borrow_mut().take() {
+                id.remove();
+            }
+        }
+        if let Some(monitor) = self._dir_monitor.take() {
+            monitor.cancel();
+        }
+        self.directory_list.set_monitored(false);
+        self.directory_list.set_file(None::<&gio::File>);
+        // A context menu still open (or closed but not yet unparented) is a child of
+        // the list view; detach it now, while the list view exists.
+        let mut child = widgets.list_view.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if widget.is::<gtk::Popover>() {
+                widget.unparent();
+            }
+        }
+        widgets.list_view.set_model(None::<&gtk::SelectionModel>);
+        widgets.list_view.set_factory(None::<&gtk::ListItemFactory>);
+        self.rows.borrow_mut().clear();
+        self.list_view = None;
+
+        #[cfg(debug_assertions)]
+        tripwire.check_later();
+    }
+}
+
+/// Debug-only check that a closed column is really freed: weak references to its
+/// directory model and list view, upgraded a second after `shutdown`. A survivor
+/// means a strong capture cycle somewhere in the column's closures (the list view
+/// owns the selection chain, the rows' factory and the column's controllers).
+#[cfg(debug_assertions)]
+struct LeakTripwire {
+    dir: PathBuf,
+    model: gtk::glib::WeakRef<gtk::DirectoryList>,
+    list_view: gtk::glib::WeakRef<gtk::ListView>,
+}
+
+#[cfg(debug_assertions)]
+impl LeakTripwire {
+    fn arm(column: &Column, widgets: &ColumnWidgets) -> Self {
+        LeakTripwire {
+            dir: column.dir.clone(),
+            model: column.directory_list.downgrade(),
+            list_view: widgets.list_view.downgrade(),
+        }
+    }
+
+    fn check_later(self) {
+        gtk::glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            let model = self.model.upgrade().is_some();
+            let list_view = self.list_view.upgrade().is_some();
+            if model || list_view {
+                tracing::warn!(dir = ?self.dir, model, list_view, "closed column leaked");
+            } else {
+                tracing::debug!(dir = ?self.dir, "closed column freed");
+            }
+        });
+    }
+}
+
+/// One realised row: its widget and the listing entry it is bound to.
+#[derive(Debug)]
+struct BoundRow {
+    path: PathBuf,
+    // Read by the console-only drop target and context menu.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    info: gio::FileInfo,
+    row: gtk::Box,
+}
+
+#[cfg_attr(not(feature = "console"), allow(dead_code))]
+impl BoundRow {
+    /// A directory, or a working symlink to one (see `util::is_dir`).
+    fn is_dir(&self) -> bool {
+        crate::util::is_dir(&self.info)
+    }
+
+    /// A regular file (following a working symlink) — what Open/Open With act on.
+    fn is_regular(&self) -> bool {
+        self.info.file_type() == gio::FileType::Regular
+    }
+}
+
+/// The currently-bound rows, kept in step by the factory's bind/unbind. Closures
+/// that start from a row widget (or a widget picked under the pointer) look up its
+/// file here, and per-path updates (hover, cut, search marks) walk it — only the
+/// realised rows, never the whole model.
+#[derive(Debug, Default)]
+struct RowRegistry(Vec<BoundRow>);
+
+/// Shared between the column and its row/controller closures.
+type SharedRows = Rc<RefCell<RowRegistry>>;
+
+impl RowRegistry {
+    fn bind(&mut self, path: PathBuf, info: gio::FileInfo, row: &gtk::Box) {
+        self.unbind(row);
+        self.0.push(BoundRow {
+            path,
+            info,
+            row: row.clone(),
+        });
+    }
+
+    fn unbind(&mut self, row: &gtk::Box) {
+        self.0.retain(|r| r.row != *row);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &BoundRow> {
+        self.0.iter()
+    }
+
+    fn of_row(&self, row: &gtk::Box) -> Option<&BoundRow> {
+        self.0.iter().find(|r| r.row == *row)
+    }
+
+    fn path_of(&self, row: &gtk::Box) -> Option<PathBuf> {
+        self.of_row(row).map(|r| r.path.clone())
+    }
+
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    fn row_for(&self, path: &Path) -> Option<gtk::Box> {
+        self.0.iter().find(|r| r.path == path).map(|r| r.row.clone())
+    }
+
+    /// The row a picked widget belongs to (the row itself or a descendant).
+    fn under(&self, picked: &gtk::Widget) -> Option<&BoundRow> {
+        self.0
+            .iter()
+            .find(|r| r.row.upcast_ref::<gtk::Widget>() == picked || picked.is_ancestor(&r.row))
+    }
+}
+
+/// The deferred body of `ReconcileIfStale`: count the directory's entries on a
+/// worker thread, and re-enumerate the model only if it has finished loading and
+/// its count still disagrees. A model still loading re-arms the check (via
+/// `sender`) rather than being judged on a partial count. A closed column (its
+/// model gone, or detached by `shutdown`) is left alone.
+async fn reconcile_if_stale(
+    dir: PathBuf,
+    list: gtk::glib::WeakRef<gtk::DirectoryList>,
+    vadj: Option<gtk::Adjustment>,
+    sender: FactorySender<Column>,
+) {
+    match list.upgrade().filter(|l| l.file().is_some()) {
+        None => return,
+        Some(l) if l.is_loading() => {
+            sender.input(ColumnInput::ReconcileIfStale);
+            return;
+        }
+        Some(_) => {}
+    }
+    let count_dir = dir.clone();
+    let on_disk = gio::spawn_blocking(move || std::fs::read_dir(&count_dir).map(|it| it.count()).ok())
+        .await
+        .ok()
+        .flatten();
+    let Some(list) = list.upgrade().filter(|l| l.file().is_some()) else {
+        return;
+    };
+    if list.is_loading() {
+        sender.input(ColumnInput::ReconcileIfStale);
+        return;
+    }
+    let in_model = list.n_items() as usize;
+    tracing::debug!(?dir, ?on_disk, in_model, "reconcile check");
+    if on_disk.is_none_or(|n| n == in_model) {
+        return; // the monitor caught up — no genuine miss (or the dir is unreadable)
+    }
+    // A genuine miss: re-enumerate. Preserve the vertical scroll so this rare
+    // rebuild doesn't jump to top — restore it once the async reload settles (a
+    // one-shot on `loading`).
+    if let Some(vadj) = vadj {
+        let keep = vadj.value();
+        let handler = Rc::new(RefCell::new(None));
+        let handler2 = handler.clone();
+        let h = list.connect_loading_notify(move |l| {
+            if l.is_loading() {
+                return;
+            }
+            // Defer the restore to idle: when `loading` flips false the ListView may
+            // not have re-laid-out yet, so `vadj.upper()` can still be stale and the
+            // clamp would undershoot. One idle tick later the extent is settled.
+            let vadj = vadj.clone();
+            gtk::glib::idle_add_local_once(move || {
+                let max = (vadj.upper() - vadj.page_size()).max(0.0);
+                vadj.set_value(keep.min(max));
+            });
+            if let Some(id) = handler2.borrow_mut().take() {
+                l.disconnect(id);
+            }
+        });
+        *handler.borrow_mut() = Some(h);
+    }
+    let file = gio::File::for_path(&dir);
+    list.set_file(None::<&gio::File>);
+    list.set_file(Some(&file));
 }
 
 /// Pop down `w`'s enclosing popover(s) up the chain — so a click in a submenu
-/// closes both it and the parent menu.
+/// closes both it and the parent menu. The one way every menu item closes its menu.
 #[cfg(feature = "console")]
 fn popdown_menu(w: &impl IsA<gtk::Widget>) {
     let mut cur = w.as_ref().ancestor(gtk::Popover::static_type());
@@ -1519,9 +1790,50 @@ fn popdown_menu(w: &impl IsA<gtk::Widget>) {
     }
 }
 
+/// A fresh menu popover that unparents itself once closed, so menus built per
+/// right-click don't pile up as hidden children of the widget they point at. The
+/// unparent waits for an idle: `closed` fires inside the clicked item's handler,
+/// which shouldn't have its popover torn down underneath it.
+#[cfg(feature = "console")]
+fn menu_popover(content: &gtk::Box) -> gtk::Popover {
+    let pop = gtk::Popover::new();
+    pop.add_css_class("menu");
+    content.add_css_class("context-menu");
+    pop.set_child(Some(content));
+    pop.connect_closed(|pop| {
+        let pop = pop.clone();
+        gtk::glib::idle_add_local_once(move || pop.unparent());
+    });
+    pop
+}
+
+/// A left-aligned flat button, styled as a menu item.
+#[cfg(feature = "console")]
+fn flat_menu_item(label: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(label);
+    b.add_css_class("flat");
+    if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
+        lbl.set_xalign(0.0);
+    }
+    b
+}
+
+/// A menu item that runs `on_click`, then closes its menu (and any parent menu).
+#[cfg(feature = "console")]
+fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
+    let b = flat_menu_item(label);
+    b.connect_clicked(move |btn| {
+        on_click();
+        popdown_menu(btn);
+    });
+    b
+}
+
 /// Build the right-click context menu. Open/Open-With (for a file) lead; object
 /// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
-/// held; New Folder always.
+/// held; New Folder always. Building it does no filesystem I/O: the caller passes
+/// what the row's listing entry already knows, and Open With resolves the file's
+/// content type only when it's chosen.
 #[cfg(feature = "console")]
 fn build_context_menu(
     on_row: bool,
@@ -1531,35 +1843,18 @@ fn build_context_menu(
     clicked_file: Option<PathBuf>,
     sender: &relm4::factory::FactorySender<Column>,
 ) -> gtk::Popover {
-    let pop = gtk::Popover::new();
-    pop.add_css_class("menu");
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    menu.add_css_class("context-menu");
-    // A left-aligned flat menu button.
-    let menu_button = |label: &str| {
-        let b = gtk::Button::with_label(label);
-        b.add_css_class("flat");
-        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
-            lbl.set_xalign(0.0);
-        }
-        b
-    };
-    let item = |label: &str, action: MenuAction| {
-        let b = menu_button(label);
+    // An item that emits a `Menu` output for `dir`.
+    let action_item = |label: &str, action: MenuAction, dir: PathBuf| {
         let s = sender.clone();
-        let dir = dir.to_path_buf();
-        b.connect_clicked(move |btn| {
+        menu_button(label, move || {
             let _ = s.output(ColumnOutput::Menu {
                 action,
                 dir: dir.clone(),
             });
-            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()
-            {
-                p.popdown();
-            }
-        });
-        menu.append(&b);
+        })
     };
+    let item = |label: &str, action: MenuAction| menu.append(&action_item(label, action, dir.to_path_buf()));
 
     // Open / Open With — top of the menu (where macOS and GNOME agree), for a file.
     // Launches are leaf actions (not filesystem mutations), so they run here rather
@@ -1567,54 +1862,45 @@ fn build_context_menu(
     if let Some(file) = clicked_file {
         use gio::prelude::AppInfoExt;
         let gfile = gio::File::for_path(&file);
-        let open = menu_button("Open");
-        {
-            let uri = gfile.uri();
-            open.connect_clicked(move |btn| {
-                let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
-                popdown_menu(btn);
-            });
-        }
-        menu.append(&open);
+        let uri = gfile.uri();
+        menu.append(&menu_button("Open", move || {
+            let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
+        }));
 
-        let open_with = menu_button("Open With…");
-        {
-            let ct = gfile
-                .query_info(
-                    "standard::content-type",
-                    gio::FileQueryInfoFlags::NONE,
-                    gio::Cancellable::NONE,
-                )
-                .ok()
-                .and_then(|i| i.content_type())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "application/octet-stream".into());
+        // Not a `menu_button`: choosing it opens a submenu rather than closing the menu.
+        let open_with = flat_menu_item("Open With…");
+        open_with.connect_clicked(move |btn| {
+            // Sniff the content type asynchronously, then list the apps for it in a
+            // child popover; each launches the file.
+            let btn = btn.clone();
             let gfile = gfile.clone();
-            open_with.connect_clicked(move |btn| {
-                // A child popover listing the apps for this type; each launches the file.
-                let sub = gtk::Popover::new();
-                sub.add_css_class("menu");
-                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                list.add_css_class("context-menu");
-                for app in gio::AppInfo::all_for_type(&ct) {
-                    let ab = gtk::Button::with_label(&app.display_name());
-                    ab.add_css_class("flat");
-                    if let Some(lbl) = ab.child().and_downcast::<gtk::Label>() {
-                        lbl.set_xalign(0.0);
-                    }
-                    let app = app.clone();
-                    let gfile = gfile.clone();
-                    ab.connect_clicked(move |inner| {
-                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
-                        popdown_menu(inner);
-                    });
-                    list.append(&ab);
+            gtk::glib::spawn_future_local(async move {
+                let ct = gfile
+                    .query_info_future(
+                        "standard::content-type",
+                        gio::FileQueryInfoFlags::NONE,
+                        gtk::glib::Priority::DEFAULT,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|i| i.content_type())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "application/octet-stream".into());
+                if !btn.is_mapped() {
+                    return; // the menu closed meanwhile
                 }
-                sub.set_child(Some(&list));
-                sub.set_parent(btn);
+                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                for app in gio::AppInfo::all_for_type(&ct) {
+                    let gfile = gfile.clone();
+                    list.append(&menu_button(&app.display_name(), move || {
+                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
+                    }));
+                }
+                let sub = menu_popover(&list);
+                sub.set_parent(&btn);
                 sub.popup();
             });
-        }
+        });
         menu.append(&open_with);
         menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
@@ -1634,44 +1920,23 @@ fn build_context_menu(
         item("Paste", MenuAction::Paste);
     }
     item("New Folder", MenuAction::NewFolder);
-    // Open a terminal (Kitty running fish) in this location — a directory row's own
-    // directory, else the column's. A leaf launch like Open/Open-With, so it spawns
-    // here rather than routing through the action path.
+    // Open the user's terminal in this location — a directory row's own directory,
+    // else the column's. A leaf launch like Open/Open-With, so it spawns here
+    // rather than routing through the action path.
     {
         let target = fav_dir.clone().unwrap_or_else(|| dir.to_path_buf());
-        let b = menu_button("Open Terminal Here");
-        b.connect_clicked(move |btn| {
-            let _ = std::process::Command::new("kitty")
-                .arg("--directory")
-                .arg(&target)
-                .arg("fish")
-                .spawn();
-            popdown_menu(btn);
-        });
-        menu.append(&b);
+        menu.append(&menu_button("Open Terminal Here", move || {
+            if let Err(e) = crate::util::open_terminal(&target) {
+                tracing::warn!(dir = ?target, "open terminal: {e}");
+            }
+        }));
     }
     // Only for a directory row: favourite *that* directory (the generic `item`
     // would send the column's dir, so this one carries `fav_dir` explicitly).
     if let Some(fav) = fav_dir {
-        let b = gtk::Button::with_label("Add to Favourites");
-        b.add_css_class("flat");
-        if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
-            lbl.set_xalign(0.0);
-        }
-        let s = sender.clone();
-        b.connect_clicked(move |btn| {
-            let _ = s.output(ColumnOutput::Menu {
-                action: MenuAction::AddFavourite,
-                dir: fav.clone(),
-            });
-            if let Some(p) = btn.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
-                p.popdown();
-            }
-        });
-        menu.append(&b);
+        menu.append(&action_item("Add to Favourites", MenuAction::AddFavourite, fav));
     }
-    pop.set_child(Some(&menu));
-    pop
+    menu_popover(&menu)
 }
 
 /// A bound row's child widgets, in the layout order `setup` builds them: icon ·
@@ -1714,6 +1979,22 @@ fn row_name_label(row: &gtk::Box) -> Option<gtk::Label> {
     name_stack(row)?
         .child_by_name("view")
         .and_downcast::<gtk::Label>()
+}
+
+/// The name an inline rename commits, or `None` when there is nothing to do.
+/// `original` is the text the edit started from — the row's *display* name — so
+/// pressing Enter on an untouched entry is a no-op even for a name with
+/// surrounding spaces, or one that isn't valid UTF-8 (whose display name differs
+/// from its on-disk bytes). An edited name is trimmed, and must stay a single
+/// path component: not empty, `.` or `..`, and free of `/` and NUL.
+#[cfg(feature = "console")]
+fn rename_target(original: &str, typed: &str) -> Option<String> {
+    if typed == original {
+        return None;
+    }
+    let name = typed.trim();
+    let invalid = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']);
+    (!invalid && name != original).then(|| name.to_string())
 }
 
 /// Flip a row's name slot to its edit entry, focused, with the name stem
@@ -1768,12 +2049,7 @@ fn apply_desired(selection: &gtk::MultiSelection, desired: &Rc<RefCell<Option<Pa
 /// path only — a desired re-apply or a spring-load open, never per-frame.
 fn select_path(selection: &gtk::MultiSelection, want: &Path) -> bool {
     for i in 0..selection.n_items() {
-        let path = selection
-            .item(i)
-            .and_downcast::<gio::FileInfo>()
-            .and_then(|info| crate::util::file_of(&info))
-            .and_then(|file| file.path());
-        if path.as_deref() == Some(want) {
+        if path_at(selection, i).as_deref() == Some(want) {
             selection.select_item(i, true);
             return true;
         }
@@ -1781,16 +2057,21 @@ fn select_path(selection: &gtk::MultiSelection, want: &Path) -> bool {
     false
 }
 
+/// The path of the model row at `pos`.
+fn path_at(selection: &gtk::MultiSelection, pos: u32) -> Option<PathBuf> {
+    selection
+        .item(pos)
+        .and_downcast::<gio::FileInfo>()
+        .and_then(|info| crate::util::file_of(&info))
+        .and_then(|file| file.path())
+}
+
 fn selected_path(selection: &gtk::MultiSelection) -> Option<PathBuf> {
     let set = selection.selection();
     if set.size() == 0 {
         return None;
     }
-    selection
-        .item(set.nth(0))
-        .and_downcast::<gio::FileInfo>()
-        .and_then(|info| crate::util::file_of(&info))
-        .and_then(|file| file.path())
+    path_at(selection, set.nth(0))
 }
 
 /// Scroll the first selected row into view, if there is one — a no-op on an empty or
@@ -1864,17 +2145,10 @@ fn drop_action() -> gtk::gdk::DragAction {
 fn selected_paths(selection: &gtk::MultiSelection) -> Vec<PathBuf> {
     let set = selection.selection();
     (0..set.size())
-        .filter_map(|i| {
-            selection
-                .item(set.nth(i as u32))
-                .and_downcast::<gio::FileInfo>()
-                .and_then(|info| crate::util::file_of(&info))
-                .and_then(|file| file.path())
-        })
+        .filter_map(|i| path_at(selection, set.nth(i as u32)))
         .collect()
 }
 
-/// Summarise a column's directory: folder/file counts and total file size.
 /// The search badge label of a row — the child after the lock image (see `setup`).
 /// Only the (console-only) `RefreshSearch` path looks it up after binding.
 #[cfg(feature = "console")]
@@ -1946,7 +2220,6 @@ fn header_text(c: HeaderCounts) -> String {
     )
 }
 
-/// Directories first, then case-insensitive by display name.
 /// The lowercased extension of a filename (empty when there's none) — the key for
 /// `SortMode::Type`.
 fn ext_of(name: &str) -> String {
@@ -1957,39 +2230,86 @@ fn ext_of(name: &str) -> String {
         .to_lowercase()
 }
 
-/// The column's row comparator. Folders always precede files (every mode); among
-/// peers, the shared `mode` picks the key — so re-sorting on a mode change is just
-/// `sorter.changed()` (the closure reads the new `mode`).
-fn file_sorter(mode: Rc<Cell<SortMode>>) -> gtk::Sorter {
-    gtk::CustomSorter::new(move |a, b| {
-        let a = a.downcast_ref::<gio::FileInfo>().unwrap();
-        let b = b.downcast_ref::<gio::FileInfo>().unwrap();
-        // Folders first, in every mode.
-        match (crate::util::is_dir(a), crate::util::is_dir(b)) {
-            (true, false) => return gtk::Ordering::Smaller,
-            (false, true) => return gtk::Ordering::Larger,
-            _ => {}
-        }
-        // Name is the key for `Name` and the tiebreaker for the others.
-        let by_name = || {
-            a.display_name()
-                .to_lowercase()
-                .cmp(&b.display_name().to_lowercase())
-        };
-        let ord = match mode.get() {
-            SortMode::Name => by_name(),
-            SortMode::Type => ext_of(&a.display_name())
-                .cmp(&ext_of(&b.display_name()))
-                .then_with(by_name),
-            // Newest first.
-            SortMode::Date => b
-                .attribute_uint64("time::modified")
-                .cmp(&a.attribute_uint64("time::modified"))
-                .then_with(by_name),
-            // Largest first.
-            SortMode::Size => b.size().cmp(&a.size()).then_with(by_name),
-        };
-        ord.into()
+/// The column's row order: folders before files in every mode, then the `mode`'s
+/// key, then the case-insensitive name as tiebreaker. Built from GTK's key-based
+/// sorters, so each row's keys (folder flag, casefolded name, extension,
+/// timestamp, size) are computed once per item and compared without calling back
+/// into Rust. A mode change installs a fresh sorter (`Resort`).
+fn file_sorter(mode: SortMode) -> gtk::MultiSorter {
+    let sorter = gtk::MultiSorter::new();
+    // Folders first (`true` sorts above `false` descending).
+    sorter.append(numeric_sorter_desc(crate::util::is_dir));
+    match mode {
+        SortMode::Name => {}
+        SortMode::Type => sorter.append(string_sorter(|info| ext_of(&info.display_name()))),
+        // Newest first.
+        SortMode::Date => sorter.append(numeric_sorter_desc(|info| {
+            info.attribute_uint64("time::modified")
+        })),
+        // Largest first.
+        SortMode::Size => sorter.append(numeric_sorter_desc(|info| info.size())),
+    }
+    // The name: the key for `Name`, the tiebreaker for the others. Casefolded and
+    // compared bytewise (no locale collation), matching a lowercase comparison.
+    sorter.append(string_sorter(|info| info.display_name().to_string()));
+    sorter
+}
+
+/// An expression evaluating `f` on a listing row's `FileInfo`.
+fn info_expression<T: gtk::glib::value::ValueType>(
+    f: impl Fn(&gio::FileInfo) -> T + 'static,
+) -> gtk::ClosureExpression {
+    gtk::ClosureExpression::with_callback(gtk::Expression::NONE, move |args| {
+        let info = args[0]
+            .get::<gio::FileInfo>()
+            .expect("sorted items are FileInfos");
+        f(&info)
     })
-    .upcast()
+}
+
+/// A case-insensitive, non-collating string sorter over `key`.
+fn string_sorter(key: impl Fn(&gio::FileInfo) -> String + 'static) -> gtk::StringSorter {
+    let sorter = gtk::StringSorter::new(Some(info_expression(key)));
+    sorter.set_ignore_case(true);
+    sorter.set_collation(gtk::Collation::None);
+    sorter
+}
+
+/// A numeric sorter over `key`, largest first.
+fn numeric_sorter_desc<T: gtk::glib::value::ValueType>(
+    key: impl Fn(&gio::FileInfo) -> T + 'static,
+) -> gtk::NumericSorter {
+    let sorter = gtk::NumericSorter::new(Some(info_expression(key)));
+    sorter.set_sort_order(gtk::SortType::Descending);
+    sorter
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "console")]
+    use super::rename_target;
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn unedited_rename_is_a_no_op() {
+        // Surrounding spaces are part of the name; Enter on the untouched entry
+        // must not strip them.
+        assert_eq!(rename_target(" foo", " foo"), None);
+        assert_eq!(rename_target("foo ", "foo "), None);
+        // A non-UTF-8 name's display form (with a replacement char) is what the
+        // entry starts from — unchanged, it must not rename to that lossy form.
+        assert_eq!(rename_target("caf\u{fffd}", "caf\u{fffd}"), None);
+    }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn edited_rename_is_trimmed_and_validated() {
+        assert_eq!(rename_target("a.txt", "b.txt"), Some("b.txt".into()));
+        assert_eq!(rename_target("a.txt", "  b.txt "), Some("b.txt".into()));
+        // Trimming back to the original is no change.
+        assert_eq!(rename_target("a.txt", "a.txt "), None);
+        for bad in ["", "   ", ".", "..", "x/y", "../up", "nul\0byte"] {
+            assert_eq!(rename_target("a.txt", bad), None, "{bad:?}");
+        }
+    }
 }
