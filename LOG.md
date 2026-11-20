@@ -5,6 +5,32 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-20 — Single instance, windows, FileManager1, set-default (merged branch)
+
+Built in a worktree, merged here.
+
+- **Not `RelmApp`**: it runs one root component built at startup (and would build a window even in
+  D-Bus service mode). Each window is its own `App` controller, kept until GTK's `window-removed`
+  — `destroy` never fires while the controller holds the window (probed). Closing a window shuts its
+  `App` down; the column-leak tripwire reported every column freed.
+- **Debug builds stay `NON_UNIQUE`** (`cfg(debug_assertions)`), the old footgun guard; release
+  builds are unique with `HANDLES_OPEN`; `ASTROLABE_UNIQUE=1` overrides for testing. A bare launch
+  passes `"."` so the hand-off opens the launching shell's directory. Arguments reach GApplication
+  as raw bytes (gio-rs's `&str` API would mangle non-UTF-8 names).
+- **FileManager1 is gated on GIO's view of the default**, checked at startup — Wolfgang's choice:
+  until he switches, Show in folder stays with his current file manager. The `set-default` script
+  installs a *user* service file, which outranks Nautilus's system one — tested on `dbus-daemon` in
+  a private session; the real bus here is dbus-broker, untested.
+- **Which layer gave (P2, the principle):** "location is a single source of truth" now reads per
+  window, and shared state lives in files. Two windows saving favourites from their own in-memory
+  lists would have lost each other's edits.
+- Verified on a private D-Bus session with sandboxed XDG dirs and Broadway: hand-off by URI,
+  relative path and bare launch; Ctrl+N/W/Q; open-on-file selecting a hidden file; all three
+  FileManager1 methods, including activation of a stopped instance via the service file; both
+  scripts end to end in a sandboxed HOME. `ShowItemProperties` selects the item until the properties
+  dialog lands. Known gap: ejecting a device from one window doesn't move *other* windows off it, so
+  their open folders can keep it busy (the eject then fails with a message).
+
 ## 2026-11-20 — Clipboard and drag-and-drop with other apps (merged branch)
 
 Built in a worktree, merged here. Copy/Cut publish one clipboard entry in four formats

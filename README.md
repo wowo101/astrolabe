@@ -114,7 +114,10 @@ mise run run        # navigator only (needs gtk4 + libadwaita, both already pres
 mise run check      # type-check
 ```
 
-The first argument is the starting directory (defaults to `.`). mise pins the Rust
+The first argument is where to open: a directory, or a file (its folder opens with the file
+selected), as a path or `file://` URI; it defaults to `.`. Debug builds run as independent
+processes (so a fresh `cargo run` never hands off to a stale instance); set `ASTROLABE_UNIQUE=1` to
+test the single-instance behaviour of a release build. mise pins the Rust
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
 default is required. (`mise exec -- cargo run` also works and skips the task runner.)
 
@@ -150,8 +153,16 @@ Or build and install from source:
 
 ```sh
 mise run install     # release build → ~/.local/bin + a .desktop entry & icon (see dist/)
-mise run uninstall   # remove it
+mise run uninstall   # remove it (also undoes set-default)
+mise run set-default    # make Astrolabe the folder handler + "Show in folder" provider
+mise run unset-default  # hand both back to the previous file manager
 ```
+
+`install.sh` never changes the default file manager. `set-default` runs `xdg-mime default` for
+`inode/directory` (recording the previous handler under `$XDG_STATE_HOME/astrolabe`) and installs a
+user D-Bus service file for `org.freedesktop.FileManager1`, so other apps' **Show in folder** reaches
+Astrolabe — starting it if needed. Astrolabe answers `FileManager1` (`ShowFolders`, `ShowItems`,
+`ShowItemProperties`) only while it is the `inode/directory` default, checked at startup.
 
 This installs the release binary to `~/.local/bin/astrolabe` and a `.desktop` launcher with an
 **absolute** `Exec` path (graphical launchers don't inherit your shell `PATH`). It ships with the
@@ -164,17 +175,22 @@ change them; see [`dist/README.md`](./dist/README.md). Override the location wit
 > **After changing the code, re-run `mise run install` to update the installed app.**
 > `~/.local/bin/astrolabe` is a *copy* from a release build — `git commit`, `cargo build`, and
 > `mise run run` never touch it, and your launcher (app menu, DMS, `.desktop`) runs that installed
-> copy, not `target/`. So a rebuild-in-place won't reach the launcher until you reinstall. Close any
-> open Astrolabe window first: it keeps executing the old binary until relaunched.
+> copy, not `target/`. So a rebuild-in-place won't reach the launcher until you reinstall. The
+> installed app is a **single instance**: quit it (Ctrl+Q, or close every window) after
+> reinstalling — a new launch otherwise just opens another window in the old running binary.
 
 **Launching from a terminal.** With `~/.local/bin` on your `PATH` (from the install above),
-`astrolabe [DIR]` opens the browser at `DIR` (default: the current directory); append `&` to detach it
-from the shell. The directory opens **selected in its filesystem context** — the browser root stays `/`
+`astrolabe [DIR|FILE]` opens a window at `DIR` (default: the current directory), or at `FILE`'s folder
+with it selected; append `&` to detach it from the shell. With Astrolabe already running, the launch
+opens **a new window** in that instance and returns at once. **Ctrl+N** opens a new window at the
+current folder, **Ctrl+W** closes one, **Ctrl+Q** quits. Each window has its own location; favourites
+are shared (every window follows the favourites file). The directory opens **selected in its
+filesystem context** — the browser root stays `/`
 and the target is navigated to (highlighted in its parent column), not shown as a standalone root.
 
-**Runtime deps:** image previews need **`glycin-loaders`** (GTK ≥ 4.20 decodes images via
-glycin; without the loaders `Texture::from_file` fails and the preview shows a generic icon) —
-`sudo pacman -S glycin-loaders`. Compress uses **`bsdtar`** (libarchive, normally already present).
+**Runtime deps:** image previews need glycin's loaders (GTK ≥ 4.20 decodes images via glycin;
+without them `Texture::from_file` fails and the preview shows a generic icon). On Arch they ship in
+the **`glycin`** package (2.2.6 here; the separate `glycin-loaders` package no longer exists). Compress uses **`bsdtar`** (libarchive, normally already present).
 Acting on **non-writable** locations elevates via **`pkexec`** (polkit, normally present), which needs
 a polkit **authentication agent** running in the session to show its prompt. **Space** quick-look needs
 **`sushi`** (GNOME's previewer — `sudo pacman -S sushi`); without it, Space is a no-op. Richer **file
@@ -598,8 +614,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 **Phase 7 — Files replacement** (scope moved 2026-11-19; `DESIGN.md` North star, P3)
 - [x] **Review fixes**: the 2026-11-19 code review's correctness and performance findings.
-- [ ] **System integration**: single-instance app with new windows, `org.freedesktop.FileManager1`
-      on D-Bus ("Show in folder" from other apps), launch-by-URI.
+- [x] **System integration**: single instance with a window per launch, Ctrl+N/W/Q, open-on-file,
+      `org.freedesktop.FileManager1` while default, `set-default` / `unset-default` (see Standalone
+      install).
 - [x] **Clipboard & drag-and-drop with other apps** (see Copy / Move and Drag & drop).
 - [x] **Standard shortcuts** (see Keyboard above), including `/` find and a confirmed Shift+Delete.
 - [x] **Trash view** with Restore and Empty Trash (Phase 6 list).

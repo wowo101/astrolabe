@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install Astrolabe for standalone use: drop the binary + a .desktop entry +
-# icon into the XDG user dirs, so it launches from your app menu (and can be the
-# default folder handler) without `mise run`.
+# icon into the XDG user dirs, so it launches from your app menu without `mise run`.
+# It becomes *offerable* as a folder handler (the .desktop lists inode/directory) but
+# is not made the default: set-default.sh does that, and unset-default.sh reverts it.
 #
 # Works two ways:
 #   • from a release tarball — uses the prebuilt `astrolabe` next to this script;
@@ -93,6 +94,7 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && \
     gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 
 echo "Installed → $BIN_DIR/astrolabe. 'Astrolabe' should appear in your launcher."
+echo "The default folder handler is unchanged; set-default.sh (mise run set-default) makes it Astrolabe."
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "Note: $BIN_DIR is not on your PATH — add it to launch 'astrolabe' from a terminal." ;;

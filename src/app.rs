@@ -148,6 +148,9 @@ pub struct App {
     /// location can be highlighted (without rebuilding the rail on every nav).
     #[cfg(feature = "console")]
     favourite_buttons: RefCell<Vec<(PathBuf, gtk::Button)>>,
+    /// Watches the favourites file, which every window shares; `None` if it can't.
+    #[cfg(feature = "console")]
+    favourites_watch: Option<gio::FileMonitor>,
     /// The columns scroller's horizontal adjustment, so navigation can explicitly
     /// reveal the deepest column (rather than auto-snapping to the right edge on any
     /// width change). `None` until laid out.
@@ -262,6 +265,8 @@ pub enum AppMsg {
     Nav(Nav),
     /// Jump to a directory (breadcrumb click).
     NavigateTo(PathBuf),
+    /// Open another window at this window's current folder (Ctrl+N).
+    NewWindow,
     /// Toggle whether hidden files are shown.
     SetShowHidden(bool),
     /// Change the sort mode (re-sorts every column). The switch is in the console
@@ -411,6 +416,10 @@ pub enum AppMsg {
     /// Remove the favourite for `path` from the rail (its right-click menu).
     #[cfg(feature = "console")]
     RemoveFavourite(PathBuf),
+    /// The favourites file changed (another window, or by hand) — re-read it and
+    /// rebuild the rail if it differs.
+    #[cfg(feature = "console")]
+    ReloadFavourites,
     /// Cancel a held copy/move set (Escape) — clears it, the cut dimming and our claim
     /// on the system clipboard.
     #[cfg(feature = "console")]
@@ -740,6 +749,21 @@ impl App {
         // Navigation always lands on a directory → show the map.
         #[cfg(feature = "treemap")]
         self.show_map_pane();
+    }
+
+    /// Steer to `path`: a directory is navigated to; a file is selected in its
+    /// folder's column and previewed (scrolled to `line` for a grep hit). Shown even
+    /// when it is hidden (show-hidden switches on).
+    fn reveal_entry(&mut self, path: &Path, line: Option<u32>) {
+        if path.is_dir() {
+            self.go_to(path);
+        } else if let Some(parent) = path.parent() {
+            self.reveal_hidden_in_path(path);
+            self.go_to(parent);
+            let last = self.columns.len().saturating_sub(1);
+            self.columns.send(last, ColumnInput::SelectChild(path.to_path_buf()));
+            self.show_file(path, last, line, None);
+        }
     }
 
     /// Drop every column past `depth` and truncate `nav.path` with them, keeping the
@@ -1806,7 +1830,7 @@ impl App {
 
 #[relm4::component(pub)]
 impl SimpleComponent for App {
-    type Init = PathBuf;
+    type Init = crate::launch::OpenTarget;
     type Input = AppMsg;
     type Output = ();
 
@@ -1867,7 +1891,7 @@ impl SimpleComponent for App {
     }
 
     fn init(
-        root_path: Self::Init,
+        target: Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -2070,6 +2094,8 @@ impl SimpleComponent for App {
             favourites_bar: None,
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
+            favourites_watch: None,
             columns_hadj: None,
             default_col_width: crate::column::default_width(),
             last_hover_col: Cell::new(None),
@@ -2483,6 +2509,13 @@ impl SimpleComponent for App {
             crate::devices::watch(&model.volume_monitor, move || {
                 let _ = input.send(AppMsg::DevicesChanged);
             });
+
+            // Favourites are shared by every window through their file: follow it,
+            // so another window's change (or a hand edit) shows here too.
+            let input = sender.input_sender().clone();
+            model.favourites_watch = crate::favourites::watch(move || {
+                let _ = input.send(AppMsg::ReloadFavourites);
+            });
         }
 
         // Keyboard shortcuts for the browser, scoped to the columns area so they
@@ -2547,8 +2580,12 @@ impl SimpleComponent for App {
 
         // Expand from `/` down to the starting directory (builds the intermediate
         // columns, selects the trail, refreshes the breadcrumb, and records the
-        // first history entry). When the start dir *is* `/` this is a no-op chain.
-        model.go_to(&root_path);
+        // first history entry) — and, when the window was opened for an entry in
+        // it, select that entry. When the start dir *is* `/` this is a no-op chain.
+        match &target.select {
+            Some(entry) => model.reveal_entry(entry, None),
+            None => model.go_to(&target.dir),
+        }
 
         ComponentParts { model, widgets }
     }
@@ -2671,6 +2708,14 @@ impl SimpleComponent for App {
                 // twice"). A mouse jump leaves focus where it is.
                 self.go_to(&path);
                 self.preview.emit(PreviewMsg::Hide);
+            }
+
+            // Open the current folder in a new window — through the application's
+            // `open`, the same path a second launch takes (see launch.rs).
+            AppMsg::NewWindow => {
+                if let (Some(app), Some(dir)) = (self.window.application(), self.nav.path.last()) {
+                    app.open(&[gio::File::for_path(dir)], "");
+                }
             }
 
             AppMsg::SetShowHidden(show) => {
@@ -2937,7 +2982,9 @@ impl SimpleComponent for App {
             AppMsg::FavouriteChosen { path, icon } => {
                 let label = crate::favourites::label_for(&path);
                 {
+                    // Read-modify-write: another window may have saved since we read.
                     let mut favs = self.favourites.borrow_mut();
+                    *favs = crate::favourites::load();
                     if !favs.iter().any(|f| f.path == path) {
                         favs.push(crate::favourites::Favourite { path, icon, label });
                         crate::favourites::save(&favs);
@@ -3007,10 +3054,21 @@ impl SimpleComponent for App {
             AppMsg::RemoveFavourite(path) => {
                 {
                     let mut favs = self.favourites.borrow_mut();
+                    *favs = crate::favourites::load();
                     favs.retain(|f| f.path != path);
                     crate::favourites::save(&favs);
                 }
                 self.rebuild_favourites(&sender);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::ReloadFavourites => {
+                let fresh = crate::favourites::load();
+                if *self.favourites.borrow() != fresh {
+                    tracing::debug!(count = fresh.len(), "favourites changed on disk; rebuilding the rail");
+                    *self.favourites.borrow_mut() = fresh;
+                    self.rebuild_favourites(&sender);
+                }
             }
 
             // Space quick-look: pop the selected file in GNOME Sushi's floating
@@ -3761,16 +3819,7 @@ impl SimpleComponent for App {
             // A results row was activated → steer the browser to that path (and, for
             // a grep hit, scroll the preview to the matched line).
             #[cfg(feature = "console")]
-            AppMsg::ResultSelected { path, line } => {
-                if path.is_dir() {
-                    self.go_to(&path);
-                } else if let Some(parent) = path.parent() {
-                    self.go_to(parent);
-                    let last = self.columns.len().saturating_sub(1);
-                    self.columns.send(last, ColumnInput::SelectChild(path.clone()));
-                    self.show_file(&path, last, line, None);
-                }
-            }
+            AppMsg::ResultSelected { path, line } => self.reveal_entry(&path, line),
 
             #[cfg(feature = "console")]
             AppMsg::CloseResults => {

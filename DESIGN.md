@@ -47,7 +47,10 @@ webview or a toolkit with a known Wayland scroll defect.
 "Where am I" lives in one place (`NavState`: one directory per column + the focused
 index). The visible columns are a **pure function** of that state. No widget is allowed to
 *be* the truth about location; widgets are kept in sync with the state. This is what makes
-navigation predictable and fully keyboard-driveable.
+navigation predictable and fully keyboard-driveable. Location is **per window**: each window owns its
+`NavState`. What windows share lives in files, which are the single source of truth for it —
+favourites are re-read before every change and followed by a file watch, so two windows can't
+overwrite each other's edits.
 
 ### P3 — Navigation vs. mutation (the central cut)
 **Navigation is movement *between* directories. Actions happen *in* a directory (the
