@@ -149,8 +149,8 @@ Miller browser the column to the right of a selection *is* its contents: a direc
 a file's preview (a multi-selection's summary). So the preview is a column, as in Finder. The map
 answers a different question — where the selection sits among its siblings by size — and that
 question matters most at the moment you select something, so the map never swaps away: while the
-pane is expanded it frames the current directory and highlights the selected file or set, the rest
-dimmed.
+pane is expanded it frames the current directory and highlights the selected file or set, leaving
+the other cells as they are, so the folder still reads as a whole.
 
 **The seam bar names the selection, and is the one always-visible line.** The framed directory, a
 selected file, or a multi-selection — the seam states its name and size/count. So a single line
@@ -184,8 +184,7 @@ by saturating the main thread, the list highlight with it — on directories of 
 in the header + squarified children (cached recursive `du`); drill on a child, go up via the header;
 animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; a selected file is
 highlighted on the map while its preview opens as a column (clicking a file cell selects it the same
-way); and a **multi-selection shows the set highlighted on the map** (rest dimmed; the P6 set made
-spatial). The map feature is complete. Dynamic-range failure persists (a dominant child fills the
+way); and a **multi-selection shows the set highlighted on the map** (the P6 set made spatial). The map feature is complete. Dynamic-range failure persists (a dominant child fills the
 level) — zoom/drill cope; log-area scaling is the other lever.
 
 ### P8 — The action bar governs everything below it

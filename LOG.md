@@ -5,6 +5,23 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — First use: the preview column's reveal, the map's dimming, the sort toggle
+
+Wolfgang's feedback on the installed build.
+
+- **The preview column opened out of view.** `scroll_to_end` scrolled from an idle, which on Broadway
+  runs after the new column is laid out (Broadway draws at once) but on Wayland can run before the
+  frame that lays it out, since frames follow the display's clock. It now also scrolls after the
+  next change to the scroll range, dropping that second pass after half a second if the range
+  doesn't change. Directory columns go through the same function.
+- **The map dimmed everything but the selection.** *Which layer gave:* the design. The dimming came
+  from the multi-selection highlight, written when the map was the only place a set showed; with the
+  map always visible it hid the folder it's meant to show. Selected cells are now lightened with an
+  accent ring, and the others stay as they are.
+- **The sort direction pair** shows the chosen half with an accent tint.
+
+---
+
 ## 2026-11-22 — Sort keys and directions, a Files-style context menu, the preview as a column
 
 Three requests from Wolfgang, design choices asked up front: the sort popover's layout (key radios

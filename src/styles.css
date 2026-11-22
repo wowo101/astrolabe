@@ -429,3 +429,10 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     margin: 2px 0 4px 18px;
     font-size: 0.85em;
 }
+
+/* Sort popover: the chosen direction carries the accent, so it reads at a glance
+   against the other half of the pair. */
+.sort-direction > button:checked {
+    background-color: alpha(@accent_bg_color, 0.22);
+    color: @accent_color;
+}

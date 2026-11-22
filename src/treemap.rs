@@ -117,7 +117,7 @@ mod imp {
         /// the hover or the nodes change — so the per-frame draw looks the hovered
         /// cell up by cheap index equality, not an O(n) `PathBuf` compare per frame.
         pub(super) hover_index: Cell<Option<usize>>,
-        /// The selected file or set: these cells are highlighted, the rest dimmed.
+        /// The selected file or set: these cells are highlighted.
         pub(super) selection: RefCell<HashSet<PathBuf>>,
         /// A sizing walk is in flight: overlay a "Computing…" badge **on top of** the
         /// (progressively refining) cells until it settles. Unlike a whole-pane
@@ -636,8 +636,7 @@ impl Treemap {
         pending.or_else(|| self.inner.current.borrow().clone())
     }
 
-    /// Highlight the selected file or set (the rest dims); pass an empty set to
-    /// clear.
+    /// Highlight the selected file or set; pass an empty set to clear.
     pub fn set_selection(&self, paths: Vec<PathBuf>) {
         // A selection is a settled-state highlight: stop the zoom timeline too
         // (the MapArea drops the Anim, but the adw animation keeps ticking otherwise).
@@ -1085,8 +1084,8 @@ fn cells_texture(
     Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32))))
 }
 
-/// Render the static cell layer — every cell in its settled state (selected /
-/// dimmed / normal). The hover highlight is
+/// Render the static cell layer — every cell in its settled state (selected or
+/// normal). The hover highlight is
 /// *not* here: it's drawn separately (see `draw_hover_cell`) so this layer can be
 /// cached and a hover needn't repaint every cell.
 fn render_static(
@@ -1105,13 +1104,10 @@ fn render_static(
 
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
     set_cell_font(&cr);
-    let has_selection = !selection.is_empty();
     for (i, r) in layout {
         let node = &nodes[*i];
         let state = if selection.contains(&node.path) {
             CellState::Selected
-        } else if has_selection {
-            CellState::Dimmed
         } else {
             CellState::Normal
         };
@@ -1524,10 +1520,9 @@ fn set_cell_font(cr: &cairo::Context) {
 enum CellState {
     Normal,
     Hovered,
-    /// In the active multi-selection (highlighted with an accent ring).
+    /// The selected file, or a member of the selected set (lightened, with an
+    /// accent ring); the other cells stay as they are.
     Selected,
-    /// Not in the active multi-selection (receded so the set stands out).
-    Dimmed,
 }
 
 /// A placeholder cell for an entry with **no disk usage** — an empty folder or a
@@ -1576,11 +1571,6 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
     let (mut red, mut green, mut blue) =
         if empty { empty_wash(color_for(node)) } else { color_for(node) };
     match state {
-        CellState::Dimmed => {
-            red *= 0.4;
-            green *= 0.4;
-            blue *= 0.4;
-        }
         CellState::Hovered | CellState::Selected => {
             red = (red + 0.16).min(1.0);
             green = (green + 0.16).min(1.0);
@@ -1600,7 +1590,7 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.8);
             cr.set_line_width(2.0);
         }
-        CellState::Normal | CellState::Dimmed => {
+        CellState::Normal => {
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
             cr.set_line_width(1.0);
         }
@@ -1616,7 +1606,7 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
     // Label ink. A sized cell is a mid-tone, so near-white text reads well; an empty
     // cell's pale wash washes near-white out (every channel ≥ 0.62), so the name/size
     // would be illegible. Pick the ink by the cell's *actual* luminance instead — dark
-    // grey on the pale wash, flipping back to light if a dimmed selection darkens it.
+    // grey on the pale wash.
     let ink = if empty {
         let lum = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
         if lum > 0.6 { (0.15, 0.15, 0.15) } else { (0.97, 0.97, 0.97) }

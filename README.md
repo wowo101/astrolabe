@@ -290,7 +290,7 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       bar orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
       created** or **Size**, each ascending or descending: a popover of key radios over a two-button
       direction row labelled for the key (A–Z / Z–A, Oldest / Newest first, Smallest / Largest
-      first). Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
+      first), the chosen half tinted with the accent. Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
       largest first). Folders always come first, sorted among themselves by the same key; the name
       breaks ties. Date created reads the file's birth time and falls back to the modification time
       where the filesystem keeps none (`/proc`, some network mounts). Selection
@@ -380,7 +380,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       `gtk::Widget` + `snapshot`), then per frame only a transform + opacity (text-free during the
       morph so it scales cleanly). Eased ~200ms; survives rapid navigation. (`DESIGN.md` P7.)
 - [x] **The bottom pane is always the map** while it's expanded: it frames the current directory and
-      highlights the selected file or files (the rest dimmed). The file preview lives in the columns
+      highlights the selected file or files (lightened, with an accent ring; the other cells stay as
+      they are). The file preview lives in the columns
       (see Preview above), so selecting a file never swaps the map away (`DESIGN.md` P7).
 - [x] **A directory with no disk usage is shown truthfully, not just "Empty".** A folder that
       holds only **empty subfolders / zero-byte files** has no area to draw, but it isn't empty — so
@@ -392,7 +393,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **File interaction in the map**: clicking a file cell selects its row in the browser, opening
       the preview column and highlighting the cell (mirrors selecting it in a column).
 - [x] **Multiselect↔map tie** (P6): a multi-selection (Ctrl/Shift in a column) shows the **map with
-      the set highlighted** (the rest dimmed), its count·size in the seam and the preview column —
+      the set highlighted**, its count·size in the seam and the preview column —
       the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*

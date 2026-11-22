@@ -941,8 +941,7 @@ impl App {
     }
 
     /// Show the preview column (rightmost, beside the selection's column) and
-    /// scroll it into view. Set visible here, synchronously, so the deferred scroll
-    /// in [`reveal_deepest_column`](Self::reveal_deepest_column) sees it laid out.
+    /// scroll it into view once it's laid out (see `util::scroll_to_end`).
     /// (`GtkViewport::scroll_to` on the just-shown column measured it before its
     /// first allocation and scrolled to the start instead.)
     fn show_preview_column(&self) {
@@ -2699,8 +2698,8 @@ impl SimpleComponent for App {
                 self.truncate_to(index + 1);
                 self.rebuild_breadcrumb(true);
 
-                // The preview column summarises the set; the map highlights it (the
-                // rest dimmed) and the seam header names it, collapsed or not (P6, P7).
+                // The preview column summarises the set; the map highlights it and the
+                // seam header names it, collapsed or not (P6, P7).
                 self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.show_preview_column();
                 #[cfg(feature = "treemap")]
@@ -4053,7 +4052,6 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     // so it must read the new key from here, not from the app's cell.
     let mode = Rc::new(Cell::new(initial));
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    list.add_css_class("sort-menu");
 
     // The direction pair; its labels follow the key.
     let ascending = gtk::ToggleButton::new();
@@ -4061,6 +4059,7 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     descending.set_group(Some(&ascending));
     let directions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     directions.add_css_class("linked");
+    directions.add_css_class("sort-direction");
     directions.set_homogeneous(true);
     directions.set_margin_top(4);
     directions.append(&ascending);

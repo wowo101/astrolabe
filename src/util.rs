@@ -128,12 +128,38 @@ pub fn set_row_icon(image: &gtk::Image, info: &gio::FileInfo) {
 }
 
 /// Scroll an adjustment to its far end (reveal the rightmost column / the current
-/// breadcrumb segment). Deferred to idle so it runs *after* the new content is
-/// allocated and `upper` has settled — doing it synchronously races the layout
-/// (which once left freshly-added content scrolled just out of view).
+/// breadcrumb segment), once the content just added has been laid out. Done from
+/// an idle, and again after the next change to the adjustment's range: on a
+/// compositor the idle can run before the frame that lays the new content out
+/// (frames follow the display's clock), which left a just-opened preview column
+/// out of view on Wayland while Broadway, drawing at once, showed it. A range that
+/// doesn't change within half a second (the content already fitted) drops the
+/// second pass.
 pub fn scroll_to_end(adj: &gtk::Adjustment) {
+    let to_end = |adj: &gtk::Adjustment| {
+        let adj = adj.clone();
+        gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
+    };
+    to_end(adj);
+    let handler: std::rc::Rc<std::cell::RefCell<Option<gtk::glib::SignalHandlerId>>> =
+        Default::default();
+    let id = adj.connect_changed({
+        let handler = handler.clone();
+        move |adj| {
+            // The range changes inside the allocation pass; scroll after it.
+            to_end(adj);
+            if let Some(id) = handler.borrow_mut().take() {
+                adj.disconnect(id);
+            }
+        }
+    });
+    *handler.borrow_mut() = Some(id);
     let adj = adj.clone();
-    gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+        if let Some(id) = handler.borrow_mut().take() {
+            adj.disconnect(id);
+        }
+    });
 }
 
 /// Terminal emulators `open_terminal` falls back to, in order, when neither
