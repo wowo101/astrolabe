@@ -18,10 +18,21 @@ The menu follows Files 51's layout, read from the menu definition inside `/usr/b
 closes the open section of the file menu, ends with Open Scripts Folder, and is absent from the
 empty-space menu. A script gets what Files passes: the selected names as arguments, the column's
 folder as working directory, and the newline-ended path and URI lists plus the current URI. Both of
-his scripts read the path list first. The run goes through the console's command path, so it is
-logged, streams its output, can be stopped and gets the folder's mise environment. Files gives the
-script no such record. The logged line writes the script as `~/'…'`, which `sh` expands (checked);
-the full path took a whole line. The template listing and the new script listing share one folder
+his scripts read the path list first. Names are passed as Files passes them, a leading `-`
+included. The run goes through the console's command path, so it is logged, streams its output
+and can be stopped. Files gives the script no such record. It skips the folder's env overrides and
+`mise exec`: a script must not pick up a project's toolchain or fail on its untrusted `mise.toml`.
+The logged line writes the script as `~/'…'`, which `sh` expands (checked); the full path took a
+whole line. Menu items carry paths as bytes, so a script whose name isn't valid UTF-8 reaches the
+action and gets its refusal message.
+
+An independent review found a bug that predates this change, which scripts made easy to hit. A
+right-click on a row already inside a multi-selection didn't tell the app, so the action target
+could still be an earlier right-click in another column. Repro on Broadway: select all seven
+entries of `fx`, right-click the folder `sa` in the column to the left, close the menu, right-click
+an entry of the set and run a probe script. Before the fix the script got `sa`'s path; after it,
+the seven names. Trash, Copy and Compress read the same target, so Trash could have hit the wrong
+folder. A right-click now always sends its target set. The template listing and the new script listing share one folder
 walker, which takes a labelling rule: a template's stem, or an executable's full name.
 
 Checked on Broadway with a probe script: one file, all seven entries of a folder, a sub-folder

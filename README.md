@@ -575,7 +575,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       sniffing the file only when its name gives none. On empty space:
       **New Folder… / New Document ▸ / Open in Terminal** │ **Paste** (while a set is held) **/ Select
       All** │ **Empty Trash…** (in the Trash) │ **Properties** (of the column's folder). Each item runs
-      the same action as its key. Right-click targets the row without navigating into it;
+      the same action as its key. Right-click targets the row, or the multi-selection holding it,
+      without navigating into it;
       a left click on that row afterwards opens it (preview or descend) instead of starting a rename.
       In a column whose rows fill its height, the only empty space is the list's 8 px bottom
       padding, at the end of its scroll; Paste and New Folder stay on their keys.
@@ -588,9 +589,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       there by full name, sub-folders as submenus, then **Open Scripts Folder**, which shows the
       folder in the columns. A script runs in the column's folder with the selected names as
       arguments and the variables Files sets (`NAUTILUS_SCRIPT_SELECTED_FILE_PATHS`,
-      `NAUTILUS_SCRIPT_SELECTED_URIS`, `NAUTILUS_SCRIPT_CURRENT_URI`). It runs like a console
-      command: the log records it (`~/'.local/share/nautilus/scripts/…' 'name'`), streams its
-      output and offers the stop button. It is not undoable. Not offered in the Trash.
+      `NAUTILUS_SCRIPT_SELECTED_URIS`, `NAUTILUS_SCRIPT_CURRENT_URI`), in Astrolabe's own
+      environment (no folder overrides or mise toolchain, as in Files). The log records it
+      (`~/'.local/share/nautilus/scripts/…' 'name'`), streams its output and offers the stop
+      button. It is not undoable. Not offered in the Trash.
 - [x] **Open in Terminal**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
       first known terminal on `PATH`) running your shell in the clicked folder (or the column's
       folder from empty space) — a leaf launch like Open, not a filesystem action.

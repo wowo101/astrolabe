@@ -372,9 +372,10 @@ pub enum AppMsg {
         dest: PathBuf,
         copy: bool,
     },
-    /// A right-click set the action target (without navigating into it).
+    /// A right-click set the action target (without navigating into it): the
+    /// clicked row, or the multi-selection containing it.
     #[cfg(feature = "console")]
-    ColumnContextTarget { index: usize, path: PathBuf },
+    ColumnContextTarget { index: usize, paths: Vec<PathBuf> },
     /// Run a command. `reveal` marks a typed command, recorded for autosuggestion;
     /// actions pass `false`. Either way the history opens only once the command
     /// produces output (see `CommandOutput`). `commit`, if set, records the command
@@ -1983,8 +1984,8 @@ impl SimpleComponent for App {
                     AppMsg::ColumnDropped { uris, dest, copy }
                 }
                 #[cfg(feature = "console")]
-                ColumnOutput::ContextTarget { index, path } => {
-                    AppMsg::ColumnContextTarget { index, path }
+                ColumnOutput::ContextTarget { index, paths } => {
+                    AppMsg::ColumnContextTarget { index, paths }
                 }
                 #[cfg(feature = "console")]
                 ColumnOutput::ShowProperties(paths) => AppMsg::ShowProperties(paths),
@@ -3162,9 +3163,9 @@ impl SimpleComponent for App {
 
             // A right-click set the action target without navigating into it.
             #[cfg(feature = "console")]
-            AppMsg::ColumnContextTarget { index, path } => {
+            AppMsg::ColumnContextTarget { index, paths } => {
                 self.nav.focused = index;
-                *self.selection.borrow_mut() = vec![path];
+                *self.selection.borrow_mut() = paths;
                 self.update_action_bar();
             }
 
@@ -3295,9 +3296,7 @@ impl SimpleComponent for App {
                 }
             }
 
-            // Extract an archive into a new folder beside it, named after it ("x.tar.gz"
-            // → "x/", or "x 2/" if taken), with bsdtar (libarchive: zip, tar.*, 7z, rar,
-            // iso, cpio …). Undo trashes the folder; then drop into rename on it.
+            // Run a context-menu script on the selection, as a logged command.
             #[cfg(feature = "console")]
             AppMsg::ActionRunScript { dir, script } => {
                 let selection = self.selection.borrow().clone();
@@ -3313,6 +3312,9 @@ impl SimpleComponent for App {
                 }
             }
 
+            // Extract an archive into a new folder beside it, named after it ("x.tar.gz"
+            // → "x/", or "x 2/" if taken), with bsdtar (libarchive: zip, tar.*, 7z, rar,
+            // iso, cpio …). Undo trashes the folder; then drop into rename on it.
             #[cfg(feature = "console")]
             AppMsg::ActionExtract(archive) => {
                 let (Some(parent), Some(name)) = (archive.parent(), archive.file_name()) else {
@@ -3536,6 +3538,7 @@ impl SimpleComponent for App {
                 if self.nav.deepest().is_some_and(|d| !d.is_dir()) {
                     self.prune_missing();
                 }
+                let is_script = script.is_some();
                 let (cwd, script_env) = match script {
                     Some(ScriptRun { cwd, env }) => (cwd, env),
                     None => (
@@ -3593,8 +3596,6 @@ impl SimpleComponent for App {
                 );
                 launcher.set_cwd(&cwd);
                 own_process_group(&launcher);
-                // A script's variables reach it through `mise exec`, which passes
-                // its environment on.
                 for (key, value) in &script_env {
                     launcher.setenv(key, value, true);
                 }
@@ -3603,9 +3604,12 @@ impl SimpleComponent for App {
                 // gets *this directory's* declared env (like a real terminal here);
                 // our session overrides go on top via `env` so they still win.
                 // Without mise, apply overrides to the launcher and run sh directly.
-                let overrides = self.contexts.overrides_for(&cwd);
+                // A script runs as Files runs it, in the app's own environment: a
+                // folder's toolchain or untrusted `mise.toml` mustn't change or
+                // break it.
+                let overrides = if is_script { Vec::new() } else { self.contexts.overrides_for(&cwd) };
                 let mut argv: Vec<std::ffi::OsString> = Vec::new();
-                if self.mise_env {
+                if self.mise_env && !is_script {
                     argv.extend(["mise".into(), "exec".into(), "--".into()]);
                     if !overrides.is_empty() {
                         argv.push("env".into());
@@ -4020,8 +4024,7 @@ fn script_invocation(
         let full = utf8(path).ok_or(not_utf8)?;
         let arg = path.strip_prefix(dir).ok().and_then(utf8).filter(|a| !a.is_empty()).unwrap_or_else(|| full.clone());
         cmd.push(' ');
-        // A name starting with `-` would be read as an option.
-        cmd.push_str(&shell_quote(&if arg.starts_with('-') { format!("./{arg}") } else { arg }));
+        cmd.push_str(&shell_quote(&arg));
         paths.push_str(&full);
         paths.push('\n');
         uris.push_str(&gio::File::for_path(path).uri());
@@ -4143,15 +4146,16 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
 #[cfg(test)]
 mod tests {
     use super::dir_chain;
+    use std::path::{Path, PathBuf};
 
     #[cfg(feature = "console")]
     #[test]
     fn scripts_get_what_files_passes() {
-        use std::path::Path;
         let dir = Path::new("/home/u/My Docs");
         let selection = [dir.join("a b.pdf"), dir.join("-x"), Path::new("/elsewhere/c#1").to_path_buf()];
         let (cmd, run) = super::script_invocation(Path::new("/s/Keep in Paperless…"), dir, &selection).unwrap();
-        assert_eq!(cmd, "'/s/Keep in Paperless…' 'a b.pdf' './-x' '/elsewhere/c#1'");
+        // Names go as Files passes them, a leading `-` included.
+        assert_eq!(cmd, "'/s/Keep in Paperless…' 'a b.pdf' '-x' '/elsewhere/c#1'");
         assert_eq!(run.cwd, dir);
         let get = |k: &str| run.env.iter().find(|(key, _)| *key == k).map(|(_, v)| v.as_str()).unwrap();
         assert_eq!(
@@ -4167,7 +4171,6 @@ mod tests {
         let (cmd, _) = super::script_invocation(&home_script, dir, &[]).unwrap();
         assert_eq!(cmd, "~/'.local/share/nautilus/scripts/It'\\''s'");
     }
-    use std::path::{Path, PathBuf};
 
     #[test]
     fn chain_under_root() {

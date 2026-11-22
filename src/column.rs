@@ -397,10 +397,11 @@ pub enum ColumnOutput {
     /// Paste) act on the right-clicked column rather than the deepest one.
     #[cfg(feature = "console")]
     Menu { action: MenuAction, dir: PathBuf },
-    /// A right-click targeted this row for the menu — set it as the action target
-    /// (without navigating into it, the way a left-click selection would).
+    /// A right-click targeted these rows for the menu – the clicked row, or the
+    /// multi-selection containing it. Set them as the action target (without
+    /// navigating, the way a left-click selection would).
     #[cfg(feature = "console")]
-    ContextTarget { index: usize, path: PathBuf },
+    ContextTarget { index: usize, paths: Vec<PathBuf> },
     /// The menu's Properties was chosen: show the properties of these paths (the
     /// right-clicked selection, or the column's own directory from empty space).
     #[cfg(feature = "console")]
@@ -1275,11 +1276,13 @@ impl FactoryComponent for Column {
                         select_path(&selection, path);
                         cause.set(SelectionCause::User);
                         *context_only.borrow_mut() = Some(path.clone());
-                        let _ = sender.output(ColumnOutput::ContextTarget {
-                            index: index.current_index(),
-                            path: path.clone(),
-                        });
                     }
+                    // Always tell the app, a set included: its target may still be
+                    // an earlier right-click in another column.
+                    let _ = sender.output(ColumnOutput::ContextTarget {
+                        index: index.current_index(),
+                        paths: properties.clone(),
+                    });
                 }
                 let menu = build_context_menu(on_row, held.get(), &col_dir, properties, &sender);
                 menu.set_parent(&list_view);
@@ -2375,11 +2378,14 @@ fn add_path_action(
     name: &str,
     make: fn(PathBuf) -> MenuAction,
 ) {
-    let action = gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::STRING));
+    use std::os::unix::ffi::OsStringExt;
+    // The path travels as bytes, so a name that isn't valid UTF-8 survives.
+    let action = gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::BYTE_STRING));
     let (s, dir) = (sender.clone(), dir.to_path_buf());
     action.connect_activate(move |_, param| {
-        if let Some(path) = param.and_then(|p| p.get::<String>()) {
-            let _ = s.output(ColumnOutput::Menu { action: make(PathBuf::from(path)), dir: dir.clone() });
+        if let Some(bytes) = param.and_then(|p| p.get::<Vec<u8>>()) {
+            let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+            let _ = s.output(ColumnOutput::Menu { action: make(path), dir: dir.clone() });
         }
     });
     group.add_action(&action);
@@ -2393,7 +2399,9 @@ fn fill_file_menu(menu: &gio::Menu, entries: &[crate::util::MenuFile], action: &
         match entry {
             crate::util::MenuFile::File { label, path } => {
                 let it = gio::MenuItem::new(Some(&menu_label(label)), None);
-                it.set_action_and_target_value(Some(action), Some(&path.to_string_lossy().to_variant()));
+                use std::os::unix::ffi::OsStrExt;
+                let bytes = path.as_os_str().as_bytes().to_variant();
+                it.set_action_and_target_value(Some(action), Some(&bytes));
                 menu.append_item(&it);
             }
             crate::util::MenuFile::Folder { label, entries } => {
