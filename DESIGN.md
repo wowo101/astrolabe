@@ -192,8 +192,11 @@ Actions live as the **leftmost group of the header bar** — on standard window 
 with the title bar, and above the command surface and the browser, because everything beneath is
 *what they act on* — beginning with **navigation** (`< >` back/forward at the leftmost: position in
 the bar mirrors scope of effect). They read as chrome, not content, because they *act on* the
-content rather than being part of it. An action's target is always the **selection** (P6); a button
-is live only when its target exists.
+content rather than being part of it. The bar holds what has no target in the content: navigation
+and undo history, and the view options that shape every column. **File actions have no buttons.**
+Their target is the selection (P6), and the gestures that act on it — keys, the context menu at the
+pointer, drag and drop — already sit where the selection is; a row of buttons far from it went
+unused.
 
 **Actions are commands (P3), not a parallel mutation path.** A GUI action builds a real shell
 command (e.g. `gio trash …`) and routes it through the *same* execution as a typed command — so it
@@ -364,15 +367,15 @@ filesystem effect, no undo, not recorded. So there are two preview surfaces by i
 glance we own (fast, always visible) and an on-demand floating look we borrow (fuller, the platform's)
 — and we don't reimplement the latter.
 
-*Status:* **implemented** — bar with `< >` history navigation, **Trash**, **Copy/Cut/Paste**
-(mark-then-paste), inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
+*Status:* **implemented** — bar with `< >` history navigation and undo/redo; **Trash**,
+**Copy/Cut/Paste** (mark-then-paste) on keys and the menu, inline **rename** (a `GtkStack` swaps the row's label for an entry, so the list
 recycler is undisturbed; Enter → `mv`), **create folder** (`mkdir` → inline-rename the new row when
 the monitor delivers it), and **drag & drop** (drop onto a dir row, or a column's empty space, → `mv`,
 or `cp -r` with Ctrl; multi-item via the selection — the direct-manipulation twin of cut/paste). Every
-action is also reachable from a **right-click context menu** — laid out as GNOME Files' (object
+action is reachable from a **right-click context menu** — laid out as GNOME Files' (object
 actions on a row; create, Paste and Select All on empty space), since that's the menu the app stands
 in for (Phase 7) — that routes through the *same* `AppMsg::Action*`: one action path, three surfaces
-(bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
+(keys, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
 inline-rename the archive) rounds out the object actions; each of them **elevates via `pkexec`**
 when its write target isn't user-writable (the padlock → elevation tie above), and each is
 **reversible via Undo/Redo** (bar buttons / Ctrl+Z / Ctrl+Shift+Z) — the inverse or forward run as a

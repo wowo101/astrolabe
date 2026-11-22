@@ -223,14 +223,6 @@ struct ActionButtons {
     forward: Option<gtk::Button>,
     undo: Option<gtk::Button>,
     redo: Option<gtk::Button>,
-    trash: Option<gtk::Button>,
-    compress: Option<gtk::Button>,
-    copy: Option<gtk::Button>,
-    cut: Option<gtk::Button>,
-    paste: Option<gtk::Button>,
-    /// Shown only inside the Trash folder.
-    restore: Option<gtk::Button>,
-    empty_trash: Option<gtk::Button>,
     /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
     clip_label: Option<gtk::Label>,
 }
@@ -1240,39 +1232,10 @@ impl App {
         if let Some(b) = &self.buttons.redo {
             b.set_sensitive(!self.redo_stack.borrow().is_empty());
         }
-        let has_selection = !self.selection.borrow().is_empty();
-        let b = &self.buttons;
-        for button in [&b.trash, &b.compress, &b.copy, &b.cut, &b.restore]
-            .into_iter()
-            .flatten()
-        {
-            button.set_sensitive(has_selection);
-        }
-        // Inside the Trash: Restore and Empty Trash appear, and the trash button
-        // deletes permanently (an item can't be trashed twice).
-        let viewing = self.viewing_trash();
-        let trashed = self.selection_trashed();
-        if let Some(r) = &b.restore {
-            r.set_visible(viewing || trashed);
-            r.set_sensitive(trashed);
-        }
-        if let Some(e) = &b.empty_trash {
-            e.set_visible(viewing);
-        }
-        if let Some(t) = &b.trash {
-            t.set_tooltip_text(Some(if trashed {
-                "Delete selection permanently"
-            } else {
-                "Move selection to Trash (Delete)"
-            }));
-        }
         let held = self.clipboard.borrow().len();
         // Paste works on a held set, or on files another app put on the clipboard.
         let can_paste = held > 0 || self.clip_offers_files.get();
         self.clipboard_held.set(can_paste); // gates the context menu's Paste item
-        if let Some(b) = &self.buttons.paste {
-            b.set_sensitive(can_paste);
-        }
         if let Some(l) = &self.buttons.clip_label {
             if held > 0 {
                 let verb = match self.clip_mode.get() {
@@ -1285,12 +1248,6 @@ impl App {
                 l.set_visible(false);
             }
         }
-    }
-
-    /// Whether the focused column shows the home Trash (Empty Trash applies).
-    #[cfg(feature = "console")]
-    fn viewing_trash(&self) -> bool {
-        self.nav.path.get(self.nav.focused).is_some_and(|d| *d == home_trash_files())
     }
 
     /// Whether the selection is trashed items (direct children of the Trash), where
@@ -2252,9 +2209,9 @@ impl SimpleComponent for App {
 
             // Action bar — the leftmost group of the header bar, so it lives on the
             // standard window chrome, continuous with the title bar. It governs
-            // everything below it, beginning with navigation: `< >` step through
-            // history; the rest act on the current selection. Buttons start
-            // disabled (no history to step, nothing selected).
+            // everything below it: `< >` step through navigation history, undo/redo
+            // through action history, and the view options shape every column. The
+            // history buttons start disabled (nothing to step yet).
             let action_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             action_bar.add_css_class("action-bar");
             action_bar.set_valign(gtk::Align::Center);
@@ -2285,26 +2242,6 @@ impl SimpleComponent for App {
             wire(&undo, || AppMsg::ActionUndo);
             let redo = make_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
             wire(&redo, || AppMsg::ActionRedo);
-            let new_folder = make_btn("folder-new-symbolic", "New folder here");
-            new_folder.set_sensitive(true); // acts on the current dir, not a selection
-            wire(&new_folder, || AppMsg::ActionNewFolder(None));
-            let trash = make_btn("user-trash-symbolic", "Move selection to Trash (Ctrl+Backspace)");
-            wire(&trash, || AppMsg::ActionTrash);
-            let copy = make_btn("edit-copy-symbolic", "Copy selection (paste into a folder)");
-            wire(&copy, || AppMsg::ActionCopy);
-            let cut = make_btn("edit-cut-symbolic", "Cut selection (move on paste)");
-            wire(&cut, || AppMsg::ActionCut);
-            let paste = make_btn("edit-paste-symbolic", "Paste into this folder");
-            wire(&paste, || AppMsg::ActionPaste(None));
-            let compress = make_btn("package-x-generic-symbolic", "Compress selection to a .zip");
-            wire(&compress, || AppMsg::ActionCompress);
-            let restore = make_btn("edit-undo-symbolic", "Restore selection from the Trash");
-            wire(&restore, || AppMsg::ActionRestore);
-            restore.set_visible(false);
-            let empty_trash = make_btn("edit-clear-all-symbolic", "Empty Trash…");
-            empty_trash.set_sensitive(true);
-            wire(&empty_trash, || AppMsg::ActionEmptyTrash);
-            empty_trash.set_visible(false);
 
             let clip_label = gtk::Label::new(None);
             clip_label.add_css_class("action-clip");
@@ -2327,27 +2264,15 @@ impl SimpleComponent for App {
                 });
             }
 
-            // Object actions are mostly the ones that act on a *set*; rename (single
-            // item) lives in the context menu, but new-folder (acts on the current dir)
-            // leads the object group. Order: nav, history, then create + destructive/
-            // transform (new-folder, trash, compress) and clipboard (copy, cut, paste);
-            // the view toggle trails at the end.
+            // Order: navigation history, undo history, then the view options (sort,
+            // show-hidden) and the held-set label. File actions live on their keys and
+            // in the context menu.
             let sep = || gtk::Separator::new(gtk::Orientation::Vertical);
             action_bar.append(&back);
             action_bar.append(&forward);
             action_bar.append(&sep());
             action_bar.append(&undo);
             action_bar.append(&redo);
-            action_bar.append(&sep());
-            action_bar.append(&new_folder);
-            action_bar.append(&trash);
-            action_bar.append(&compress);
-            action_bar.append(&restore);
-            action_bar.append(&empty_trash);
-            action_bar.append(&sep());
-            action_bar.append(&copy);
-            action_bar.append(&cut);
-            action_bar.append(&paste);
             action_bar.append(&sep());
             action_bar.append(&sort_button);
             action_bar.append(&show_hidden);
@@ -2360,13 +2285,6 @@ impl SimpleComponent for App {
                 forward: Some(forward),
                 undo: Some(undo),
                 redo: Some(redo),
-                trash: Some(trash),
-                compress: Some(compress),
-                copy: Some(copy),
-                cut: Some(cut),
-                paste: Some(paste),
-                restore: Some(restore),
-                empty_trash: Some(empty_trash),
                 clip_label: Some(clip_label),
             };
         }

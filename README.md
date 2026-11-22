@@ -464,10 +464,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 **Phase 6 — Acting on objects**
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation).
-      Mostly the buttons that act on a **set**: `back forward │ undo redo │ new-folder trash compress │
-      copy cut paste │ sort show-hidden` — **rename** (single item) lives in the context menu instead, while
-      **new-folder** (acts on the current dir) leads the object group. Its icon buttons are one step
-      smaller than default header buttons. Back/forward
+      `back forward │ undo redo │ sort show-hidden`, then the held-set label ("Copy 3") while a set is
+      held. File actions have no buttons: they live on their keys and in the context menu. Its icon
+      buttons are one step smaller than default header buttons. Back/forward
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
@@ -575,10 +574,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       sniffing the file only when its name gives none. On empty space:
       **New Folder… / New Document ▸ / Open in Terminal** │ **Paste** (while a set is held) **/ Select
       All** │ **Empty Trash…** (in the Trash) │ **Properties** (of the column's folder). Each item runs
-      the same action as the bar or its key. Right-click targets the row without navigating into it;
+      the same action as its key. Right-click targets the row without navigating into it;
       a left click on that row afterwards opens it (preview or descend) instead of starting a rename.
       In a column whose rows fill its height, the only empty space is the list's 8 px bottom
-      padding, at the end of its scroll; Paste and New Folder stay on their keys and the action bar.
+      padding, at the end of its scroll; Paste and New Folder stay on their keys.
 - [x] **New Document ▸** lists the files in your templates folder (`XDG_TEMPLATES_DIR`, normally
       `~/Templates`) by name without extension, sub-folders as submenus, as Files does; it's hidden
       while the folder holds no templates. Choosing one copies it into the column's folder under the
@@ -587,11 +586,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       first known terminal on `PATH`) running your shell in the clicked folder (or the column's
       folder from empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
-      always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
-- [x] **Trash view**: in the Trash folder (the Trash favourite) the action bar gains **Restore**
-      (puts the selected trashed items back where they came from, read from their `.trashinfo`; undo
-      trashes them again; refused if something now occupies the original path) and **Empty Trash**
-      (asks first). On trashed items the trash button / Delete key / context menu **delete
+      always-present libarchive tool), then drops into rename on the new archive. Context menu.
+- [x] **Trash view**: in the Trash folder (the Trash favourite) the context menu offers **Restore
+      From Trash** (puts the selected trashed items back where they came from, read from their
+      `.trashinfo`; undo trashes them again; refused if something now occupies the original path) and,
+      on empty space, **Empty Trash…** (asks first). On trashed items the Delete key / context menu **delete
       permanently** (asking first), through `gio remove trash:///…` so the `.trashinfo` goes too. Inside
       the Trash, rename, cut, paste, new folder and trashing again are refused — they would orphan the
       items' records; opening a trashed folder to look inside is fine. Covers the home trash; items trashed on other drives live in those drives'

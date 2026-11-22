@@ -5,6 +5,17 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — The action bar loses its file buttons
+
+Wolfgang doesn't use New Folder, Trash, Compress, Copy, Cut, Paste, or the Trash folder's Restore and
+Empty Trash buttons; he acts through keys and the context menu. *Which layer gave:* the principle
+(DESIGN P8). It put every action in the bar, each live when its target existed; the revised P8 keeps
+the bar for what has no target in the content (navigation and undo history, the view options) and
+leaves file actions to the gestures at the selection. Restore and Empty Trash stay reachable from
+the Trash folder's context menu. The held-set label ("Copy 3") stays at the bar's end.
+
+---
+
 ## 2026-11-22 — The preview's header stops floating; the column narrows to 1.5×
 
 The blank PDF preview Wolfgang reported was an empty PDF, so nothing to fix there (two test windows
