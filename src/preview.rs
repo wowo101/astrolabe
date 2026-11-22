@@ -2,7 +2,8 @@
 //! rendered PDF page / Markdown / pretty JSON / syntax-highlighted text / a
 //! generic icon) under a metadata panel that floats over the top. Rendering is
 //! asynchronous: file queries, decoding and reading run off the main thread.
-//! Hidden when a directory is selected (non-treemap builds).
+//! The app shows it as the preview column, right of the selection's column, and
+//! hides that column while a directory is selected.
 
 use std::cell::Cell;
 use std::io::Read;
@@ -15,9 +16,7 @@ use relm4::prelude::*;
 #[cfg(feature = "syntax")]
 use sourceview5::prelude::*;
 
-/// Double a regular column's width — a file preview wants more room to read than
-/// a directory listing.
-const WIDTH: i32 = 480;
+/// Text past this many bytes isn't read into the preview.
 const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Don't decode images past this size into a preview texture — generous for real
 /// photos, but caps a hostile/accidental huge file (a local DoS: decoding a
@@ -72,7 +71,6 @@ struct Panes {
 }
 
 pub struct Preview {
-    visible: bool,
     panes: Panes,
     /// Bumped by every message that changes what the pane shows. A render runs
     /// asynchronously (the file query, image decode, text read and PDF render all
@@ -92,11 +90,10 @@ pub enum PreviewMsg {
     /// rendering, so the line number matches what grep matched.
     #[cfg(feature = "console")]
     ShowAt { file: gio::File, line: u32 },
-    /// Show a summary for a multi-selection (a set to act on, not preview). The
-    /// treemap build shows the set on the map instead.
-    #[cfg(not(feature = "treemap"))]
+    /// Show a summary for a multi-selection (a set to act on, not preview).
     Summary { count: usize, total_size: u64 },
-    /// Hide the pane (a directory is selected).
+    /// Stop showing a file: drop any in-flight render (a directory is selected).
+    /// The app hides the preview's column.
     Hide,
 }
 
@@ -115,11 +112,7 @@ impl SimpleComponent for Preview {
         #[root]
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
-            set_width_request: WIDTH,
-            set_hexpand: false,
             add_css_class: "preview",
-            #[watch]
-            set_visible: model.visible,
         }
     }
 
@@ -130,27 +123,17 @@ impl SimpleComponent for Preview {
     ) -> ComponentParts<Self> {
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
-        // Fill the pane vertically (in the treemap build the preview is the whole
-        // bottom pane, not a short column strip).
+        // Fill the column's height.
         stack.set_vexpand(true);
-        // Measure only the *visible* page, not the tallest of all pages. Otherwise the
-        // stack's minimum height is the loading/icon page's (~a metadata panel's worth)
-        // even while showing a scrollable text/image page that could shrink to nothing —
-        // and that floor is what stops the bottom pane collapsing flat (it leaves the
-        // metadata + a slice of the preview). The scrollable pages then reach 0, so the
-        // pane collapses to the seam like the map does. (Expanded height is set by the
-        // split, so this doesn't change the open layout.)
+        // Measure only the *visible* page, so a tall page never sets the column's
+        // minimum height.
         stack.set_vhomogeneous(false);
 
-        // Image page: the picture in a scroller so it can pan when pinch-zoomed. Vertical
-        // policy External (not Automatic) so the page reports a 0 minimum height and the
-        // pane collapses flat — the image still pans (kinetic/gesture), just without the
-        // ScrolledWindow's own vertical bar; horizontal stays Automatic for zoom-pan.
+        // Image page: the picture in a scroller so it can pan when pinch-zoomed.
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
         let image_scroll = gtk::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk::PolicyType::External)
             .child(&picture)
             .build();
         stack.add_named(&image_scroll, Some("image"));
@@ -251,9 +234,6 @@ impl SimpleComponent for Preview {
             let text_scroll = gtk::ScrolledWindow::builder()
                 .vexpand(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                // External (not Automatic): reports a 0 minimum height so the pane
-                // collapses flat to the seam; the text still scrolls (kinetic/wheel).
-                .vscrollbar_policy(gtk::PolicyType::External)
                 .child(&view)
                 .build();
             stack.add_named(&text_scroll, Some("text"));
@@ -272,9 +252,6 @@ impl SimpleComponent for Preview {
             let text_scroll = gtk::ScrolledWindow::builder()
                 .vexpand(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                // External (not Automatic): reports a 0 minimum height so the pane
-                // collapses flat to the seam; the text still scrolls (kinetic/wheel).
-                .vscrollbar_policy(gtk::PolicyType::External)
                 .child(&view)
                 .build();
             stack.add_named(&text_scroll, Some("text"));
@@ -291,15 +268,10 @@ impl SimpleComponent for Preview {
         // the icon centres in the visible region under it.
         icon.set_valign(gtk::Align::Center);
         icon.add_css_class("dim-label");
-        // In a min-height-0 scroller so the icon's inset below the panel can't floor the
-        // pane's collapse — this page slides flat to the seam. The vertical policy must be
-        // *External*, not Never/Automatic: Never requests the child's full height, and
-        // Automatic reserves the scrollbar's minimum length (~46px) — both leave a sliver
-        // of the floating panel showing. External keeps it scrollable (unused here) while
-        // reporting a 0 minimum. (Inset: apply_content_inset.)
+        // In a scroller, so a short column can still show the icon below the panel.
+        // (Inset: apply_content_inset.)
         let icon_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::External)
             .child(&icon)
             .build();
         stack.add_named(&icon_scroll, Some("none"));
@@ -317,10 +289,8 @@ impl SimpleComponent for Preview {
         loading_label.add_css_class("dim-label");
         loading.append(&spinner);
         loading.append(&loading_label);
-        // Same min-0 (External) scroller treatment, so a collapse mid-render goes flat too.
         let loading_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::External)
             .child(&loading)
             .build();
         stack.add_named(&loading_scroll, Some("loading"));
@@ -380,7 +350,6 @@ impl SimpleComponent for Preview {
         }
 
         let model = Preview {
-            visible: false,
             panes: Panes {
                 stack,
                 image_page: ImagePage {
@@ -408,21 +377,16 @@ impl SimpleComponent for Preview {
         match msg {
             PreviewMsg::Hide => {
                 self.supersede();
-                self.visible = false;
             }
             PreviewMsg::Show(file) => {
-                self.visible = true;
                 self.render(file, None);
             }
             #[cfg(feature = "console")]
             PreviewMsg::ShowAt { file, line } => {
-                self.visible = true;
                 self.render(file, Some(line));
             }
-            #[cfg(not(feature = "treemap"))]
             PreviewMsg::Summary { count, total_size } => {
                 self.supersede();
-                self.visible = true;
                 self.panes.show_summary(count, total_size);
             }
         }
@@ -673,7 +637,6 @@ impl Panes {
         self.text_buffer.set_text(text);
     }
 
-    #[cfg(not(feature = "treemap"))]
     fn show_summary(&self, count: usize, total_size: u64) {
         while let Some(child) = self.meta.first_child() {
             self.meta.remove(&child);
@@ -739,21 +702,20 @@ impl Panes {
     }
 }
 
-/// Tuck the content below the floating metadata panel by the panel's measured height.
-/// Every stack page lives in a **min-height-0 scroller**, so the inset is applied
-/// *inside* the page (never as the page widget's own top margin) — otherwise the margin
-/// would floor the pane's collapse and leave the panel + a slice of preview instead of a
-/// bare seam. Only the two pages that would otherwise render *under* the panel are inset:
+/// Tuck the content below the floating metadata panel by the panel's measured height,
+/// applied *inside* each page's scroller. Only the two pages that would otherwise
+/// render *under* the panel are inset:
 /// - the **text** page scrolls under the panel, so the inset is the text view's own top
 ///   margin (first line below the panel, then slides behind it as you scroll);
 /// - the **icon** ("none") page centres below the panel: the inset is the icon's top
 ///   margin (inside its scroller), which with `valign: Center` shifts the centring
 ///   region down by the panel's height — the icon centres in the space under it.
 ///
-/// The **image** page fills the pane with the panel floating over its top (like the text
+/// The **image** page fills the column with the panel floating over its top (like the text
 /// page), and the transient **loading** spinner needs no inset.
 fn apply_content_inset(meta: &gtk::Box, text_view: &gtk::TextView, icon: &gtk::Image) {
-    let width = if meta.width() > 0 { meta.width() } else { WIDTH };
+    // Before its first allocation, assume the width the preview column opens at.
+    let width = if meta.width() > 0 { meta.width() } else { 2 * crate::column::default_width() };
     let panel = meta.measure(gtk::Orientation::Vertical, width).1;
     let inset = panel + PAD;
 
@@ -770,8 +732,7 @@ fn apply_content_inset(meta: &gtk::Box, text_view: &gtk::TextView, icon: &gtk::I
         text_view.set_top_margin(inset);
     }
 
-    // The icon page sits below the panel — inset the icon itself (inside its scroller,
-    // so the scroller, and thus the collapse floor, stays at 0).
+    // The icon page sits below the panel — inset the icon itself, inside its scroller.
     if icon.margin_top() != inset {
         icon.set_margin_top(inset);
     }

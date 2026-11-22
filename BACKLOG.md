@@ -12,6 +12,13 @@ trim, kinetic-scroll speedup tuning, a dedicated "excellent highlighting" pass, 
 guard, and the embedded VTE terminal (removed 2026-11-19). Thumbnails, once dropped, are back in
 Phase 7.
 
+**Follow-ups noted 2026-11-22**
+- The sort order isn't remembered across sessions or shared between windows.
+- Files menu items left out for now: Move to… / Copy to…, Create Link, Paste as Link, Open in New
+  Window, Open With… for a folder.
+- Check on Wayland what Broadway couldn't show: dragging the preview column's handle, re-sorting a
+  column live, and the Trash folder's menus.
+
 **Follow-ups noted 2026-11-20**
 - Windows opened from a terminal by a second launch run with the *first* instance's environment
   (console commands, powerline probes); `mise exec` restores per-directory env, but exports made only

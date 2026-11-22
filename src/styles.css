@@ -1,11 +1,11 @@
 /* The thin drag handle on each column's right edge carries the inter-column
    separator (1px) and a small grab strip; it brightens on hover to invite a drag.
-   Double-click it to fit the column to its content. */
-.columns > .column > .column-resize {
+   Double-click it to fit the column to its content. The preview column has one too. */
+.column > .column-resize {
     min-width: 5px;
     border-right: 1px solid alpha(currentColor, 0.12);
 }
-.columns > .column > .column-resize:hover {
+.column > .column-resize:hover {
     background-color: alpha(currentColor, 0.12);
 }
 
@@ -97,16 +97,6 @@
 .completion-list > row {
     padding: 1px 6px;
     min-height: 0;
-}
-
-/* Right-click context menu: left-aligned flat items. */
-.context-menu {
-    padding: 4px;
-    min-width: 140px;
-}
-.context-menu button {
-    padding: 4px 10px;
-    font-weight: normal;
 }
 
 /* A directory row highlighted as a drag & drop target. */
@@ -368,9 +358,6 @@
 }
 
 /* File preview pane: a column-like separator on its left. */
-.preview {
-    border-left: 1px solid alpha(currentColor, 0.12);
-}
 /* The metadata panel floats over the top of the scrolling content (a GtkOverlay),
    so it carries its own 95%-opaque background — content scrolls faintly beneath it
    — and a bottom rule to delineate it from what's passing under. */

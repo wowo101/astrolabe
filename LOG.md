@@ -5,6 +5,87 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — Sort keys and directions, a Files-style context menu, the preview as a column
+
+Three requests from Wolfgang, design choices asked up front: the sort popover's layout (key radios
+over a direction pair), thumbnails' default (on, `--no-thumbnails`), which extra Files items to build
+(only New Document), and the preview column's width (twice a column, draggable).
+
+**Sorting.** `SortMode` became a key (`SortKey`: name, type, modified, created, size) plus a
+direction; each key starts in its natural direction. Date created reads `time::created`, which GIO
+fills from the same `statx`; `/proc` returned it for 0 of 613 entries against 47 of 47 in a home
+folder, so a missing birth time falls back to the modification time. `GtkStringSorter` has no sort
+order, so a Z–A name or type sort compares through a `CustomSorter` with the arguments swapped,
+forgoing GTK's precomputed keys (the earlier type-sort measurement put that at 2×: 26.8 against
+13.2 ms on 5,135 entries); only the reversed string orders pay it. "Show thumbnails" left the
+popover for a process-wide flag; `command_line` now adds the `.` start argument whenever no path is
+given, so `astrolabe --no-thumbnails` still opens the current folder.
+
+**The context menu** is a native `GtkPopoverMenu` over a `GMenu`, laid out from the menu definition
+inside the installed Nautilus 51.1 (`nautilus-files-view-context-menus.ui`, read out of its
+GResource): background — New Folder, New Document, Open in Console │ Paste, Paste as Link, Select
+All │ Empty Trash │ extensions │ Properties; selection — open (Extract, Open With…, Open) │ drive │
+Cut, Copy, Move to…, Copy to… │ Rename, Paste Into Folder, Compress, Move to Trash, Delete
+Permanently, Restore │ extensions │ Properties. Left out: Move to…/Copy to…, Create Link, Paste as
+Link, Open in New Window, Star, Scripts, Email, Set as Background, Run as a Program, drive items (the
+rail has them). Our Open With stays a submenu of apps where Files opens a chooser dialog; Files'
+"Open in Console" is named after GNOME's terminal app, so ours says "Open in Terminal" (it opens
+`$TERMINAL`). New Document is hidden while the templates folder is empty, as in Files; Wolfgang's
+`~/Templates` is empty today, so the item won't show until a template is added.
+
+- **A popover parented to a list view never re-sizes.** The menu measured 198 px of content and got
+  172, clipping Properties behind a scrollbar: GTK re-sizes a popover only when its parent calls
+  `gtk_popover_present` from its allocation, which `GtkListView` doesn't. A tick callback
+  re-presents it while open (then 198/198). The old hand-built menu had the same parent but a
+  content size that didn't change after popup.
+
+**The preview is a column again, the map stays.** *Which layer gave:* the principle (DESIGN P7).
+It said the bottom pane shows what's in the selection, the map for a directory and the preview for a
+file, swapping with the selection. Using it, the swap hid the map at the moment a selection makes
+the map most useful, and the preview sat far from the row it described. The revised principle: in a
+Miller browser the column right of a selection *is* its contents (children, or a file's preview, or
+a set's summary), and the map is a persistent context that highlights the selection. The bottom pane
+is map-only; the map's count·size overlay for a set is gone, since the seam and the preview column
+both carry it. The preview's column reuses the column resize handle (now `wire_resize_handle`,
+shared). Two attempts at revealing it failed first: an idle scroll queued before the preview
+component had processed its `Show` (visibility then lived in the component), and
+`GtkViewport::scroll_to` on the just-shown column, which scrolled to the start. The app now owns the
+column's visibility, sets it synchronously, and the idle scroll-to-end lands.
+
+**Independent review, and what it changed.** Picking a file in a shallower column left the map
+framing the old deepest folder (the preview used to cover it), so `show_file` re-frames when the
+framed folder isn't the file's. Trashing a whole multi-selection left its summary up, since the set
+shrinking sends no selection change; after each command the app now drops vanished members and
+collapses, shows the survivor, or re-summarises. The column-handle CSS was scoped to `.columns >
+.column`, which the preview column isn't, so its handle had no width. The menu now leaves out what
+the app refuses inside the Trash; Open With sniffs a file whose name gives no type; New Document
+refuses non-UTF-8 names like the other actions; the re-present tick stops after half a second once
+the menu is settled; and the preview's pages went back to automatic scrollbars, since their
+`External` vertical policy existed only so the old bottom pane could collapse flat.
+
+**Checked on Broadway** (headless, a throwaway hook rendering the window and popovers to PNG, input
+injected over its websocket): the sort popover; the preview column for an image, a binary file and a
+two-item summary; the map highlight and seam for a file and a set; hiding on a folder selection;
+double-click-to-fit through the shared handle (140 → 182 px); both menus on files, folders and empty
+space; New Document creating `Text File.txt` from a sandboxed templates folder and starting the
+rename; Paste Into Folder copying a file; Select All; the map re-framing to `fx` with `alpha.md`
+highlighted after picking it from a shallower column; trashing a two-file set closing the preview
+and clearing the target. The sort orders have an ignored test
+(`sort_orders`) that runs every key both ways on a display; it was shown to fail on a broken
+expectation and on a removed creation-time fallback.
+
+- **Broadway's limits here:** `gtk4-broadwayd` aborts on `!reused_node->consumed` whenever a column
+  re-sorts or the map collapses (the build before these changes too), when a popover opens over the
+  treemap, and on Select All in a long column; menus were checked on a build without the treemap.
+  A drag that leaves the 5 px handle doesn't reach its gesture, so the preview column's drag-resize
+  is unchecked; its double-click shares the column code checked above. Not checked: the undo of New
+  Document, the Trash-folder menus, and anything on Wayland.
+- **A sandboxing trap:** the test sandboxed `XDG_DATA_HOME` so trashing stayed out of the real Trash.
+  Actions run through `mise exec`, which then saw no installed tools and began downloading Node
+  (stopped with about 23 MB fetched). The harness now points mise at its real folders with `MISE_OFFLINE=1`.
+
+---
+
 ## 2026-11-20 — Deleting the previewed file closes its preview
 
 Wolfgang reported that deleting a PDF in Downloads left its preview open. Instrumented on Broadway:

@@ -602,12 +602,23 @@ fn slot_px(image: &gtk::Image) -> i32 {
     px
 }
 
-/// Show a listing row's icon — or, when `enabled` and the file has a thumbnail, its
-/// thumbnail — in `image`. Called from `bind` for visible rows only. A cached
+/// Whether rows show content thumbnails: on unless the process was started with
+/// `--no-thumbnails` (see launch.rs). Process-wide and fixed for the run.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Switch thumbnails off for this process (the `--no-thumbnails` flag). Called
+/// before any window opens.
+pub fn disable() {
+    ENABLED.store(false, Ordering::Relaxed);
+}
+
+/// Show a listing row's icon — or, when thumbnails are on (see [`ENABLED`]) and the
+/// file has a thumbnail, its thumbnail — in `image`. Called from `bind` for visible rows only. A cached
 /// texture shows at once; otherwise the MIME icon shows now and the thumbnail
 /// replaces it when a worker delivers it, as long as the returned [`Ticket`] is kept
 /// (the caller holds it for as long as the row stays bound to this item).
-pub fn show(image: &gtk::Image, info: &gio::FileInfo, enabled: bool) -> Option<Ticket> {
+pub fn show(image: &gtk::Image, info: &gio::FileInfo) -> Option<Ticket> {
+    let enabled = ENABLED.load(Ordering::Relaxed);
     let request = enabled.then(|| eligible(info)).flatten();
     let Some((path, mtime, size, thumbnailer)) = request else {
         // Thumbnails on: icons sit centred in the thumbnail slot, so names stay aligned

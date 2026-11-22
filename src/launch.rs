@@ -134,12 +134,19 @@ pub fn unique_instance() -> bool {
     !cfg!(debug_assertions) || std::env::var_os("ASTROLABE_UNIQUE").is_some_and(|v| v == "1")
 }
 
-/// The command line GApplication should parse: with no argument at all, the
-/// current directory — resolved by the launching process, so a hand-off to a
-/// running instance still opens where it was launched. GApplication's own options
-/// (`--gapplication-service`, `--help`) pass through untouched.
+/// Astrolabe's own command-line flag: show MIME icons instead of content
+/// thumbnails, for this process (see thumbnails.rs). A launch that hands off to an
+/// already-running instance can't change that instance's setting.
+pub const NO_THUMBNAILS: &str = "no-thumbnails";
+
+/// The command line GApplication should parse: with no path at all (nothing but
+/// our own flags), the current directory — resolved by the launching process, so a
+/// hand-off to a running instance still opens where it was launched.
+/// GApplication's own options (`--gapplication-service`, `--help`) pass through
+/// untouched.
 pub fn command_line(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    if args.len() == 1 {
+    let flag = format!("--{NO_THUMBNAILS}");
+    if args.iter().skip(1).all(|a| *a == *flag) {
         args.push(".".into());
     }
     args
@@ -212,6 +219,22 @@ pub fn run() -> glib::ExitCode {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     app.set_flags(flags);
+    app.add_main_option(
+        NO_THUMBNAILS,
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "Show file-type icons instead of content thumbnails",
+        None,
+    );
+    // Local options are parsed in the launching process, before it registers; the
+    // flag takes effect only if this process becomes the instance that opens windows.
+    app.connect_handle_local_options(|_, options| {
+        if options.contains(NO_THUMBNAILS) {
+            crate::thumbnails::disable();
+        }
+        -1 // carry on with the default handling
+    });
 
     let windows = Windows::default();
 
@@ -553,6 +576,14 @@ mod tests {
         assert_eq!(
             command_line(args(&["astrolabe", "--gapplication-service"])),
             args(&["astrolabe", "--gapplication-service"])
+        );
+        assert_eq!(
+            command_line(args(&["astrolabe", "--no-thumbnails"])),
+            args(&["astrolabe", "--no-thumbnails", "."])
+        );
+        assert_eq!(
+            command_line(args(&["astrolabe", "--no-thumbnails", "/x"])),
+            args(&["astrolabe", "--no-thumbnails", "/x"])
         );
     }
 }

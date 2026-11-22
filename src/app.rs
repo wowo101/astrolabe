@@ -173,6 +173,9 @@ pub struct App {
     last_crumb: RefCell<Vec<PathBuf>>,
     /// The columns scroller (the find popover's anchor). `None` until laid out.
     columns_scroller: Option<gtk::ScrolledWindow>,
+    /// The preview's column, rightmost in the stack (see [`preview_column`]); shown
+    /// while a file or a multi-selection is selected.
+    preview_column: Option<gtk::Box>,
     /// Shared with every column: search hits routed into the browser (directory
     /// badges + matched-file highlight). Filled while the results pane is open,
     /// cleared when it closes. Empty in builds without the console/search.
@@ -184,9 +187,6 @@ pub struct App {
     show_hidden_toggle: Option<gtk::ToggleButton>,
     /// Shared with every column's sorter — one switch re-sorts them all.
     sort_mode: Rc<Cell<SortMode>>,
-    /// Shared with every column: rows show content thumbnails (on by default; the
-    /// switch is in the sort popover).
-    show_thumbnails: Rc<Cell<bool>>,
     /// Shared with every column: whether Paste has something to paste – a held set,
     /// or files on the system clipboard (the context menu shows Paste only then).
     clipboard_held: Rc<Cell<bool>>,
@@ -198,11 +198,6 @@ pub struct App {
     /// Resizable split holding the columns (top) and the bottom pane.
     #[cfg(feature = "treemap")]
     split: Option<gtk::Paned>,
-    /// Bottom pane: a stack switching between the map (a directory's contents)
-    /// and the file preview (a file's contents). Same pane, two views of "what's
-    /// in the selection" — so the columns stay free of file-preview chrome.
-    #[cfg(feature = "treemap")]
-    bottom_stack: Option<gtk::Stack>,
     /// The map's expand/collapse toggle in the always-visible seam bar (its arrow
     /// tracks open/closed).
     #[cfg(feature = "treemap")]
@@ -289,9 +284,6 @@ pub enum AppMsg {
     /// build's action bar.
     #[cfg(feature = "console")]
     SetSort(SortMode),
-    /// Toggle content thumbnails in the rows (the switch is in the sort popover).
-    #[cfg(feature = "console")]
-    SetShowThumbnails(bool),
     /// Action bar: step back/forward through navigation history.
     #[cfg(feature = "console")]
     NavBack,
@@ -320,6 +312,9 @@ pub enum AppMsg {
     PropertiesOfSelection,
     /// Ctrl+A: select everything in the focused column.
     SelectAll,
+    /// Select every entry in the column showing this directory (context menu).
+    #[cfg(feature = "console")]
+    SelectAllIn(PathBuf),
     /// '/': open the find entry for the focused column.
     FindOpen,
     /// The find entry's text changed (`next` = step to the following match).
@@ -352,6 +347,10 @@ pub enum AppMsg {
     /// (deepest) dir; `Some` = a specific column's dir (from a right-click).
     #[cfg(feature = "console")]
     ActionNewFolder(Option<PathBuf>),
+    /// Copy `template` into `dir` as a new document (context menu → New Document),
+    /// then rename it inline.
+    #[cfg(feature = "console")]
+    ActionNewDocument { dir: PathBuf, template: PathBuf },
     /// Action bar: zip the selection into an archive in the current directory.
     #[cfg(feature = "console")]
     ActionCompress,
@@ -758,7 +757,8 @@ impl App {
 
         self.rebuild_breadcrumb(false);
 
-        // Navigation always lands on a directory → show the map.
+        // Navigation always lands on a directory: no file preview; the map frames it.
+        self.hide_preview();
         #[cfg(feature = "treemap")]
         self.show_map_pane();
     }
@@ -802,16 +802,16 @@ impl App {
             clipboard_held: self.clipboard_held.clone(),
             search: self.search_hits.clone(),
             sort_mode: self.sort_mode.clone(),
-            show_thumbnails: self.show_thumbnails.clone(),
             width: self.default_col_width,
         });
         self.nav.path.push(dir.to_path_buf());
     }
 
     /// Show `path` (a file in column `col`) as the selection: the action target,
-    /// the bottom pane's preview (scrolled to `line` for a grep hit) and the seam
-    /// header. The one "select a file" path, shared by column clicks, search
-    /// results and map clicks, so all three leave the same state behind.
+    /// the preview column (scrolled to `line` for a grep hit), the file's cell
+    /// highlighted on the map and the seam header. The one "select a file" path,
+    /// shared by column clicks, search results and map clicks, so all three leave
+    /// the same state behind.
     fn show_file(&mut self, path: &Path, col: usize, line: Option<u32>, size: Option<u64>) {
         self.nav.focused = col.min(self.nav.path.len().saturating_sub(1));
         #[cfg(feature = "console")]
@@ -819,11 +819,15 @@ impl App {
             *self.selection.borrow_mut() = vec![path.to_path_buf()];
             self.update_action_bar();
         }
-        // Show the preview pane *before* rendering, so the view is on screen when
-        // it scrolls to a line.
         #[cfg(feature = "treemap")]
         {
-            self.show_preview_pane();
+            // Picking a file in a shallower column cut the columns back to its
+            // folder; frame that folder before highlighting the file in it.
+            let folder = self.nav.deepest();
+            if folder.is_some() && self.treemap.framed() != folder {
+                self.show_map_pane();
+            }
+            self.treemap.set_selection(vec![path.to_path_buf()]);
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -835,6 +839,7 @@ impl App {
         }
         #[cfg(not(feature = "treemap"))]
         let _ = size;
+        self.show_preview_column();
         let file = gio::File::for_path(path);
         #[cfg(feature = "console")]
         if let Some(n) = line {
@@ -926,11 +931,32 @@ impl App {
 
     /// Explicitly scroll the columns so the deepest (rightmost) column is visible —
     /// the place just navigated to, with its near-context filling leftward (a path
-    /// that fits is fully shown). Called only on *navigation* (drill-in, jump,
-    /// back/forward, …), so collapsing/deselecting leaves the scroll where it was.
+    /// that fits is fully shown). Called on *navigation* (drill-in, jump,
+    /// back/forward, …) and when the preview column opens, so collapsing/deselecting
+    /// leaves the scroll where it was.
     fn reveal_deepest_column(&self) {
         if let Some(adj) = &self.columns_hadj {
             crate::util::scroll_to_end(adj);
+        }
+    }
+
+    /// Show the preview column (rightmost, beside the selection's column) and
+    /// scroll it into view. Set visible here, synchronously, so the deferred scroll
+    /// in [`reveal_deepest_column`](Self::reveal_deepest_column) sees it laid out.
+    /// (`GtkViewport::scroll_to` on the just-shown column measured it before its
+    /// first allocation and scrolled to the start instead.)
+    fn show_preview_column(&self) {
+        if let Some(column) = &self.preview_column {
+            column.set_visible(true);
+            self.reveal_deepest_column();
+        }
+    }
+
+    /// Hide the preview column and drop any in-flight render.
+    fn hide_preview(&self) {
+        self.preview.emit(PreviewMsg::Hide);
+        if let Some(column) = &self.preview_column {
+            column.set_visible(false);
         }
     }
 
@@ -957,7 +983,7 @@ impl App {
 
     /// Collapse the browser to `keep` columns: drop any columns to the right, truncate
     /// `nav.path` to match (the P2 invariant `columns.len() == nav.path.len()` holds),
-    /// point the focus at the new deepest, and refresh the bottom pane (map/preview) +
+    /// point the focus at the new deepest, hide the preview, and refresh the map +
     /// breadcrumb. A *collapse*, not a navigation — the horizontal scroll is left where
     /// the user had it. Callers do their own selection bookkeeping around this. Shared
     /// by the empty-space deselect and the delete-prune.
@@ -965,8 +991,7 @@ impl App {
         self.truncate_to(keep);
         self.nav.focused = keep.saturating_sub(1);
 
-        #[cfg(not(feature = "treemap"))]
-        self.preview.emit(PreviewMsg::Hide);
+        self.hide_preview();
         self.rebuild_breadcrumb(false);
         #[cfg(feature = "treemap")]
         self.show_map_pane();
@@ -1026,6 +1051,58 @@ impl App {
         self.collapse_to(keep);
     }
 
+    /// After a command, drop the members of a multi-selection that are gone from
+    /// disk. A column reports its lone selected entry vanishing itself, but a set
+    /// shrinking leaves its selection without a change signal, so the summary (preview
+    /// column, map, seam) and the action target are refreshed here: collapsed when
+    /// nothing is left, the survivor shown when one is, re-summarised otherwise.
+    #[cfg(feature = "console")]
+    fn prune_selection_set(&mut self) {
+        let before = self.selection.borrow().clone();
+        if before.len() < 2 {
+            return;
+        }
+        let left: Vec<PathBuf> =
+            before.iter().filter(|p| !crate::util::path_vanished(p)).cloned().collect();
+        if left.len() == before.len() {
+            return;
+        }
+        let Some(col) = before[0].parent().and_then(|d| self.column_of(d)) else {
+            return;
+        };
+        match left.as_slice() {
+            [] => {
+                self.selection.borrow_mut().clear();
+                self.columns.send(col, ColumnInput::Deselect);
+                self.collapse_to(col + 1);
+                self.update_action_bar();
+            }
+            [one] => self.show_file(one, col, None, None),
+            _ => {
+                let total_size: u64 = left
+                    .iter()
+                    .filter_map(|p| std::fs::metadata(p).ok())
+                    .filter(|m| !m.is_dir())
+                    .map(|m| m.len())
+                    .sum();
+                let count = left.len();
+                *self.selection.borrow_mut() = left.clone();
+                self.update_action_bar();
+                self.preview.emit(PreviewMsg::Summary { count, total_size });
+                #[cfg(feature = "treemap")]
+                {
+                    self.treemap.set_selection(left);
+                    self.treemap.set_header_summary(count, total_size);
+                }
+            }
+        }
+    }
+
+    /// The index of the column showing `dir`, if it's open.
+    fn column_of(&self, dir: &Path) -> Option<usize> {
+        self.nav.path.iter().position(|d| d == dir)
+    }
+
     /// Smoothly animate the split divider to `target` (eased ~200ms) — so the map
     /// area, and the seam bar (with its toggle) riding above it, slide rather than
     /// jump. `set_position` clamps each frame, so an over-target collapse settles at
@@ -1060,29 +1137,14 @@ impl App {
         }
     }
 
-    /// Show the map (a directory's contents) in the bottom pane and sync it.
-    /// Clears any multi-selection highlight (the caller re-sets it if needed).
+    /// Make the framed directory the map's subject again: clear any highlighted
+    /// selection, release the seam header to track the directory, and re-frame.
     #[cfg(feature = "treemap")]
     fn show_map_pane(&self) {
-        if let Some(stack) = &self.bottom_stack {
-            stack.set_visible_child_name("map");
-        }
-        self.treemap.set_selection(Vec::new(), None);
-        // The map (a directory) is the subject again — release the seam header from any
-        // pinned file/selection subject so it tracks the framed dir. (A multi-selection
-        // re-pins it right after, with its count·size summary.)
+        self.treemap.set_selection(Vec::new());
+        // A multi-selection re-pins the header right after, with its count·size.
         self.treemap.unpin_header();
         self.refresh_treemap();
-    }
-
-    /// Show the file preview (a file's contents) in the bottom pane. The preview
-    /// content is set by the caller via `PreviewMsg::Show`/`Summary`.
-    #[cfg(feature = "treemap")]
-    fn show_preview_pane(&self) {
-        if let Some(stack) = &self.bottom_stack {
-            stack.set_visible_child_name("preview");
-        }
-        self.treemap.set_selection(Vec::new(), None);
     }
 
     /// Set the window title to the **current folder name alone** — the "active
@@ -1966,9 +2028,15 @@ impl SimpleComponent for App {
                         // `dir` here is the clicked archive.
                         Extract => AppMsg::ActionExtract(dir),
                         Restore => AppMsg::ActionRestore,
-                        // Dir-scoped: act on the right-clicked column's directory.
+                        DeletePermanently => AppMsg::ActionDeletePermanently,
+                        EmptyTrash => AppMsg::ActionEmptyTrash,
+                        // Dir-scoped: act on the right-clicked column's directory…
                         Paste => AppMsg::ActionPaste(Some(dir)),
                         NewFolder => AppMsg::ActionNewFolder(Some(dir)),
+                        NewDocument(template) => AppMsg::ActionNewDocument { dir, template },
+                        SelectAll => AppMsg::SelectAllIn(dir),
+                        // …or on the clicked folder.
+                        PasteInto => AppMsg::ActionPaste(Some(dir)),
                         // `dir` here is the clicked folder (not the column's).
                         AddFavourite => AppMsg::AddFavourite(dir),
                     }
@@ -2114,6 +2182,7 @@ impl SimpleComponent for App {
             last_hover_col: Cell::new(None),
             last_crumb: RefCell::new(Vec::new()),
             columns_scroller: None,
+            preview_column: None,
             search_hits: Rc::new(RefCell::new(crate::column::SearchHits::default())),
             // Hidden files are off by default (the Finder/Nautilus norm); the eye
             // toggle reveals them, and `reveal_hidden_in_path` still switches it on
@@ -2121,7 +2190,6 @@ impl SimpleComponent for App {
             show_hidden: Rc::new(Cell::new(false)),
             show_hidden_toggle: None,
             sort_mode: Rc::new(Cell::new(SortMode::default())),
-            show_thumbnails: Rc::new(Cell::new(true)),
             clipboard_held: Rc::new(Cell::new(false)),
             #[cfg(feature = "treemap")]
             treemap,
@@ -2129,8 +2197,6 @@ impl SimpleComponent for App {
             treemap_visible: Cell::new(true),
             #[cfg(feature = "treemap")]
             split: None,
-            #[cfg(feature = "treemap")]
-            bottom_stack: None,
             #[cfg(feature = "treemap")]
             map_toggle: None,
             #[cfg(feature = "treemap")]
@@ -2151,17 +2217,16 @@ impl SimpleComponent for App {
             clipboard_held: model.clipboard_held.clone(),
             search: model.search_hits.clone(),
             sort_mode: model.sort_mode.clone(),
-            show_thumbnails: model.show_thumbnails.clone(),
             width: model.default_col_width,
         });
 
         // The preview is the rightmost element of the scrolling stack, so it
-        // appears just after the selected file's column and scrolls with it
-        // (hidden until a file is selected). In the treemap build it instead
-        // lives in the bottom pane (set up below), so the columns stay free of
-        // file-preview chrome.
-        #[cfg(not(feature = "treemap"))]
-        widgets.stack_box.append(model.preview.widget());
+        // appears as a column just after the selected file's column (or a
+        // multi-selection's) and scrolls with it; hidden while a directory is the
+        // selection. It opens at twice a column's width and resizes like one.
+        let column = preview_column(model.preview.widget(), model.default_col_width);
+        widgets.stack_box.append(&column);
+        model.preview_column = Some(column);
 
         // Keep the columns scroller's horizontal adjustment so navigation can
         // explicitly reveal the deepest column on descent (see
@@ -2246,59 +2311,7 @@ impl SimpleComponent for App {
             clip_label.add_css_class("action-clip");
             clip_label.set_visible(false);
 
-            // Sort switch — a menu button (radio popover) in the view section, next to
-            // show-hidden: name (default) / type / date / size, re-sorting every column.
-            let sort_button = gtk::MenuButton::new();
-            sort_button.set_icon_name("view-sort-descending-symbolic");
-            sort_button.add_css_class("flat");
-            sort_button.set_cursor_from_name(Some("pointer"));
-            sort_button.set_tooltip_text(Some("Sort order and view"));
-            {
-                let popover = gtk::Popover::new();
-                let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                let mut group: Option<gtk::CheckButton> = None;
-                for (label, mode) in [
-                    ("Name", SortMode::Name),
-                    ("Type", SortMode::Type),
-                    ("Date modified", SortMode::Date),
-                    ("Size", SortMode::Size),
-                ] {
-                    let item = gtk::CheckButton::with_label(label);
-                    if let Some(g) = &group {
-                        item.set_group(Some(g));
-                    }
-                    item.set_active(mode == SortMode::default());
-                    {
-                        let input = sender.input_sender().clone();
-                        let popover = popover.clone();
-                        item.connect_toggled(move |b| {
-                            // Radios fire twice (old off, new on) — act on the new one.
-                            if b.is_active() {
-                                let _ = input.send(AppMsg::SetSort(mode));
-                                popover.popdown();
-                            }
-                        });
-                    }
-                    list.append(&item);
-                    if group.is_none() {
-                        group = Some(item);
-                    }
-                }
-                // A view option rather than an order, so below a separator; it
-                // leaves the popover open (it's a check, not a choice).
-                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-                let thumbnails = gtk::CheckButton::with_label("Show thumbnails");
-                thumbnails.set_active(model.show_thumbnails.get());
-                {
-                    let input = sender.input_sender().clone();
-                    thumbnails.connect_toggled(move |b| {
-                        let _ = input.send(AppMsg::SetShowThumbnails(b.is_active()));
-                    });
-                }
-                list.append(&thumbnails);
-                popover.set_child(Some(&list));
-                sort_button.set_popover(Some(&popover));
-            }
+            let sort_button = sort_menu_button(sender.input_sender().clone(), model.sort_mode.get());
 
             // Show-hidden lives at the end of the action bar (after a separator) —
             // it's a content option that acts on everything below, like the rest.
@@ -2414,37 +2427,18 @@ impl SimpleComponent for App {
             seam.append(&map_toggle);
             seam.append(&header);
 
-            // Bottom pane: a stack of the map area (directory contents) and the file
-            // preview. The selection decides which is shown — both answer "what's
-            // in the selection", so they share the pane.
-            let bottom = gtk::Stack::new();
-            bottom.add_named(&area, Some("map"));
-            // The preview is built as a fixed-width column (its other home); in
-            // the bottom pane it must fill the available space instead. Force it
-            // visible: the stack owns which page shows (via the page switch), and
-            // GtkStack won't switch its visible-child to an *invisible* widget —
-            // which silently dropped the first file selection's switch-to-preview
-            // (the preview starts visible=false until its first Show).
-            let preview_widget = model.preview.widget();
-            preview_widget.set_width_request(-1);
-            preview_widget.set_hexpand(true);
-            preview_widget.set_vexpand(true);
-            preview_widget.set_visible(true);
-            bottom.add_named(preview_widget, Some("preview"));
-            bottom.set_visible_child_name("map");
-            // The stack carries the height: it expands to fill the bottom region and
-            // can shrink to 0 (min-height 0), so collapsing slides the divider down to
-            // the seam (the seam, not vexpanding, keeps its natural height — the split's
+            // Bottom pane: the map. It expands to fill the bottom region and can
+            // shrink to 0 (min-height 0), so collapsing slides the divider down to the
+            // seam (the seam, not vexpanding, keeps its natural height — the split's
             // floor with `shrink_end_child(false)` — so it's never clipped).
-            bottom.set_vexpand(true);
-            bottom.set_size_request(-1, 0);
+            area.set_vexpand(true);
+            area.set_size_request(-1, 0);
 
-            // The split's end child is [seam (always) | bottom stack (collapsible)].
+            // The split's end child is [seam (always) | map (collapsible)].
             let bottom_region = gtk::Box::new(gtk::Orientation::Vertical, 0);
             bottom_region.append(&seam);
-            bottom_region.append(&bottom);
+            bottom_region.append(&area);
             split.set_end_child(Some(&bottom_region));
-            model.bottom_stack = Some(bottom);
             model.map_toggle = Some(map_toggle);
 
             widgets.outer.append(&split);
@@ -2670,18 +2664,17 @@ impl SimpleComponent for App {
                     self.columns.send(index + 1, ColumnInput::Deselect);
                 } else if is_dir {
                     self.push_column(&path);
-                    // A new column appeared to the right — reveal it. (Collapse and
-                    // file-select don't, so the scroll stays put.)
+                    // A new column appeared to the right — reveal it. (A collapse
+                    // doesn't, so the scroll stays put; a file's preview column
+                    // reveals itself in `show_file`.)
                     self.reveal_deepest_column();
                 }
                 self.rebuild_breadcrumb(true);
 
-                // Bottom pane follows the selection: map for a directory, file
-                // preview for a file. Without the treemap the preview is a column
-                // that hides on a directory.
+                // A directory opens as the next column and the map frames it; a file
+                // opens the preview column and is highlighted on the map.
                 if is_dir {
-                    #[cfg(not(feature = "treemap"))]
-                    self.preview.emit(PreviewMsg::Hide);
+                    self.hide_preview();
                     #[cfg(feature = "treemap")]
                     self.show_map_pane();
                 } else {
@@ -2706,23 +2699,18 @@ impl SimpleComponent for App {
                 self.truncate_to(index + 1);
                 self.rebuild_breadcrumb(true);
 
-                // In the treemap build the set becomes spatial: the map highlights
-                // it (rest dimmed) with a count·size overlay (P7). Elsewhere it's a
-                // summary in the preview pane.
+                // The preview column summarises the set; the map highlights it (the
+                // rest dimmed) and the seam header names it, collapsed or not (P6, P7).
+                self.preview.emit(PreviewMsg::Summary { count, total_size });
+                self.show_preview_column();
                 #[cfg(feature = "treemap")]
                 {
                     self.show_map_pane(); // frames the set's dir; clears prior selection
-                    let summary = format!("{count} items · {}", crate::util::format_size(total_size));
-                    self.treemap.set_selection(paths, Some(summary));
-                    // The seam header becomes the set's summary (count + total size) — so
-                    // the always-visible bar headers the selection, collapsed or not.
+                    self.treemap.set_selection(paths);
                     self.treemap.set_header_summary(count, total_size);
                 }
                 #[cfg(not(feature = "treemap"))]
-                {
-                    let _ = &paths;
-                    self.preview.emit(PreviewMsg::Summary { count, total_size });
-                }
+                let _ = &paths;
             }
 
             AppMsg::Hover(path) => {
@@ -2734,7 +2722,7 @@ impl SimpleComponent for App {
                 let target = path
                     .as_deref()
                     .and_then(|p| p.parent())
-                    .and_then(|parent| self.nav.path.iter().position(|d| d == parent));
+                    .and_then(|parent| self.column_of(parent));
                 let prev = self.last_hover_col.replace(target);
                 if prev != target {
                     if let Some(prev) = prev.filter(|&p| p < self.columns.len()) {
@@ -2754,7 +2742,6 @@ impl SimpleComponent for App {
                 // its own, which raced the reveal (the unreliable "works once, not
                 // twice"). A mouse jump leaves focus where it is.
                 self.go_to(&path);
-                self.preview.emit(PreviewMsg::Hide);
             }
 
             // Open the current folder in a new window — through the application's
@@ -2813,6 +2800,14 @@ impl SimpleComponent for App {
 
             AppMsg::SelectAll => {
                 self.columns.send(self.nav.focused, ColumnInput::SelectAll);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SelectAllIn(dir) => {
+                if let Some(col) = self.column_of(&dir) {
+                    self.nav.focused = col;
+                    self.columns.send(col, ColumnInput::SelectAll);
+                }
             }
 
             AppMsg::FindOpen => self.open_find(&sender),
@@ -2954,13 +2949,6 @@ impl SimpleComponent for App {
             AppMsg::SetSort(mode) => {
                 if self.sort_mode.replace(mode) != mode {
                     self.broadcast(ColumnInput::Resort);
-                }
-            }
-
-            #[cfg(feature = "console")]
-            AppMsg::SetShowThumbnails(show) => {
-                if self.show_thumbnails.replace(show) != show {
-                    self.broadcast(ColumnInput::RefreshThumbnails);
                 }
             }
 
@@ -3271,6 +3259,44 @@ impl SimpleComponent for App {
                 self.create_folder_in(&dir, &sender);
             }
 
+            // Copy a template into the folder under the template's own name (made
+            // unique), then rename it inline — Files' New Document. Undo trashes the
+            // copy; redo re-copies, guarded against something now at that path.
+            #[cfg(feature = "console")]
+            AppMsg::ActionNewDocument { dir, template } => {
+                if self.refuse_in_trash("new document", std::slice::from_ref(&dir)) {
+                    return;
+                }
+                if template.to_str().is_none() || dir.to_str().is_none() {
+                    self.refuse("new document: names that aren't valid UTF-8 aren't supported by actions yet; use the console");
+                    return;
+                }
+                let Some(stem) = template.file_stem().and_then(|s| s.to_str()) else {
+                    return;
+                };
+                let ext = template
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| format!(".{e}"))
+                    .unwrap_or_default();
+                let new_path = unique_path(&dir, stem, &ext);
+                let quoted = shell_quote(&new_path.to_string_lossy());
+                self.run_reversible(
+                    Reversible::new(
+                        format!("cp -- {} {quoted}", shell_quote(&template.to_string_lossy())),
+                        Inverse::cmd(format!("gio trash -- {quoted}")),
+                        vec![dir.clone()],
+                        OverwriteCheck::Targets(vec![new_path.clone()]),
+                        OverwriteCheck::Skip,
+                    ),
+                    false,
+                    &sender,
+                );
+                if let Some(col) = self.column_of(&dir) {
+                    self.columns.send(col, ColumnInput::RenamePath(new_path));
+                }
+            }
+
             // Zip the selection into an archive in its own directory, then enter
             // rename on the new archive. The items must share a parent (one
             // column's selection always does); zip runs there (via a subshell `cd`,
@@ -3325,7 +3351,7 @@ impl SimpleComponent for App {
                     false,
                     &sender,
                 );
-                if let Some(col) = self.nav.path.iter().position(|d| *d == parent) {
+                if let Some(col) = self.column_of(&parent) {
                     self.columns.send(col, ColumnInput::RenamePath(archive_path));
                 }
             }
@@ -3361,7 +3387,7 @@ impl SimpleComponent for App {
                     false,
                     &sender,
                 );
-                if let Some(col) = self.nav.path.iter().position(|d| *d == parent) {
+                if let Some(col) = self.column_of(&parent) {
                     self.columns.send(col, ColumnInput::RenamePath(dest));
                 }
             }
@@ -3423,7 +3449,7 @@ impl SimpleComponent for App {
                 // containing column's `desired` at the new name so the monitor-driven
                 // re-apply re-selects and scrolls to it. Also retarget the action
                 // selection so the bar keeps acting on the renamed file.
-                if let Some(i) = self.nav.path.iter().position(|d| *d == parent) {
+                if let Some(i) = self.column_of(&parent) {
                     self.columns.send(i, ColumnInput::SelectChild(dest.clone()));
                 }
                 *self.selection.borrow_mut() = vec![dest];
@@ -3804,6 +3830,7 @@ impl SimpleComponent for App {
                 // commands too (they carry no `commit`), so `rm somedir` reconciles,
                 // and after a failure too (a vanished cwd is why a spawn fails).
                 self.prune_missing();
+                self.prune_selection_set();
                 // A move-paste releases its held set only once the move succeeded.
                 if release_clipboard && success {
                     self.clear_clipboard(true);
@@ -3941,8 +3968,8 @@ impl SimpleComponent for App {
                     b.set_icon_name(if show { "pan-down-symbolic" } else { "pan-end-symbolic" });
                     b.set_tooltip_text(Some(if show { "Collapse the map" } else { "Expand the map" }));
                 }
-                // Slide the divider (the stack stays in the tree, shrinking to 0 — so
-                // the area squeezes smoothly rather than vanishing).
+                // Slide the divider (the map stays in the tree, shrinking to 0 — so it
+                // squeezes smoothly rather than vanishing).
                 if let Some(split) = &self.split {
                     let h = split.height();
                     if show {
@@ -3983,6 +4010,111 @@ impl SimpleComponent for App {
             }
         }
     }
+}
+
+/// The preview's column in the stack: the preview beside a resize handle, opening
+/// at twice a column's `col_width`. Hidden until a file is selected; it keeps a
+/// width the user drags (or double-click resets) for the window's lifetime.
+fn preview_column(preview: &gtk::Box, col_width: i32) -> gtk::Box {
+    let double = 2 * col_width;
+    let column = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    column.add_css_class("column");
+    column.add_css_class("preview-column");
+    column.set_width_request(double);
+    column.set_hexpand(false);
+    preview.set_hexpand(true);
+    column.append(preview);
+    let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    handle.add_css_class("column-resize");
+    column.append(&handle);
+    crate::column::wire_resize_handle(&column, &handle, double / 2, 4 * col_width, move |_| {
+        Some(double)
+    });
+    column.set_visible(false);
+    column
+}
+
+/// The sort switch in the action bar: a menu button whose popover lists the keys
+/// (radios) above a linked pair of direction buttons labelled for the chosen key
+/// (A–Z / Z–A, Oldest / Newest first, Smallest / Largest first). Choosing a key
+/// starts it in its natural direction; either change re-sorts every column, and
+/// the popover stays open so key and direction can be set in one visit.
+#[cfg(feature = "console")]
+fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::MenuButton {
+    use crate::column::SortKey;
+    let button = gtk::MenuButton::new();
+    button.set_icon_name("view-sort-descending-symbolic");
+    button.add_css_class("flat");
+    button.set_cursor_from_name(Some("pointer"));
+    button.set_tooltip_text(Some("Sort order"));
+
+    // The popover's own copy of the order: choosing a key sets the direction pair,
+    // whose toggle handler then runs at once — before the app has applied the key —
+    // so it must read the new key from here, not from the app's cell.
+    let mode = Rc::new(Cell::new(initial));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    list.add_css_class("sort-menu");
+
+    // The direction pair; its labels follow the key.
+    let ascending = gtk::ToggleButton::new();
+    let descending = gtk::ToggleButton::new();
+    descending.set_group(Some(&ascending));
+    let directions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    directions.add_css_class("linked");
+    directions.set_homogeneous(true);
+    directions.set_margin_top(4);
+    directions.append(&ascending);
+    directions.append(&descending);
+    let show_direction = {
+        let (ascending, descending) = (ascending.clone(), descending.clone());
+        move |m: SortMode| {
+            let (up, down) = m.key.direction_labels();
+            ascending.set_label(up);
+            descending.set_label(down);
+            descending.set_active(m.descending);
+            ascending.set_active(!m.descending);
+        }
+    };
+    show_direction(initial);
+
+    let mut group: Option<gtk::CheckButton> = None;
+    for key in SortKey::ALL {
+        let item = gtk::CheckButton::with_label(key.label());
+        if let Some(g) = &group {
+            item.set_group(Some(g));
+        }
+        item.set_active(key == initial.key);
+        let (input, mode, show_direction) = (input.clone(), mode.clone(), show_direction.clone());
+        item.connect_toggled(move |b| {
+            // Radios fire twice (old off, new on) — act on the new one.
+            if b.is_active() && mode.get().key != key {
+                let m = SortMode::natural(key);
+                mode.set(m);
+                show_direction(m);
+                let _ = input.send(AppMsg::SetSort(m));
+            }
+        });
+        list.append(&item);
+        group.get_or_insert(item);
+    }
+    list.append(&directions);
+
+    for (toggle, desc) in [(ascending, false), (descending, true)] {
+        let (input, mode) = (input.clone(), mode.clone());
+        toggle.connect_toggled(move |b| {
+            let m = mode.get();
+            if b.is_active() && m.descending != desc {
+                let m = SortMode { descending: desc, ..m };
+                mode.set(m);
+                let _ = input.send(AppMsg::SetSort(m));
+            }
+        });
+    }
+
+    let popover = gtk::Popover::new();
+    popover.set_child(Some(&list));
+    button.set_popover(Some(&popover));
+    button
 }
 
 #[cfg(test)]

@@ -73,23 +73,87 @@ pub struct SearchHits {
 /// reads it when binding/refreshing rows).
 pub type SharedSearch = Rc<RefCell<SearchHits>>;
 
-/// How rows are ordered within a column. Folders always sort before files (in every
-/// mode); the mode decides the key among peers. Shared across all columns via an
-/// `Rc<Cell>` (like the show-hidden flag), so one switch re-sorts them all.
+/// What rows are ordered by within a column. Folders always sort before files
+/// (whatever the key and direction); the key decides the order among peers.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-// The switch that picks a non-default mode is console-only; other builds always
-// sort by Name, so the other variants read as dead there.
+// The switch that picks a non-default order is console-only; other builds always
+// sort by name, so the other variants read as dead there.
 #[cfg_attr(not(feature = "console"), allow(dead_code))]
-pub enum SortMode {
-    /// Case-insensitive name, A→Z (the default).
+pub enum SortKey {
+    /// Case-insensitive name (the default).
     #[default]
     Name,
     /// By extension (then name) — groups like file types together.
     Type,
-    /// By modification time, newest first.
-    Date,
-    /// By size, largest first.
+    /// By modification time.
+    Modified,
+    /// By creation (birth) time; a file whose filesystem doesn't record one sorts
+    /// by its modification time instead.
+    Created,
+    /// By size.
     Size,
+}
+
+#[cfg_attr(not(feature = "console"), allow(dead_code))]
+impl SortKey {
+    pub const ALL: [SortKey; 5] = [
+        SortKey::Name,
+        SortKey::Type,
+        SortKey::Modified,
+        SortKey::Created,
+        SortKey::Size,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "Name",
+            SortKey::Type => "Type",
+            SortKey::Modified => "Date modified",
+            SortKey::Created => "Date created",
+            SortKey::Size => "Size",
+        }
+    }
+
+    /// The direction a key starts in when chosen: names and types A→Z, dates
+    /// newest first, sizes largest first.
+    pub fn natural_descending(self) -> bool {
+        matches!(self, SortKey::Modified | SortKey::Created | SortKey::Size)
+    }
+
+    /// The labels of the (ascending, descending) choices for this key.
+    pub fn direction_labels(self) -> (&'static str, &'static str) {
+        match self {
+            SortKey::Name | SortKey::Type => ("A–Z", "Z–A"),
+            SortKey::Modified | SortKey::Created => ("Oldest first", "Newest first"),
+            SortKey::Size => ("Smallest first", "Largest first"),
+        }
+    }
+}
+
+/// How rows are ordered within a column: a key and a direction. Shared across all
+/// columns via an `Rc<Cell>` (like the show-hidden flag), so one switch re-sorts
+/// them all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SortMode {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+impl Default for SortMode {
+    fn default() -> Self {
+        SortMode::natural(SortKey::default())
+    }
+}
+
+#[cfg_attr(not(feature = "console"), allow(dead_code))]
+impl SortMode {
+    /// `key` in its natural direction (see [`SortKey::natural_descending`]).
+    pub fn natural(key: SortKey) -> Self {
+        SortMode {
+            key,
+            descending: key.natural_descending(),
+        }
+    }
 }
 
 /// What a column needs to display a directory: the directory itself and the
@@ -104,9 +168,6 @@ pub struct ColumnInit {
     pub search: SharedSearch,
     /// Shared sort mode — the column sorts by it, and a `Resort` re-sorts by its new value.
     pub sort_mode: Rc<Cell<SortMode>>,
-    /// Shared "show thumbnails" flag — rows show content thumbnails instead of MIME
-    /// icons while set; a `RefreshThumbnails` re-applies it to the bound rows.
-    pub show_thumbnails: Rc<Cell<bool>>,
     /// The width this column opens at (see `App::default_col_width`). Sticky: only
     /// a manual drag/double-click on the handle changes it afterward.
     pub width: i32,
@@ -199,8 +260,6 @@ pub struct Column {
     /// The width this column opens at (from `ColumnInit::width`); applied to the
     /// root in `init_widgets`, then sticky until a manual drag/double-click.
     width: i32,
-    /// Shared "show thumbnails" flag (see `ColumnInit::show_thumbnails`).
-    show_thumbnails: Rc<Cell<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,29 +313,32 @@ pub enum ColumnInput {
     /// Begin renaming a specific path once its row exists (just-created folder).
     #[cfg(feature = "console")]
     RenamePath(PathBuf),
-    /// Re-apply the shared "show thumbnails" flag to the bound rows (the toggle
-    /// changed). The toggle is console-only.
-    #[cfg(feature = "console")]
-    RefreshThumbnails,
 }
 
-/// A context-menu choice (each maps to an app action).
+/// A context-menu choice (each maps to an app action). The `dir` of the `Menu`
+/// output is the right-clicked column's directory unless a variant says otherwise.
 #[cfg(feature = "console")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum MenuAction {
     Copy,
     Cut,
     Rename,
     Trash,
+    DeletePermanently,
     Compress,
-    /// Extract the clicked archive (the `dir` field carries the archive's path).
+    /// Extract the clicked archive (`dir` carries the archive's path).
     Extract,
     /// Restore the selection from the Trash (offered inside the Trash folder).
     Restore,
     Paste,
+    /// Paste into the clicked folder (`dir` carries that folder).
+    PasteInto,
+    SelectAll,
+    EmptyTrash,
     NewFolder,
-    /// Add the clicked directory to the favourites rail (the `dir` field of the
-    /// `Menu` output carries that directory, not the column's).
+    /// Copy this template into `dir` as a new document.
+    NewDocument(PathBuf),
+    /// Add the clicked directory to the favourites rail (`dir` carries it).
     AddFavourite,
 }
 
@@ -458,7 +520,6 @@ impl FactoryComponent for Column {
             spring_timer: Rc::new(RefCell::new(None)),
             scrolling: Rc::new(Cell::new(false)),
             width: init.width,
-            show_thumbnails: init.show_thumbnails,
         }
     }
 
@@ -879,7 +940,6 @@ impl FactoryComponent for Column {
         let bind_cut = self.cut.clone();
         let bind_pending = self.pending_rename.clone();
         let bind_search = self.search.clone();
-        let bind_thumbnails = self.show_thumbnails.clone();
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
@@ -901,7 +961,7 @@ impl FactoryComponent for Column {
             // once; a missing one is requested off-thread and replaces the icon when
             // it arrives, unless the row is unbound first (its ticket, held in the
             // registry below, withdraws the request).
-            let thumb = crate::thumbnails::show(&icon, &info, bind_thumbnails.get());
+            let thumb = crate::thumbnails::show(&icon, &info);
             label.set_label(&info.display_name());
             // A padlock when the current user can't write it (operations need sudo).
             let writable =
@@ -1167,11 +1227,16 @@ impl FactoryComponent for Column {
                 // The clicked row's path and kind come from the bound listing entry —
                 // no filesystem query on the right-click.
                 let on_row = list_view.pick(x, y, gtk::PickFlags::DEFAULT).and_then(|w| {
-                    rows.borrow()
-                        .under(&w)
-                        .map(|r| (r.path.clone(), r.is_dir(), r.is_regular()))
+                    rows.borrow().under(&w).map(|r| MenuRow {
+                        path: r.path.clone(),
+                        is_dir: r.is_dir(),
+                        is_file: r.is_regular(),
+                        content_type: r
+                            .info
+                            .attribute_string("standard::fast-content-type")
+                            .map(|s| s.to_string()),
+                    })
                 });
-                let on_path = on_row.as_ref().map(|(p, _, _)| p.clone());
                 // What Properties describes: the menu's target set (below), or the
                 // column's own directory when the click landed on empty space.
                 let mut properties = vec![col_dir.clone()];
@@ -1179,7 +1244,8 @@ impl FactoryComponent for Column {
                 // of a multi-selection, act on the whole set; otherwise make it the
                 // single target — highlighting it *programmatically* so it doesn't
                 // navigate (a left-click selection would descend into a directory).
-                if let Some(path) = &on_path {
+                if let Some(row) = &on_row {
+                    let path = &row.path;
                     let set = if selection.selection().size() > 1 {
                         selected_paths(&selection)
                     } else {
@@ -1202,20 +1268,7 @@ impl FactoryComponent for Column {
                         });
                     }
                 }
-                // "Add to Favourites" targets the clicked row only when it's a
-                // directory (favourites are folders); Open/Open-With only for a file.
-                let fav_dir = on_row.as_ref().filter(|(_, dir, _)| *dir).map(|(p, _, _)| p.clone());
-                let clicked_file =
-                    on_row.as_ref().filter(|(_, _, file)| *file).map(|(p, _, _)| p.clone());
-                let menu = build_context_menu(
-                    on_path.is_some(),
-                    held.get(),
-                    &col_dir,
-                    fav_dir,
-                    clicked_file,
-                    properties,
-                    &sender,
-                );
+                let menu = build_context_menu(on_row, held.get(), &col_dir, properties, &sender);
                 menu.set_parent(&list_view);
                 menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 menu.popup();
@@ -1409,102 +1462,17 @@ impl FactoryComponent for Column {
         }
 
         // Resize handle (right edge): drag to set this column's width; double-click
-        // to fit the content. The width_request lives on the column root.
+        // to fit the widest *realised* row: the list's natural width (a label's
+        // natural width is its full text even while it ellipsizes), plus the column's
+        // own chrome beside the list (the handle and its rule).
         {
-            widgets
-                .resize_handle
-                .set_cursor_from_name(Some("col-resize"));
-
-            // Drag → set the width to the pointer's distance from the column's fixed
-            // left edge. Reading the pointer in the *handle's* own frame (as a raw
-            // drag offset does) is unstable: the handle travels right as the column
-            // widens, so the offset feeds back — width tracks only half the pointer
-            // motion (the "rubber-band" feel) and the columns to the right vibrate.
-            // Translating the pointer into the column root's frame (whose left edge
-            // doesn't move) cancels that shift, so width tracks the pointer 1:1.
-            // Root and handle are captured weakly: the controllers live on the handle
-            // inside the root, so strong captures would keep a closed column alive.
-            //
-            // Two guards keep a double-click's fit from being undone by the drag that
-            // every press also starts. Resizing begins only once the pointer has moved
-            // past the drag threshold, measured in the root's frame: when the fit moves
-            // the handle out from under a still pointer, GTK reports a motion whose
-            // handle-relative offset is the whole jump (660 px in one log). And the
-            // press that fits disarms the drag until its release: the columns pane may
-            // scroll to keep the widened column in view, which moves the root too.
-            let pointer_x = |g: &gtk::GestureDrag, root: &gtk::Box, x: f64| {
-                let handle = g.widget()?;
-                let p = gtk::graphene::Point::new(x as f32, 0.0);
-                handle.compute_point(root, &p).map(|p| f64::from(p.x()))
-            };
-            // Pointer x in the root's frame at the press; `None` while disarmed.
-            let start = Rc::new(Cell::new(None::<f64>));
-            let dragging = Rc::new(Cell::new(false));
-            let fitted = Rc::new(Cell::new(false));
-            let drag = gtk::GestureDrag::new();
-            {
-                let (root, start, dragging) = (root.downgrade(), start.clone(), dragging.clone());
-                drag.connect_drag_begin(move |g, x, _| {
-                    dragging.set(false);
-                    start.set(root.upgrade().and_then(|root| pointer_x(g, &root, x)));
-                });
-            }
-            {
-                let fitted = fitted.clone();
-                drag.connect_drag_end(move |_, _, _| fitted.set(false));
-            }
-            {
-                let fitted = fitted.clone();
-                drag.connect_cancel(move |_, _| fitted.set(false));
-            }
-            {
-                let (root, fitted) = (root.downgrade(), fitted.clone());
-                drag.connect_drag_update(move |g, _, dy| {
-                    let Some(root) = root.upgrade() else {
-                        return;
-                    };
-                    let (Some(from), Some((x, _))) = (start.get(), g.point(None)) else {
-                        return;
-                    };
-                    let Some(x) = pointer_x(g, &root, x) else {
-                        return;
-                    };
-                    if fitted.get() {
-                        return;
-                    }
-                    if !dragging.get() {
-                        let threshold = root.settings().gtk_dnd_drag_threshold().max(1) as f64;
-                        if (x - from).hypot(dy) < threshold {
-                            return;
-                        }
-                        dragging.set(true);
-                        tracing::debug!(moved = x - from, dy, threshold, "column resize: drag started");
-                    }
-                    root.set_width_request((x as i32).clamp(MIN_WIDTH, MAX_WIDTH));
-                });
-            }
-            widgets.resize_handle.add_controller(drag);
-
-            // Double-click → fit the widest *realised* row: the list's natural width
-            // (a label's natural width is its full text even while it ellipsizes),
-            // plus the column's own chrome beside the list (the handle and its rule).
-            let click = gtk::GestureClick::new();
-            let root = root.downgrade();
             let list_view = widgets.list_view.downgrade();
-            click.connect_pressed(move |_, n, _, _| {
-                let (Some(root), Some(list_view)) = (root.upgrade(), list_view.upgrade()) else {
-                    return;
-                };
-                if n == 2 {
-                    fitted.set(true);
-                    let natural = list_view.measure(gtk::Orientation::Horizontal, -1).1;
-                    let chrome = (root.width() - list_view.width()).max(0);
-                    let width = (natural + chrome).clamp(MIN_WIDTH, MAX_WIDTH);
-                    tracing::debug!(natural, chrome, from = root.width(), to = width, "column resize: fit");
-                    root.set_width_request(width);
-                }
+            wire_resize_handle(&root, &widgets.resize_handle, MIN_WIDTH, MAX_WIDTH, move |root| {
+                let list_view = list_view.upgrade()?;
+                let natural = list_view.measure(gtk::Orientation::Horizontal, -1).1;
+                let chrome = (root.width() - list_view.width()).max(0);
+                Some(natural + chrome)
             });
-            widgets.resize_handle.add_controller(click);
         }
 
         widgets
@@ -1591,15 +1559,6 @@ impl FactoryComponent for Column {
             ColumnInput::Resort => {
                 self.sort_model
                     .set_sorter(Some(&file_sorter(self.sort_mode.get())));
-            }
-            #[cfg(feature = "console")]
-            ColumnInput::RefreshThumbnails => {
-                let enabled = self.show_thumbnails.get();
-                for bound in self.rows.borrow_mut().0.iter_mut() {
-                    if let Some(w) = row_widgets(&bound.row) {
-                        bound._thumb = crate::thumbnails::show(&w.icon, &bound.info, enabled);
-                    }
-                }
             }
             // Belt-and-suspenders for a *missed* file-monitor event: if the entry
             // count on disk differs from the model's, the monitor may have dropped a
@@ -1954,189 +1913,435 @@ fn reenumerate(list: &gtk::DirectoryList, dir: &Path, vadj: Option<gtk::Adjustme
     list.set_file(Some(&file));
 }
 
-/// Pop down `w`'s enclosing popover(s) up the chain — so a click in a submenu
-/// closes both it and the parent menu. The one way every menu item closes its menu.
-#[cfg(feature = "console")]
-fn popdown_menu(w: &impl IsA<gtk::Widget>) {
-    let mut cur = w.as_ref().ancestor(gtk::Popover::static_type());
-    while let Some(pop) = cur.and_downcast::<gtk::Popover>() {
-        pop.popdown();
-        cur = pop
-            .parent()
-            .and_then(|p| p.ancestor(gtk::Popover::static_type()));
+/// Make `handle` (a thin box on `root`'s right edge) resize `root`: a drag sets
+/// `root`'s width request to the pointer's distance from its left edge, and a
+/// double-click sets the width `fit` returns. Both clamp to `[min, max]`. Shared by
+/// the columns and the preview column, so both resize alike.
+///
+/// The drag reads the pointer in the root's frame, whose left edge doesn't move.
+/// Reading it in the *handle's* own frame (as a raw drag offset does) is unstable:
+/// the handle travels right as the column widens, so the offset feeds back — width
+/// tracks only half the pointer motion (the "rubber-band" feel) and the columns to
+/// the right vibrate. Root and handle are captured weakly: the controllers live on
+/// the handle inside the root, so strong captures would keep a closed column alive.
+///
+/// Two guards keep a double-click's fit from being undone by the drag that every
+/// press also starts. Resizing begins only once the pointer has moved past the drag
+/// threshold, measured in the root's frame: when the fit moves the handle out from
+/// under a still pointer, GTK reports a motion whose handle-relative offset is the
+/// whole jump (660 px in one log). And the press that fits disarms the drag until
+/// its release: the columns pane may scroll to keep the widened column in view,
+/// which moves the root too.
+pub(crate) fn wire_resize_handle(
+    root: &gtk::Box,
+    handle: &gtk::Box,
+    min: i32,
+    max: i32,
+    fit: impl Fn(&gtk::Box) -> Option<i32> + 'static,
+) {
+    handle.set_cursor_from_name(Some("col-resize"));
+    let pointer_x = |g: &gtk::GestureDrag, root: &gtk::Box, x: f64| {
+        let handle = g.widget()?;
+        let p = gtk::graphene::Point::new(x as f32, 0.0);
+        handle.compute_point(root, &p).map(|p| f64::from(p.x()))
+    };
+    // Pointer x in the root's frame at the press; `None` while disarmed.
+    let start = Rc::new(Cell::new(None::<f64>));
+    let dragging = Rc::new(Cell::new(false));
+    let fitted = Rc::new(Cell::new(false));
+    let drag = gtk::GestureDrag::new();
+    {
+        let (root, start, dragging) = (root.downgrade(), start.clone(), dragging.clone());
+        drag.connect_drag_begin(move |g, x, _| {
+            dragging.set(false);
+            start.set(root.upgrade().and_then(|root| pointer_x(g, &root, x)));
+        });
     }
+    {
+        let fitted = fitted.clone();
+        drag.connect_drag_end(move |_, _, _| fitted.set(false));
+    }
+    {
+        let fitted = fitted.clone();
+        drag.connect_cancel(move |_, _| fitted.set(false));
+    }
+    {
+        let (root, fitted) = (root.downgrade(), fitted.clone());
+        drag.connect_drag_update(move |g, _, dy| {
+            let Some(root) = root.upgrade() else {
+                return;
+            };
+            let (Some(from), Some((x, _))) = (start.get(), g.point(None)) else {
+                return;
+            };
+            let Some(x) = pointer_x(g, &root, x) else {
+                return;
+            };
+            if fitted.get() {
+                return;
+            }
+            if !dragging.get() {
+                let threshold = root.settings().gtk_dnd_drag_threshold().max(1) as f64;
+                if (x - from).hypot(dy) < threshold {
+                    return;
+                }
+                dragging.set(true);
+                tracing::debug!(moved = x - from, dy, threshold, "column resize: drag started");
+            }
+            root.set_width_request((x as i32).clamp(min, max));
+        });
+    }
+    handle.add_controller(drag);
+
+    let click = gtk::GestureClick::new();
+    let root = root.downgrade();
+    click.connect_pressed(move |_, n, _, _| {
+        let Some(root) = root.upgrade() else {
+            return;
+        };
+        if n == 2 {
+            if let Some(width) = fit(&root) {
+                fitted.set(true);
+                let width = width.clamp(min, max);
+                tracing::debug!(from = root.width(), to = width, "column resize: fit");
+                root.set_width_request(width);
+            }
+        }
+    });
+    handle.add_controller(click);
 }
 
-/// A fresh menu popover that unparents itself once closed, so menus built per
-/// right-click don't pile up as hidden children of the widget they point at. The
-/// unparent waits for an idle: `closed` fires inside the clicked item's handler,
-/// which shouldn't have its popover torn down underneath it.
+/// What the context menu knows about the right-clicked row, read from its listing
+/// entry (no filesystem query on the right-click).
 #[cfg(feature = "console")]
-fn menu_popover(content: &gtk::Box) -> gtk::Popover {
-    let pop = gtk::Popover::new();
-    pop.add_css_class("menu");
-    content.add_css_class("context-menu");
-    pop.set_child(Some(content));
-    pop.connect_closed(|pop| {
+struct MenuRow {
+    path: PathBuf,
+    is_dir: bool,
+    is_file: bool,
+    /// The cheap, name-based `fast-content-type`, for Open With's app list.
+    content_type: Option<String>,
+}
+
+/// A menu label with GTK's mnemonic underscores escaped, for text we don't control
+/// (app and template names).
+#[cfg(feature = "console")]
+fn menu_label(text: &str) -> String {
+    text.replace('_', "__")
+}
+
+/// Build the right-click menu as a native `GtkPopoverMenu`, laid out in GNOME
+/// Files' sections and order, with each item's shortcut shown. On a row (or a
+/// multi-selection containing it): open → cut/copy → file actions → folder extras
+/// → Properties. On empty space: create (New Folder, New Document ▸, Open in
+/// Terminal) → Paste, Select All → Empty Trash… (in the Trash) → Properties.
+///
+/// `properties` is what Properties describes (the target set, or the column's
+/// directory). The only I/O is listing the templates folder for New Document, the
+/// MIME database lookup for Open With, and — for a file whose name gives no type —
+/// sniffing that one file.
+#[cfg(feature = "console")]
+fn build_context_menu(
+    row: Option<MenuRow>,
+    can_paste: bool,
+    dir: &Path,
+    properties: Vec<PathBuf>,
+    sender: &relm4::factory::FactorySender<Column>,
+) -> gtk::PopoverMenu {
+    use gio::prelude::AppInfoExt;
+    let group = gio::SimpleActionGroup::new();
+    // An action that emits a `Menu` output with `target` as its `dir`.
+    let add_output = |name: &str, action: MenuAction, target: PathBuf| {
+        let a = gio::SimpleAction::new(name, None);
+        let s = sender.clone();
+        a.connect_activate(move |_, _| {
+            let _ = s.output(ColumnOutput::Menu {
+                action: action.clone(),
+                dir: target.clone(),
+            });
+        });
+        group.add_action(&a);
+    };
+    let add_fn = |name: &str, f: Box<dyn Fn()>| {
+        let a = gio::SimpleAction::new(name, None);
+        a.connect_activate(move |_, _| f());
+        group.add_action(&a);
+    };
+    let item = |section: &gio::Menu, label: &str, action: &str, accel: Option<&str>| {
+        let it = gio::MenuItem::new(Some(label), Some(&format!("ctx.{action}")));
+        if let Some(accel) = accel {
+            it.set_attribute_value("accel", Some(&accel.to_variant()));
+        }
+        section.append_item(&it);
+    };
+    // In the Trash, ordinary file actions would orphan items from their
+    // `.trashinfo` (the app refuses them), so the menu leaves them out: at its top
+    // level the file actions become Restore and Delete From Trash; inside a trashed
+    // folder there are none.
+    let trash_top = dir == crate::actions::home_trash_files().as_path();
+    let trash_tree = crate::actions::in_trash_tree(dir);
+    let here = dir.to_path_buf();
+    let menu = gio::Menu::new();
+
+    if let Some(row) = row {
+        // A multi-selection containing the row: the set is the target, and the
+        // single-item entries (open, rename, folder extras) drop out.
+        let single = properties.len() <= 1;
+
+        let open = gio::Menu::new();
+        let archive = row.is_file
+            && row
+                .path
+                .file_name()
+                .is_some_and(|n| crate::actions::archive_stem(&n.to_string_lossy()).is_some());
+        if single && archive {
+            add_output("extract", MenuAction::Extract, row.path.clone());
+            item(&open, "Extract", "extract", None);
+        }
+        if single && row.is_file {
+            let gfile = gio::File::for_path(&row.path);
+            // The name-based type, unless the name says nothing (no or an unknown
+            // extension): then sniff this one file, so a script or an extensionless
+            // text file still lists its apps.
+            let ct = row
+                .content_type
+                .clone()
+                .filter(|ct| ct != "application/octet-stream")
+                .or_else(|| {
+                    gfile
+                        .query_info("standard::content-type", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
+                        .ok()
+                        .and_then(|i| i.content_type())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| "application/octet-stream".into());
+            let default = gio::AppInfo::default_for_type(&ct, false);
+            {
+                let uri = gfile.uri();
+                add_fn(
+                    "open",
+                    Box::new(move || {
+                        let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
+                    }),
+                );
+            }
+            let open_label = match &default {
+                Some(app) => format!("Open With {}", menu_label(&app.display_name())),
+                None => "Open".to_string(),
+            };
+            item(&open, &open_label, "open", Some("Return"));
+            let apps = gio::AppInfo::all_for_type(&ct);
+            if !apps.is_empty() {
+                let launch = gio::SimpleAction::new("open-with", Some(gtk::glib::VariantTy::UINT32));
+                let list = apps.clone();
+                launch.connect_activate(move |_, param| {
+                    let Some(app) = param.and_then(|p| p.get::<u32>()).and_then(|i| list.get(i as usize)) else {
+                        return;
+                    };
+                    let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
+                });
+                group.add_action(&launch);
+                let sub = gio::Menu::new();
+                for (i, app) in apps.iter().enumerate() {
+                    let it = gio::MenuItem::new(Some(&menu_label(&app.display_name())), None);
+                    it.set_action_and_target_value(Some("ctx.open-with"), Some(&(i as u32).to_variant()));
+                    sub.append_item(&it);
+                }
+                open.append_submenu(Some("Open With"), &sub);
+            }
+        }
+        if open.n_items() > 0 {
+            menu.append_section(None, &open);
+        }
+
+        let move_copy = gio::Menu::new();
+        if !trash_tree {
+            add_output("cut", MenuAction::Cut, here.clone());
+            item(&move_copy, "Cut", "cut", Some("<Control>x"));
+        }
+        add_output("copy", MenuAction::Copy, here.clone());
+        item(&move_copy, "Copy", "copy", Some("<Control>c"));
+        menu.append_section(None, &move_copy);
+
+        let actions = gio::Menu::new();
+        add_output("trash", MenuAction::Trash, here.clone());
+        if trash_top {
+            add_output("restore", MenuAction::Restore, here.clone());
+            item(&actions, "Restore From Trash", "restore", None);
+            item(&actions, "Delete From Trash…", "trash", Some("Delete"));
+        } else if !trash_tree {
+            if single {
+                add_output("rename", MenuAction::Rename, here.clone());
+                item(&actions, "Rename…", "rename", Some("F2"));
+            }
+            if single && row.is_dir && can_paste {
+                add_output("paste-into", MenuAction::PasteInto, row.path.clone());
+                item(&actions, "Paste Into Folder", "paste-into", None);
+            }
+            add_output("compress", MenuAction::Compress, here.clone());
+            item(&actions, "Compress", "compress", None);
+            item(&actions, "Move to Trash", "trash", Some("Delete"));
+            add_output("delete-permanently", MenuAction::DeletePermanently, here.clone());
+            item(&actions, "Delete Permanently…", "delete-permanently", Some("<Shift>Delete"));
+        }
+        if actions.n_items() > 0 {
+            menu.append_section(None, &actions);
+        }
+
+        if single && row.is_dir {
+            let extras = gio::Menu::new();
+            let target = row.path.clone();
+            add_fn("open-terminal", Box::new(move || open_terminal_in(&target)));
+            item(&extras, "Open in Terminal", "open-terminal", None);
+            if !trash_tree {
+                add_output("add-favourite", MenuAction::AddFavourite, row.path.clone());
+                item(&extras, "Add to Favourites", "add-favourite", None);
+            }
+            menu.append_section(None, &extras);
+        }
+    } else {
+        let create = gio::Menu::new();
+        if !trash_tree {
+            add_output("new-folder", MenuAction::NewFolder, here.clone());
+            item(&create, "New Folder…", "new-folder", Some("<Control><Shift>n"));
+            if let Some(templates) = templates_menu(&group, sender, dir) {
+                create.append_submenu(Some("New Document"), &templates);
+            }
+        }
+        {
+            let target = here.clone();
+            add_fn("open-terminal", Box::new(move || open_terminal_in(&target)));
+        }
+        item(&create, "Open in Terminal", "open-terminal", None);
+        menu.append_section(None, &create);
+
+        let edit = gio::Menu::new();
+        if can_paste && !trash_tree {
+            add_output("paste", MenuAction::Paste, here.clone());
+            item(&edit, "Paste", "paste", Some("<Control>v"));
+        }
+        add_output("select-all", MenuAction::SelectAll, here.clone());
+        item(&edit, "Select All", "select-all", Some("<Control>a"));
+        menu.append_section(None, &edit);
+
+        if trash_top {
+            let trash = gio::Menu::new();
+            add_output("empty-trash", MenuAction::EmptyTrash, here.clone());
+            item(&trash, "Empty Trash…", "empty-trash", None);
+            menu.append_section(None, &trash);
+        }
+    }
+
+    let props = gio::Menu::new();
+    {
+        let s = sender.clone();
+        add_fn(
+            "properties",
+            Box::new(move || {
+                let _ = s.output(ColumnOutput::ShowProperties(properties.clone()));
+            }),
+        );
+    }
+    item(&props, "Properties", "properties", Some("<Alt>Return"));
+    menu.append_section(None, &props);
+
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.insert_action_group("ctx", Some(&group));
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    // Unparent once closed, so menus built per right-click don't pile up as hidden
+    // children of the list view. Deferred: `closed` fires inside the activated
+    // item's handler, which shouldn't have its popover torn down underneath it.
+    popover.connect_closed(|pop| {
         let pop = pop.clone();
         gtk::glib::idle_add_local_once(move || pop.unparent());
     });
-    pop
-}
-
-/// A left-aligned flat button, styled as a menu item.
-#[cfg(feature = "console")]
-fn flat_menu_item(label: &str) -> gtk::Button {
-    let b = gtk::Button::with_label(label);
-    b.add_css_class("flat");
-    if let Some(lbl) = b.child().and_downcast::<gtk::Label>() {
-        lbl.set_xalign(0.0);
-    }
-    b
-}
-
-/// A menu item that runs `on_click`, then closes its menu (and any parent menu).
-#[cfg(feature = "console")]
-fn menu_button(label: &str, on_click: impl Fn() + 'static) -> gtk::Button {
-    let b = flat_menu_item(label);
-    b.connect_clicked(move |btn| {
-        on_click();
-        popdown_menu(btn);
+    // A popover is re-sized only when its parent calls `present` from its own
+    // allocation, which `GtkListView` doesn't. The menu's content measures taller
+    // once shown than at popup (198 px against 172 px allocated, on Broadway), which
+    // left the last item clipped behind a scrollbar. For its first half second open
+    // (the growth comes after popup), re-present it whenever its content is short
+    // of its natural height; then stop, as on close.
+    let frames = std::cell::Cell::new(0u32);
+    popover.add_tick_callback(move |pop, _| {
+        let Some(content) = pop.child().filter(|_| pop.is_visible()) else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        frames.set(frames.get() + 1);
+        let natural = content.measure(gtk::Orientation::Vertical, content.width()).1;
+        if content.height() < natural {
+            pop.present();
+        } else if frames.get() > 30 {
+            return gtk::glib::ControlFlow::Break;
+        }
+        gtk::glib::ControlFlow::Continue
     });
-    b
+    popover
 }
 
-/// Build the right-click context menu. Open/Open-With (for a file) lead; object
-/// actions (copy/cut/rename/trash) appear only on a row; Paste only when a set is
-/// held; New Folder always; Properties (of `properties`) last. Building it does no
-/// filesystem I/O: the caller passes what the row's listing entry already knows, and
-/// Open With resolves the file's content type only when it's chosen.
+/// Open the user's terminal in `dir` — a leaf launch like Open, so it spawns here
+/// instead of routing through the action path.
 #[cfg(feature = "console")]
-fn build_context_menu(
-    on_row: bool,
-    can_paste: bool,
-    dir: &std::path::Path,
-    fav_dir: Option<PathBuf>,
-    clicked_file: Option<PathBuf>,
-    properties: Vec<PathBuf>,
+fn open_terminal_in(dir: &Path) {
+    if let Err(e) = crate::util::open_terminal(dir) {
+        tracing::warn!(?dir, "open terminal: {e}");
+    }
+}
+
+/// New Document's submenu: the files in the user's templates folder
+/// (`XDG_TEMPLATES_DIR`), labelled without their extension, with sub-folders as
+/// submenus, as GNOME Files lists them. Each adds a `new-document` action
+/// target to `group` that copies the template into `dir`. `None` — no New
+/// Document item, as in Files — when the folder is unset, is the home folder, or
+/// holds no templates.
+#[cfg(feature = "console")]
+fn templates_menu(
+    group: &gio::SimpleActionGroup,
     sender: &relm4::factory::FactorySender<Column>,
-) -> gtk::Popover {
-    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    // An item that emits a `Menu` output for `dir`.
-    let action_item = |label: &str, action: MenuAction, dir: PathBuf| {
-        let s = sender.clone();
-        menu_button(label, move || {
-            let _ = s.output(ColumnOutput::Menu {
-                action,
-                dir: dir.clone(),
-            });
-        })
-    };
-    let item = |label: &str, action: MenuAction| menu.append(&action_item(label, action, dir.to_path_buf()));
-
-    let archive = clicked_file
-        .as_ref()
-        .filter(|f| f.file_name().is_some_and(|n| crate::actions::archive_stem(&n.to_string_lossy()).is_some()))
-        .cloned();
-    // Open / Open With — top of the menu (where macOS and GNOME agree), for a file.
-    // Launches are leaf actions (not filesystem mutations), so they run here rather
-    // than routing through the action path.
-    if let Some(file) = clicked_file {
-        use gio::prelude::AppInfoExt;
-        let gfile = gio::File::for_path(&file);
-        let uri = gfile.uri();
-        menu.append(&menu_button("Open", move || {
-            let _ = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE);
-        }));
-
-        // Not a `menu_button`: choosing it opens a submenu rather than closing the menu.
-        let open_with = flat_menu_item("Open With…");
-        open_with.connect_clicked(move |btn| {
-            // Sniff the content type asynchronously, then list the apps for it in a
-            // child popover; each launches the file.
-            let btn = btn.clone();
-            let gfile = gfile.clone();
-            gtk::glib::spawn_future_local(async move {
-                let ct = gfile
-                    .query_info_future(
-                        "standard::content-type",
-                        gio::FileQueryInfoFlags::NONE,
-                        gtk::glib::Priority::DEFAULT,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|i| i.content_type())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "application/octet-stream".into());
-                if !btn.is_mapped() {
-                    return; // the menu closed meanwhile
-                }
-                let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                for app in gio::AppInfo::all_for_type(&ct) {
-                    let gfile = gfile.clone();
-                    list.append(&menu_button(&app.display_name(), move || {
-                        let _ = app.launch(std::slice::from_ref(&gfile), gio::AppLaunchContext::NONE);
-                    }));
-                }
-                let sub = menu_popover(&list);
-                sub.set_parent(&btn);
-                sub.popup();
-            });
-        });
-        menu.append(&open_with);
-        menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    dir: &Path,
+) -> Option<gio::Menu> {
+    let root = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Templates)?;
+    if root == gtk::glib::home_dir() {
+        return None;
     }
-
-    // Order (chosen): Copy, Cut, Paste (if a set is held), Rename, Move to Trash,
-    // Compress. Paste is also offered on empty space.
-    if on_row {
-        item("Copy", MenuAction::Copy);
-        item("Cut", MenuAction::Cut);
-        if can_paste {
-            item("Paste", MenuAction::Paste);
-        }
-        let in_trash = dir == crate::actions::home_trash_files().as_path();
-        if in_trash {
-            item("Restore", MenuAction::Restore);
-        } else {
-            item("Rename", MenuAction::Rename);
-        }
-        item(
-            if in_trash { "Delete Permanently" } else { "Move to Trash" },
-            MenuAction::Trash,
-        );
-        item("Compress", MenuAction::Compress);
-        if let Some(archive) = archive {
-            menu.append(&action_item("Extract Here", MenuAction::Extract, archive));
-        }
-    } else if can_paste {
-        item("Paste", MenuAction::Paste);
+    let templates = crate::util::list_templates(&root, 3);
+    if templates.is_empty() {
+        return None;
     }
-    item("New Folder", MenuAction::NewFolder);
-    // Open the user's terminal in this location — a directory row's own directory,
-    // else the column's. A leaf launch like Open/Open-With, so it spawns here
-    // rather than routing through the action path.
+    let action = gio::SimpleAction::new("new-document", Some(gtk::glib::VariantTy::STRING));
     {
-        let target = fav_dir.clone().unwrap_or_else(|| dir.to_path_buf());
-        menu.append(&menu_button("Open Terminal Here", move || {
-            if let Err(e) = crate::util::open_terminal(&target) {
-                tracing::warn!(dir = ?target, "open terminal: {e}");
+        let (s, dir) = (sender.clone(), dir.to_path_buf());
+        action.connect_activate(move |_, param| {
+            if let Some(template) = param.and_then(|p| p.get::<String>()) {
+                let _ = s.output(ColumnOutput::Menu {
+                    action: MenuAction::NewDocument(PathBuf::from(template)),
+                    dir: dir.clone(),
+                });
             }
-        }));
+        });
     }
-    // Only for a directory row: favourite *that* directory (the generic `item`
-    // would send the column's dir, so this one carries `fav_dir` explicitly).
-    if let Some(fav) = fav_dir {
-        menu.append(&action_item("Add to Favourites", MenuAction::AddFavourite, fav));
+    group.add_action(&action);
+    fn fill(menu: &gio::Menu, entries: &[crate::util::Template]) {
+        for t in entries {
+            match t {
+                crate::util::Template::File { label, path } => {
+                    let it = gio::MenuItem::new(Some(&menu_label(label)), None);
+                    it.set_action_and_target_value(
+                        Some("ctx.new-document"),
+                        Some(&path.to_string_lossy().to_variant()),
+                    );
+                    menu.append_item(&it);
+                }
+                crate::util::Template::Folder { label, entries } => {
+                    let sub = gio::Menu::new();
+                    fill(&sub, entries);
+                    menu.append_submenu(Some(&menu_label(label)), &sub);
+                }
+            }
+        }
     }
-    menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    {
-        let s = sender.clone();
-        menu.append(&menu_button("Properties", move || {
-            let _ = s.output(ColumnOutput::ShowProperties(properties.clone()));
-        }));
-    }
-    menu_popover(&menu)
+    let menu = gio::Menu::new();
+    fill(&menu, &templates);
+    Some(menu)
 }
 
 /// A bound row's child widgets, in the layout order `setup` builds them: icon ·
@@ -2485,28 +2690,64 @@ fn ext_of(name: &str) -> String {
 }
 
 /// The column's row order: folders before files in every mode, then the `mode`'s
-/// key, then the case-insensitive name as tiebreaker. Built from GTK's key-based
+/// key in its direction, then the case-insensitive name as tiebreaker (A→Z, except
+/// under Name Z–A, where the name *is* the key). Built from GTK's key-based
 /// sorters, so each row's keys (folder flag, casefolded name, extension,
 /// timestamp, size) are computed once per item and compared without calling back
 /// into Rust. A mode change installs a fresh sorter (`Resort`).
 fn file_sorter(mode: SortMode) -> gtk::MultiSorter {
+    let order = if mode.descending {
+        gtk::SortType::Descending
+    } else {
+        gtk::SortType::Ascending
+    };
     let sorter = gtk::MultiSorter::new();
-    // Folders first (`true` sorts above `false` descending).
-    sorter.append(numeric_sorter_desc(crate::util::is_dir));
-    match mode {
-        SortMode::Name => {}
-        SortMode::Type => sorter.append(string_sorter(|info| ext_of(&info.display_name()))),
-        // Newest first.
-        SortMode::Date => sorter.append(numeric_sorter_desc(|info| {
-            info.attribute_uint64("time::modified")
-        })),
-        // Largest first.
-        SortMode::Size => sorter.append(numeric_sorter_desc(|info| info.size())),
+    // Folders first (`true` sorts above `false` descending), in either direction.
+    sorter.append(numeric_sorter(crate::util::is_dir, gtk::SortType::Descending));
+    let mut name_order = gtk::SortType::Ascending;
+    match mode.key {
+        SortKey::Name => name_order = order,
+        SortKey::Type => sorter.append(in_order(
+            string_sorter(|info| ext_of(&info.display_name())),
+            mode.descending,
+        )),
+        SortKey::Modified => sorter.append(numeric_sorter(
+            |info| info.attribute_uint64("time::modified"),
+            order,
+        )),
+        SortKey::Created => sorter.append(numeric_sorter(created_or_modified, order)),
+        SortKey::Size => sorter.append(numeric_sorter(|info| info.size(), order)),
     }
     // The name: the key for `Name`, the tiebreaker for the others. Casefolded and
     // compared bytewise (no locale collation), matching a lowercase comparison.
-    sorter.append(string_sorter(|info| info.display_name().to_string()));
+    sorter.append(in_order(
+        string_sorter(|info| info.display_name().to_string()),
+        name_order == gtk::SortType::Descending,
+    ));
     sorter
+}
+
+/// `sorter` as is, or reversed when `descending`. `GtkStringSorter` has no sort
+/// order of its own, so a descending one compares through a `CustomSorter` with
+/// the arguments swapped. That forgoes GTK's precomputed sort keys, roughly
+/// doubling that sorter's cost (the type sort measured 13.2 ms key-based and
+/// 26.8 ms through a closure on 5,135 entries); only Z–A orders pay it.
+fn in_order(sorter: gtk::StringSorter, descending: bool) -> gtk::Sorter {
+    if !descending {
+        return sorter.upcast();
+    }
+    gtk::CustomSorter::new(move |a, b| sorter.compare(b, a)).upcast()
+}
+
+/// A listing row's creation time in seconds, or its modification time when the
+/// filesystem records no birth time (GIO then leaves `time::created` unset, which
+/// reads as 0 and would lump every such file at one end).
+fn created_or_modified(info: &gio::FileInfo) -> u64 {
+    if info.has_attribute("time::created") {
+        info.attribute_uint64("time::created")
+    } else {
+        info.attribute_uint64("time::modified")
+    }
 }
 
 /// An expression evaluating `f` on a listing row's `FileInfo`.
@@ -2529,17 +2770,94 @@ fn string_sorter(key: impl Fn(&gio::FileInfo) -> String + 'static) -> gtk::Strin
     sorter
 }
 
-/// A numeric sorter over `key`, largest first.
-fn numeric_sorter_desc<T: gtk::glib::value::ValueType>(
+/// A numeric sorter over `key` in `order`.
+fn numeric_sorter<T: gtk::glib::value::ValueType>(
     key: impl Fn(&gio::FileInfo) -> T + 'static,
+    order: gtk::SortType,
 ) -> gtk::NumericSorter {
     let sorter = gtk::NumericSorter::new(Some(info_expression(key)));
-    sorter.set_sort_order(gtk::SortType::Descending);
+    sorter.set_sort_order(order);
     sorter
 }
 
 #[cfg(test)]
 mod tests {
+    /// Every sort key in both directions over a fixture of listing rows: folders
+    /// first, the key's order, the name as tiebreaker, and Date created falling back
+    /// to the modification time where no birth time is recorded. GTK sorters need
+    /// an initialised GTK, so this needs a display — Broadway keeps it off the
+    /// desktop: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 cargo test
+    /// --features console -- --ignored sort_orders`.
+    #[test]
+    #[ignore = "needs a Broadway display"]
+    fn sort_orders() {
+        use super::{file_sorter, SortKey, SortMode};
+        use relm4::gtk::{self, gio, prelude::*};
+        assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("broadway"));
+        gtk::init().unwrap();
+        // (name, is_dir, size, modified, created — None: no birth time recorded)
+        let rows: [(&str, bool, i64, u64, Option<u64>); 7] = [
+            ("zeta.txt", false, 500, 400, Some(10)),
+            ("alpha.md", false, 9000, 300, Some(20)),
+            ("Beta.rs", false, 3000, 700, Some(30)),
+            ("gamma.json", false, 20000, 100, None), // created falls back to 100
+            ("picture.png", false, 1270, 600, Some(50)),
+            ("folder-b", true, 0, 1, Some(1)),
+            ("Alpha-folder", true, 0, 2, Some(2)),
+        ];
+        let store = gio::ListStore::new::<gio::FileInfo>();
+        for (name, dir, size, modified, created) in rows {
+            let info = gio::FileInfo::new();
+            info.set_name(name);
+            info.set_display_name(name);
+            info.set_file_type(if dir { gio::FileType::Directory } else { gio::FileType::Regular });
+            info.set_size(size);
+            info.set_attribute_uint64("time::modified", modified);
+            if let Some(c) = created {
+                info.set_attribute_uint64("time::created", c);
+            }
+            store.append(&info);
+        }
+        let order = |key, descending| -> Vec<String> {
+            let model = gtk::SortListModel::new(
+                Some(store.clone()),
+                Some(file_sorter(SortMode { key, descending })),
+            );
+            (0..model.n_items())
+                .map(|i| {
+                    let info = model.item(i).and_downcast::<gio::FileInfo>().unwrap();
+                    info.display_name().to_string()
+                })
+                .collect()
+        };
+        let dirs = ["Alpha-folder", "folder-b"];
+        let dirs_rev = ["folder-b", "Alpha-folder"];
+        let check = |key, descending, dirs: [&str; 2], files: [&str; 5]| {
+            let want: Vec<String> = dirs.iter().chain(files.iter()).map(|s| s.to_string()).collect();
+            assert_eq!(order(key, descending), want, "{key:?} descending={descending}");
+        };
+        let names = ["alpha.md", "Beta.rs", "gamma.json", "picture.png", "zeta.txt"];
+        check(SortKey::Name, false, dirs, names);
+        let mut rev = names;
+        rev.reverse();
+        check(SortKey::Name, true, dirs_rev, rev);
+        // Type: extensions json < md < png < rs < txt; folders (no extension) by name.
+        check(SortKey::Type, false, dirs, ["gamma.json", "alpha.md", "picture.png", "Beta.rs", "zeta.txt"]);
+        check(SortKey::Type, true, dirs, ["zeta.txt", "Beta.rs", "picture.png", "alpha.md", "gamma.json"]);
+        check(SortKey::Modified, true, dirs, ["Beta.rs", "picture.png", "zeta.txt", "alpha.md", "gamma.json"]);
+        check(SortKey::Modified, false, dirs_rev, ["gamma.json", "alpha.md", "zeta.txt", "picture.png", "Beta.rs"]);
+        check(SortKey::Created, true, dirs, ["gamma.json", "picture.png", "Beta.rs", "alpha.md", "zeta.txt"]);
+        check(SortKey::Created, false, dirs_rev, ["zeta.txt", "alpha.md", "Beta.rs", "picture.png", "gamma.json"]);
+        // Folders are all size 0 here, so they tie and fall back to the name.
+        check(SortKey::Size, true, dirs, ["gamma.json", "alpha.md", "Beta.rs", "picture.png", "zeta.txt"]);
+        check(SortKey::Size, false, dirs, ["zeta.txt", "picture.png", "Beta.rs", "alpha.md", "gamma.json"]);
+        // Every key starts in its natural direction.
+        for key in SortKey::ALL {
+            let natural = SortMode::natural(key);
+            assert_eq!(natural.descending, matches!(key, SortKey::Modified | SortKey::Created | SortKey::Size));
+        }
+    }
+
     #[test]
     fn find_prefers_prefix_then_substring_and_wraps() {
         let names: Vec<String> = ["alpha", "Beta", "gamma-beta", "beta2"]

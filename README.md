@@ -49,8 +49,9 @@ porting Pantheon's Vala/GTK3.
   `icon`/`content-type`, which sniff every file), coalesce the async load's per-burst work to
   avoid an O(n²), and suppress the cross-modal hover sync while scrolling (a still pointer with
   rows sliding under it isn't a hover).
-- `GtkSingleSelection` per column. Selecting an entry **truncates columns to the right** and
-  appends the next column (for a directory) or a **preview pane** (for a file).
+- `GtkMultiSelection` per column. Selecting an entry **truncates columns to the right** and
+  appends the next column (for a directory) or the **preview column** (for a file or a
+  multi-selection).
 - Container is a horizontally-scrolling `GtkScrolledWindow`. Columns open at a **fixed default
   width** — about a quarter of a half-screen window (≈ the first monitor's width / 8, clamped to
   `[140 px, 900 px]`), so a typical half-screen tile shows ~4 columns at a comfortable reading width.
@@ -86,15 +87,16 @@ is one tree, and every move (including a favourite or the start directory) just 
 point in it, shown as the chain from `/` down. The CLI start argument only chooses where the
 browser opens, not a boundary.
 
-**Preview:** files show a preview column — text via `GtkSourceView`, images via
+**Preview:** selecting a file opens a **preview column** to the right of its column, as in macOS
+Finder; a multi-selection opens it with a "N items · total size" summary. It is the rightmost column
+of the scrolling stack, opens at **twice a column's width**, resizes with the same handle as the
+columns (drag; double-click returns it to twice a column's width) and keeps that width for the
+window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
 `GdkTexture`/thumbnails. Images pinch-zoom in from their fit; PDFs render as a 75%-width page column
 that zooms both ways (0.25×–8×). A **metadata panel floats over the top** (95% opaque); text and
 images fill the pane with the panel floating over *their* top, while the generic-file icon is
 **centred in the space below it** (the panel inset tracks its height, re-measured after layout and on
-pane resize). Every page lives in
-a **minimum-height-0 scroller** (`External` vertical policy) so, in the treemap layout, collapsing the
-bottom pane slides it **flat to the bare seam** — no leftover metadata or preview sliver — whatever the
-file type.
+pane resize).
 
 **Out of scope (delegated):** scripted and bulk work beyond the GUI gestures — done in the
 console or a terminal (yazi, shell).
@@ -116,7 +118,9 @@ mise run check      # type-check
 ```
 
 The first argument is where to open: a directory, or a file (its folder opens with the file
-selected), as a path or `file://` URI; it defaults to `.`. Debug builds run as independent
+selected), as a path or `file://` URI; it defaults to `.`. `--no-thumbnails` shows file-type icons
+instead of content thumbnails for the whole process; a launch handed to an already-running instance
+can't change that instance's setting. Debug builds run as independent
 processes (so a fresh `cargo run` never hands off to a stale instance); set `ASTROLABE_UNIQUE=1` to
 test the single-instance behaviour of a release build. mise pins the Rust
 toolchain (1.96.0) and the `usage` CLI the task runner needs; no system-wide rustup
@@ -239,8 +243,9 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
   column scrolls to top). Row highlights (selection / hover / drop /
   search) are **full-width bars** edge-to-edge between the column borders: the horizontal inset lives on
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
-- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon,
-  with a metadata panel floating over the top of the scrolling content.
+- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon /
+  multi-selection summary, with a metadata panel floating over the top of the scrolling content. The
+  app wraps it in the preview column (`preview_column` in `app.rs`) and owns its visibility.
 - `src/thumbnails.rs` — row thumbnails: freedesktop cache lookup, sandboxed generation, worker
   queue and texture LRU.
 - `src/properties.rs` — the properties dialog and its reversible `chmod`.
@@ -256,7 +261,12 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
 - `src/main.rs` — boot.
 
 Tests: `mise exec -- cargo test --features console,syntax,treemap,pdf` — pure
-logic only (path chains, config parsing, formatting), no display server needed.
+logic only (path chains, config parsing, formatting), no display server needed. Three ignored tests
+need GTK on a display, kept off the desktop with Broadway (`gtk4-broadwayd :9` running): the clipboard
+round trip, the console's ghost text and the sort orders. GTK initialises on one thread per process,
+so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise exec -- cargo test
+--features console,syntax,treemap,pdf -- --ignored sort_orders` (likewise `clipboard_round_trip`,
+`typing_before_ghost`).
 
 ## Roadmap
 
@@ -277,9 +287,13 @@ logic only (path chains, config parsing, formatting), no display server needed.
 - [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
       default** (revealed by the eye toggle, and automatically when you navigate into a
       dot-directory), and **dimmed** when shown. A **sort switch** in the view section of the action
-      bar orders every column by **Name** (default), **Type** (extension), **Date modified** (newest
-      first), or **Size** (largest first) — folders always first, sorted among themselves by the same
-      key. Selection
+      bar orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
+      created** or **Size**, each ascending or descending: a popover of key radios over a two-button
+      direction row labelled for the key (A–Z / Z–A, Oldest / Newest first, Smallest / Largest
+      first). Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
+      largest first). Folders always come first, sorted among themselves by the same key; the name
+      breaks ties. Date created reads the file's birth time and falls back to the modification time
+      where the filesystem keeps none (`/proc`, some network mounts). Selection
       persists across live directory refreshes (re-applied on change, so a churning file or a
       click during load doesn't drop the highlight/preview).
 - [x] **Symlinks** are marked: the name is **italic** with the target in a tooltip (`→ target`),
@@ -288,7 +302,7 @@ logic only (path chains, config parsing, formatting), no display server needed.
       (Following links *as graph columns* — `beyond trees` — remains a separate Phase-4 idea.)
 - [x] **Multiselect**: a column's selection can be a *set* (`GtkMultiSelection`; Ctrl/Shift-click).
       Non-navigating (you can't descend into many things) — a multi-selection collapses the columns
-      to its right and shows a "N items · total size" summary in the preview pane. The target for
+      to its right and shows a "N items · total size" summary in the preview column. The target for
       acting-on-selection and the prerequisite for recorded batch mutations. See `DESIGN.md` P6.
       (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
       by the app controller, so it needs explicit wiring.)
@@ -343,11 +357,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       below the browser (resizable split, on by default) so you see the **hierarchy and the map at
       once** (the split opens at ~half on first allocation). Its **seam bar** is **always visible** and
       names the bottom pane's **current subject** — the framed **directory** (name + size), a selected
-      **file** (name + size), or a **multi-selection** (N items + total) — so it doubles as the preview's
-      header when expanded and a status line when collapsed. It carries an **expand/collapse toggle**
-      (▸ collapsed / ▼ open) — collapsing hides just the pane area below it (the map, or the file preview
-      when a file is selected — both collapse flat to the seam), so the toggle stays reachable; the seam
-      keeps naming the current subject even when collapsed.
+      **file** (name + size), or a **multi-selection** (N items + total) — the map's header when
+      expanded and a status line when collapsed. It carries an **expand/collapse toggle**
+      (▸ collapsed / ▼ open) — collapsing hides just the map below it (flat to the seam), so the toggle
+      stays reachable; the seam keeps naming the current subject even when collapsed.
       A **zoomable single-level** map: the current directory (named in the seam) + its
       children, squarified and sized by cached recursive `du`; **synced to the browser**; click a
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
@@ -366,9 +379,9 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       fades. **GPU-composited**: each layer is rasterised once into a `gdk::Texture` (a custom
       `gtk::Widget` + `snapshot`), then per frame only a transform + opacity (text-free during the
       morph so it scales cleanly). Eased ~200ms; survives rapid navigation. (`DESIGN.md` P7.)
-- [x] **The bottom pane shows the map for a directory, the file preview (+metadata) for a file** —
-      same pane, two views of "what's in the selection"; this also frees the columns of file-preview
-      chrome (`DESIGN.md` P7).
+- [x] **The bottom pane is always the map** while it's expanded: it frames the current directory and
+      highlights the selected file or files (the rest dimmed). The file preview lives in the columns
+      (see Preview above), so selecting a file never swaps the map away (`DESIGN.md` P7).
 - [x] **A directory with no disk usage is shown truthfully, not just "Empty".** A folder that
       holds only **empty subfolders / zero-byte files** has no area to draw, but it isn't empty — so
       the map falls back from *area ∝ size* to **one equal-area cell per child** (pale wash + subtle
@@ -376,10 +389,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       **"Empty folder"** text is reserved for a directory with **no entries at all** (`DESIGN.md` P7).
 - [x] **Directory cells carry a "›"** (top-right) — the browser's drill affordance, so you can tell
       a folder from a file in the map without glancing at the columns; files are unmarked.
-- [x] **File interaction in the map**: clicking a file cell shows its preview in the bottom pane and
-      highlights the row in the browser (mirrors selecting it in a column).
+- [x] **File interaction in the map**: clicking a file cell selects its row in the browser, opening
+      the preview column and highlighting the cell (mirrors selecting it in a column).
 - [x] **Multiselect↔map tie** (P6): a multi-selection (Ctrl/Shift in a column) shows the **map with
-      the set highlighted** (the rest dimmed) and a **count·size overlay** — the set made spatial.
+      the set highlighted** (the rest dimmed), its count·size in the seam and the preview column —
+      the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*
 - [x] **Off-thread, progressively-refining `du -x` sizing**: the framed directory is read on a worker
@@ -458,8 +472,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
-      view section (after a separator): a **sort** menu (Name / Type / Date modified / Size, a radio
-      popover) and the **show-hidden** eye toggle. The **log show/hide** lives on the console's
+      view section (after a separator): a **sort** menu (key and direction — see Phase 1) and the
+      **show-hidden** eye toggle. The **log show/hide** lives on the console's
       **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
 - [x] **Undo / redo** (actions bar, next to `< >`; **Ctrl+Z** / **Ctrl+Shift+Z** in the browser):
@@ -550,16 +564,29 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       **Sushi** via its `org.gnome.NautilusPreviewer2.ShowFile` D-Bus method (called natively over the
       session bus). Space again on the same file dismisses it (Finder's space-to-preview). A leaf
       launch, like Open — not a filesystem action; needs `sushi` installed (else the call is a no-op).
-- [x] **Context menu** (right-click): on a file, **Open** (default app) and **Open With…** (a
-      submenu of the apps for its type) lead — the order macOS and GNOME agree on — then a separator;
-      then **Copy / Cut / Paste** (Paste when a set is held) **/ Rename / Move to Trash / Compress**
-      on the clicked row, plus **New Folder** and **Open Terminal Here** — each routed through the same
-      action as the bar (the terminal launch is a leaf, like Open). Items are normal weight. Right-click
-      targets the row without navigating into it; a left click on that row afterwards opens it
-      (preview or descend) instead of starting a rename.
-- [x] **Open Terminal Here**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
-      first known terminal on `PATH`) running your shell in the clicked directory (or the column's
-      directory off a file/empty space) — a leaf launch like Open, not a filesystem action.
+- [x] **Context menu** (right-click): a native GTK menu laid out in **GNOME Files 51's sections and
+      order**, each item showing its shortcut. On a row: **Extract** (an archive), **Open With
+      ⟨default app⟩** and an **Open With ▸** submenu of the apps for its type (a single file) │
+      **Cut / Copy** │ **Rename… / Paste Into Folder** (a folder, while a set is held) **/ Compress /
+      Move to Trash / Delete Permanently…** │ **Open in Terminal / Add to Favourites** (a folder) │
+      **Properties**. At the Trash's top level the file actions become **Restore From Trash / Delete
+      From Trash…** and Cut goes; inside a trashed folder there are none, and empty space offers no
+      New Folder, New Document or Paste (the app refuses those there). A multi-selection containing
+      the row drops the single-item entries. Open With lists apps by the file's name-based type,
+      sniffing the file only when its name gives none. On empty space:
+      **New Folder… / New Document ▸ / Open in Terminal** │ **Paste** (while a set is held) **/ Select
+      All** │ **Empty Trash…** (in the Trash) │ **Properties** (of the column's folder). Each item runs
+      the same action as the bar or its key. Right-click targets the row without navigating into it;
+      a left click on that row afterwards opens it (preview or descend) instead of starting a rename.
+      In a column whose rows fill its height, the only empty space is the list's 8 px bottom
+      padding, at the end of its scroll; Paste and New Folder stay on their keys and the action bar.
+- [x] **New Document ▸** lists the files in your templates folder (`XDG_TEMPLATES_DIR`, normally
+      `~/Templates`) by name without extension, sub-folders as submenus, as Files does; it's hidden
+      while the folder holds no templates. Choosing one copies it into the column's folder under the
+      template's name (made unique), as a recorded command that undo trashes, then drops into rename.
+- [x] **Open in Terminal**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
+      first known terminal on `PATH`) running your shell in the clicked folder (or the column's
+      folder from empty space) — a leaf launch like Open, not a filesystem action.
 - [x] **Compress**: zips the selection into `archive.zip` in its directory (via `bsdtar`, an
       always-present libarchive tool), then drops into rename on the new archive. Bar + context menu.
 - [x] **Trash view**: in the Trash folder (the Trash favourite) the action bar gains **Restore**
@@ -653,8 +680,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       show as inconsistent for a multi-selection; "Allow running as a program" for files). **Apply**
       runs a recorded, reversible `chmod` listing only the items that change; undo restores each
       item's own octal mode.
-- [x] **Thumbnails** in the rows (on by default; "Show thumbnails" in the sort popover, not yet
-      remembered across sessions). Read from the freedesktop cache (`~/.cache/thumbnails`, as GIO and
+- [x] **Thumbnails** in the rows (on by default; start with `--no-thumbnails` for MIME icons). Read from the freedesktop cache (`~/.cache/thumbnails`, as GIO and
       Nautilus do); missing ones are made by the installed thumbnailers (`/usr/share/thumbnailers`:
       glycin, ffmpegthumbnailer, evince/papers, gsf-office) **sandboxed in bubblewrap** (read-only
       `/usr`, no network, CPU and file-size limits) and written back for other apps. Only bound rows

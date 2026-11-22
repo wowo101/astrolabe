@@ -117,10 +117,8 @@ mod imp {
         /// the hover or the nodes change — so the per-frame draw looks the hovered
         /// cell up by cheap index equality, not an O(n) `PathBuf` compare per frame.
         pub(super) hover_index: Cell<Option<usize>>,
-        /// A multi-selection (P6): these cells are highlighted, the rest dimmed.
+        /// The selected file or set: these cells are highlighted, the rest dimmed.
         pub(super) selection: RefCell<HashSet<PathBuf>>,
-        /// Overlay label (e.g. "3 items · 12 MB") shown when a selection is active.
-        pub(super) overlay: RefCell<Option<String>>,
         /// A sizing walk is in flight: overlay a "Computing…" badge **on top of** the
         /// (progressively refining) cells until it settles. Unlike a whole-pane
         /// message this doesn't replace the map — the cells keep growing beneath it.
@@ -134,7 +132,7 @@ mod imp {
         /// hover highlight), keyed by size. Re-rendering every cell with cairo per
         /// frame is expensive for a directory of thousands; a hover changes only one
         /// cell, so we composite this cached layer and redraw just the hovered cell
-        /// on top. Invalidated whenever nodes / selection / overlay / message change.
+        /// on top. Invalidated whenever nodes / selection / message change.
         pub(super) base_cache: RefCell<Option<(f64, f64, gsk::RenderNode)>>,
         /// Active zoom transition, if any.
         pub(super) anim: RefCell<Option<Anim>>,
@@ -185,7 +183,6 @@ mod imp {
                 let nodes = self.nodes.borrow();
                 let layout = obj.layout(w, h);
                 let selection = self.selection.borrow();
-                let overlay = self.overlay.borrow();
 
                 // Composite the cached static layer (rebuilt only when it changed),
                 // then draw just the hovered cell on top — so a hover doesn't repaint
@@ -200,7 +197,7 @@ mod imp {
                     Some(node) => Some(node),
                     None => {
                         let snap = gtk::Snapshot::new();
-                        render_static(&snap, &nodes, &layout, &selection, overlay.as_deref(), w, h);
+                        render_static(&snap, &nodes, &layout, &selection, w, h);
                         let node = snap.to_node();
                         if let Some(node) = &node {
                             *self.base_cache.borrow_mut() = Some((w, h, node.clone()));
@@ -264,7 +261,7 @@ impl MapArea {
     }
 
     /// Drop the cached static-layer render node. Call from every mutation of state
-    /// the base layer draws (nodes / selection / overlay / message) so the cache
+    /// the base layer draws (nodes / selection / message) so the cache
     /// can't go stale; hover is *not* in the base, so it must not call this.
     fn invalidate_base(&self) {
         *self.imp().base_cache.borrow_mut() = None;
@@ -347,16 +344,15 @@ impl MapArea {
         changed
     }
 
-    fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
-        // A multi-selection is a settled-state highlight: cancel any in-flight
-        // zoom so it renders immediately (the transition draw ignores the set,
-        // which otherwise made the highlight/overlay appear late on a fast click).
+    fn set_selection(&self, paths: Vec<PathBuf>) {
+        // A selection is a settled-state highlight: cancel any in-flight zoom so it
+        // renders immediately (the transition draw ignores the set, which otherwise
+        // made the highlight appear late on a fast click).
         if !paths.is_empty() {
             *self.imp().anim.borrow_mut() = None;
         }
         *self.imp().selection.borrow_mut() = paths.into_iter().collect();
-        *self.imp().overlay.borrow_mut() = overlay;
-        self.invalidate_base(); // selection/overlay are in the base
+        self.invalidate_base(); // the selection is in the base
         self.queue_draw();
     }
 
@@ -634,15 +630,21 @@ impl Treemap {
         self.inner.area.set_hover(path);
     }
 
-    /// Highlight a multi-selection set (the rest dims) with an overlay label;
-    /// pass an empty set to clear.
-    pub fn set_selection(&self, paths: Vec<PathBuf>, overlay: Option<String>) {
+    /// The directory the map frames, or is about to (a read in flight).
+    pub fn framed(&self) -> Option<PathBuf> {
+        let pending = self.inner.pending.borrow().clone();
+        pending.or_else(|| self.inner.current.borrow().clone())
+    }
+
+    /// Highlight the selected file or set (the rest dims); pass an empty set to
+    /// clear.
+    pub fn set_selection(&self, paths: Vec<PathBuf>) {
         // A selection is a settled-state highlight: stop the zoom timeline too
         // (the MapArea drops the Anim, but the adw animation keeps ticking otherwise).
         if !paths.is_empty() {
             self.inner.animation.pause();
         }
-        self.inner.area.set_selection(paths, overlay);
+        self.inner.area.set_selection(paths);
     }
 
     /// Frame `dir` and show its children. The directory is read off the main
@@ -1084,7 +1086,7 @@ fn cells_texture(
 }
 
 /// Render the static cell layer — every cell in its settled state (selected /
-/// dimmed / normal), plus the selection-summary overlay. The hover highlight is
+/// dimmed / normal). The hover highlight is
 /// *not* here: it's drawn separately (see `draw_hover_cell`) so this layer can be
 /// cached and a hover needn't repaint every cell.
 fn render_static(
@@ -1092,7 +1094,6 @@ fn render_static(
     nodes: &[Node],
     layout: &[(usize, Rect)],
     selection: &HashSet<PathBuf>,
-    overlay: Option<&str>,
     w: f64,
     h: f64,
 ) {
@@ -1116,11 +1117,6 @@ fn render_static(
         };
         draw_cell(&cr, node, *r, state);
     }
-
-    // Selection summary overlay ("N items · size") in a pill near the bottom.
-    if let Some(text) = overlay {
-        draw_overlay(&cr, text, w, h);
-    }
 }
 
 /// Draw a single cell in its hovered state, on top of the cached static layer.
@@ -1138,10 +1134,9 @@ fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, r: Rect) {
     draw_cell(&cr, node, r, CellState::Hovered);
 }
 
-/// A small dark pill with `text`, horizontally centred and anchored near the top edge
-/// (`Anchor::Top`, a status badge) or the bottom (`Anchor::Bottom`, the selection
-/// overlay). A no-op when the pane is too small to hold the pill, so it never overflows.
-fn draw_pill(cr: &cairo::Context, text: &str, font_size: f64, w: f64, h: f64, anchor: Anchor) {
+/// A small dark pill with `text`, horizontally centred near the top edge (a status
+/// badge). A no-op when the pane is too small to hold the pill, so it never overflows.
+fn draw_pill(cr: &cairo::Context, text: &str, font_size: f64, w: f64, h: f64) {
     cr.select_font_face("sans-serif", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(font_size);
     let Ok(ext) = cr.text_extents(text) else {
@@ -1154,10 +1149,7 @@ fn draw_pill(cr: &cairo::Context, text: &str, font_size: f64, w: f64, h: f64, an
         return; // pane too small for the pill — skip rather than overflow it
     }
     let bx = (w - bw) / 2.0;
-    let by = match anchor {
-        Anchor::Top => 12.0_f64.min(h - bh),
-        Anchor::Bottom => h - bh - 10.0,
-    };
+    let by = 12.0_f64.min(h - bh);
     cr.rectangle(bx, by, bw, bh);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.6);
     let _ = cr.fill();
@@ -1166,22 +1158,11 @@ fn draw_pill(cr: &cairo::Context, text: &str, font_size: f64, w: f64, h: f64, an
     let _ = cr.show_text(text);
 }
 
-#[derive(Clone, Copy)]
-enum Anchor {
-    Top,
-    Bottom,
-}
-
-/// The selection-summary pill ("N items · size"), near the bottom of the map.
-fn draw_overlay(cr: &cairo::Context, text: &str, w: f64, h: f64) {
-    draw_pill(cr, text, 13.0, w, h, Anchor::Bottom);
-}
-
 /// The "Computing…" badge near the top-centre, drawn over the (refining) map so the
 /// walk's progress stays visible beneath it (parked at the top to clear the cells).
 fn render_computing_badge(snapshot: &gtk::Snapshot, w: f64, h: f64) {
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
-    draw_pill(&cr, "Computing…", 12.0, w, h, Anchor::Top);
+    draw_pill(&cr, "Computing…", 12.0, w, h);
 }
 
 /// Dim text centred in the pane — the "Empty" / "Computing…" placeholder look.

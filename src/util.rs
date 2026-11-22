@@ -16,8 +16,12 @@ use relm4::gtk::{self, gio, prelude::*};
 /// the enumerator already does, plus a `readlink` for the rare symlink). The type
 /// of a working link is its *target's* (so a link to a dir is drillable); a link
 /// whose type reports back as `symbolic-link` is **broken** (target unresolvable).
+///
+/// `time::created` (the statx birth time, for the Date created sort) comes from the
+/// same `statx` call; filesystems that keep none (`/proc`, some network mounts)
+/// leave it unset, and the sort falls back to the modification time.
 pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::type,\
-standard::is-hidden,standard::fast-content-type,standard::size,time::modified,access::can-write,\
+standard::is-hidden,standard::fast-content-type,standard::size,time::modified,time::created,access::can-write,\
 standard::is-symlink,standard::symlink-target";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it
@@ -213,6 +217,53 @@ pub fn path_vanished(p: &std::path::Path) -> bool {
     }
 }
 
+/// An entry of the user's templates folder, as New Document lists it.
+#[cfg(feature = "console")]
+#[derive(Debug, PartialEq)]
+pub enum Template {
+    /// A template file; `label` is its name without the extension.
+    File { label: String, path: std::path::PathBuf },
+    /// A sub-folder of templates, shown as a submenu.
+    Folder { label: String, entries: Vec<Template> },
+}
+
+/// The templates under `root`, sorted by label (case-insensitively), skipping
+/// hidden entries, backup files (`~`) and folders with no templates, descending at
+/// most `depth` folder levels. Unreadable folders count as empty.
+#[cfg(feature = "console")]
+pub fn list_templates(root: &std::path::Path, depth: usize) -> Vec<Template> {
+    let Ok(read) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Template> = read
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.ends_with('~') {
+                return None;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                let entries = if depth > 0 { list_templates(&path, depth - 1) } else { Vec::new() };
+                (!entries.is_empty()).then_some(Template::Folder { label: name, entries })
+            } else if path.is_file() {
+                let label = std::path::Path::new(&name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(name);
+                Some(Template::File { label, path })
+            } else {
+                None
+            }
+        })
+        .collect();
+    let key = |t: &Template| match t {
+        Template::File { label, .. } | Template::Folder { label, .. } => label.to_lowercase(),
+    };
+    out.sort_by_key(key);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::format_size;
@@ -226,4 +277,31 @@ mod tests {
         assert_eq!(format_size(1024 * 1024), "1.0 MB");
         assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.0 GB");
     }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn templates_are_listed_like_files_lists_them() {
+        use super::{list_templates, Template};
+        let root = std::env::temp_dir().join(format!("astrolabe-templates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Office/Empty")).unwrap();
+        for f in ["Text File.txt", "markdown_note.md", ".hidden", "old.txt~", "Office/Letter.odt"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let got = list_templates(&root, 3);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            got,
+            vec![
+                Template::File { label: "markdown_note".into(), path: root.join("markdown_note.md") },
+                // The empty sub-folder is dropped; the extension is not part of the label.
+                Template::Folder {
+                    label: "Office".into(),
+                    entries: vec![Template::File { label: "Letter".into(), path: root.join("Office/Letter.odt") }],
+                },
+                Template::File { label: "Text File".into(), path: root.join("Text File.txt") },
+            ]
+        );
+    }
 }
+

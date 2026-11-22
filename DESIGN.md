@@ -106,10 +106,10 @@ What's selected is *what an action operates on*. Single-selection = preview + a 
 descend into. **Multi-selection = a set to act on, and is terminal** — selecting several
 files is for operating on them, not for descending (you can't descend into many things at
 once). *Implemented:* `GtkMultiSelection`; plain click = single (descend), Ctrl/Shift-click
-= build a set; >1 collapses the columns to the right and shows a count/size summary in the
-preview pane. *Open:* keyboard range-extend (Shift-`j`/`k`); surfacing the set elsewhere
-(console/breadcrumb "N selected"); and **how a multi-selection is represented in the treemap**
-(P7) — the selected set as highlighted regions, a lens for "compare/scope these".
+= build a set; >1 collapses the columns to the right, opens the preview column with a count/size
+summary, and highlights the set on the map (P7). *Open:* keyboard range-extend (Shift-`j`/`k`);
+surfacing the set elsewhere (console/breadcrumb "N selected"); a map *scoped* to the set, as a lens
+for "compare these".
 
 ### P7 — The treemap is another view of the same state
 Disk-usage as a treemap isn't a separate mode; it's a **spatial projection of the same
@@ -144,19 +144,20 @@ with the columns and the command surface — because the real value is seeing th
 hierarchy and the spatial map at once**: "ah, *this* is so big", "oh, on this level everything's
 small" land faster when the structure is in full view beside the areas.
 
-**The bottom pane shows what's *in* the selection: the map for a directory, the file preview for a
-file.** A directory's content is its children (the map); a file's content is the file (the
-preview + metadata). They're the same question answered for the two kinds of thing you can select,
-so they share one pane and swap with the selection. This also keeps the **columns free of
-file-preview chrome** — a file is no longer a half-column of metadata; it's the pane's subject.
+**What's *in* the selection opens as the next column; the map stays put and points at it.** In a
+Miller browser the column to the right of a selection *is* its contents: a directory's children, or
+a file's preview (a multi-selection's summary). So the preview is a column, as in Finder. The map
+answers a different question — where the selection sits among its siblings by size — and that
+question matters most at the moment you select something, so the map never swaps away: while the
+pane is expanded it frames the current directory and highlights the selected file or set, the rest
+dimmed.
 
-**The seam bar names that subject, and is the one always-visible line.** Whatever the pane shows —
-a directory (map), a file (preview), or a multi-selection — the seam states its name and size/count.
-So a single line serves two jobs: the **header** of the pane when open, and a **status line** when
-collapsed (the pane area slides to zero under it). That's why collapsing must land *flat on the seam*
-(no metadata sliver — see `LOG.md`): the seam *is* the collapsed state, not a remnant of it. The
-detailed metadata (type, dates) stays as the preview's floating panel; the seam carries only the
-identity (name + size/count) that's worth keeping on screen at all times.
+**The seam bar names the selection, and is the one always-visible line.** The framed directory, a
+selected file, or a multi-selection — the seam states its name and size/count. So a single line
+serves two jobs: the **header** of the map when open, and a **status line** when collapsed (the map
+slides to zero under it, *flat on the seam*: the seam *is* the collapsed state, not a remnant of
+it). The detailed metadata (type, dates) stays as the preview's floating panel; the seam carries
+only the identity (name + size/count) that's worth keeping on screen at all times.
 
 **Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item
 fails — a big sibling crowds the highlighted small one to invisibility. A *nested* window of
@@ -181,9 +182,9 @@ by saturating the main thread, the list highlight with it — on directories of 
 
 *Status:* **implemented** — third pane, on by default, synced to the browser; the framed dir named
 in the header + squarified children (cached recursive `du`); drill on a child, go up via the header;
-animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; the bottom pane swaps to the
-file preview when a file is selected (and clicking a file cell previews it); and a **multi-selection
-shows the set highlighted on the map** (rest dimmed) with a count·size overlay (the P6 set made
+animated two-layer-camera zoom, GPU-composited; **cross-modal hover**; a selected file is
+highlighted on the map while its preview opens as a column (clicking a file cell selects it the same
+way); and a **multi-selection shows the set highlighted on the map** (rest dimmed; the P6 set made
 spatial). The map feature is complete. Dynamic-range failure persists (a dominant child fills the
 level) — zoom/drill cope; log-area scaling is the other lever.
 
@@ -369,9 +370,10 @@ glance we own (fast, always visible) and an on-demand floating look we borrow (f
 recycler is undisturbed; Enter → `mv`), **create folder** (`mkdir` → inline-rename the new row when
 the monitor delivers it), and **drag & drop** (drop onto a dir row, or a column's empty space, → `mv`,
 or `cp -r` with Ctrl; multi-item via the selection — the direct-manipulation twin of cut/paste). Every
-action is also reachable from a **right-click context menu** (object actions on the row, Paste when a
-set is held, New Folder always) that routes through the *same* `AppMsg::Action*` — one action path, three
-surfaces (bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
+action is also reachable from a **right-click context menu** — laid out as GNOME Files' (object
+actions on a row; create, Paste and Select All on empty space), since that's the menu the app stands
+in for (Phase 7) — that routes through the *same* `AppMsg::Action*`: one action path, three surfaces
+(bar, menu, direct manipulation). **Compress** (zip the selection via `bsdtar`, then
 inline-rename the archive) rounds out the object actions; each of them **elevates via `pkexec`**
 when its write target isn't user-writable (the padlock → elevation tie above), and each is
 **reversible via Undo/Redo** (bar buttons / Ctrl+Z / Ctrl+Shift+Z) — the inverse or forward run as a
