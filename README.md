@@ -285,7 +285,7 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
 - [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
       default** (revealed by the eye toggle, and automatically when you navigate into a
       dot-directory), and **dimmed** when shown. A **sort switch** in the view section of the action
-      bar orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
+      bar names the current order on its face (“Size ↓”: the key, ↑ ascending, ↓ descending) and orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
       created** or **Size**, each ascending or descending: a popover of key radios over a two-button
       direction row labelled for the key (A–Z / Z–A, Oldest / Newest first, Smallest / Largest
       first), the chosen half tinted with the accent. Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
@@ -470,7 +470,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
-      view section (after a separator): a **sort** menu (key and direction — see Phase 1) and the
+      view section (after a separator): a **sort** menu whose button shows the current key and direction (see Phase 1) and the
       **show-hidden** eye toggle. The **log show/hide** lives on the console's
       **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.

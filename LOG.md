@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — The sort button names the current order
+
+With the file buttons gone the bar has room, so the sort button now shows the order beside its icon:
+the key's short name (Name, Type, Modified, Created, Size) and an arrow, ↑ for ascending and ↓ for
+descending. Before, the order was visible only by opening the menu. *Which layer gave:* the design.
+P8's view section already holds options that act on everything below; showing an option's state on
+its button is how the eye toggle already works. The face is updated in the same function that
+applies a new order. Only the popover changes the order, so the face can't drift. Long keys get
+short names (“Modified”, “Created”) because the button sits in the header bar. Its width changes with
+the key and moves the eye toggle a little; a fixed width would leave a gap after the short keys.
+Checked on Broadway: “Name ↑” at start, “Size ↓” after choosing Size, “Name ↓” after Z–A.
+
+---
+
 ## 2026-11-22 — PDFs whose names hold `#`, `?` or `%` previewed as an icon
 
 The paper “The Cognitive Domain of a Glider…” showed an enlarged icon in the preview column instead of

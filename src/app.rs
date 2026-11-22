@@ -3960,10 +3960,16 @@ fn preview_column(preview: &gtk::Box, col_width: i32) -> gtk::Box {
 fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::MenuButton {
     use crate::column::SortKey;
     let button = gtk::MenuButton::new();
-    button.set_icon_name("view-sort-descending-symbolic");
     button.add_css_class("flat");
     button.set_cursor_from_name(Some("pointer"));
     button.set_tooltip_text(Some("Sort order"));
+    // The button names the order: the sort icon, the key, and an arrow for the
+    // direction (↑ ascending, ↓ descending).
+    let face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    face.append(&gtk::Image::from_icon_name("view-sort-descending-symbolic"));
+    let face_label = gtk::Label::new(None);
+    face.append(&face_label);
+    button.set_child(Some(&face));
 
     // The popover's own copy of the order: choosing a key sets the direction pair,
     // whose toggle handler then runs at once — before the app has applied the key —
@@ -3994,6 +4000,24 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     };
     show_direction(initial);
 
+    // Every change of order goes through here: the popover's copy, the button's
+    // face, then the app.
+    let apply = {
+        let mode = mode.clone();
+        move |m: SortMode, send: bool| {
+            mode.set(m);
+            face_label.set_label(&format!(
+                "{} {}",
+                m.key.short_label(),
+                if m.descending { "↓" } else { "↑" }
+            ));
+            if send {
+                let _ = input.send(AppMsg::SetSort(m));
+            }
+        }
+    };
+    apply(initial, false);
+
     let mut group: Option<gtk::CheckButton> = None;
     for key in SortKey::ALL {
         let item = gtk::CheckButton::with_label(key.label());
@@ -4001,14 +4025,13 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
             item.set_group(Some(g));
         }
         item.set_active(key == initial.key);
-        let (input, mode, show_direction) = (input.clone(), mode.clone(), show_direction.clone());
+        let (apply, mode, show_direction) = (apply.clone(), mode.clone(), show_direction.clone());
         item.connect_toggled(move |b| {
             // Radios fire twice (old off, new on) — act on the new one.
             if b.is_active() && mode.get().key != key {
                 let m = SortMode::natural(key);
-                mode.set(m);
+                apply(m, true);
                 show_direction(m);
-                let _ = input.send(AppMsg::SetSort(m));
             }
         });
         list.append(&item);
@@ -4017,13 +4040,11 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     list.append(&directions);
 
     for (toggle, desc) in [(ascending, false), (descending, true)] {
-        let (input, mode) = (input.clone(), mode.clone());
+        let (apply, mode) = (apply.clone(), mode.clone());
         toggle.connect_toggled(move |b| {
             let m = mode.get();
             if b.is_active() && m.descending != desc {
-                let m = SortMode { descending: desc, ..m };
-                mode.set(m);
-                let _ = input.send(AppMsg::SetSort(m));
+                apply(SortMode { descending: desc, ..m }, true);
             }
         });
     }

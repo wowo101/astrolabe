@@ -114,6 +114,15 @@ impl SortKey {
         }
     }
 
+    /// The key's name on the sort button, where space is short.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            SortKey::Modified => "Modified",
+            SortKey::Created => "Created",
+            key => key.label(),
+        }
+    }
+
     /// The direction a key starts in when chosen: names and types A→Z, dates
     /// newest first, sizes largest first.
     pub fn natural_descending(self) -> bool {
