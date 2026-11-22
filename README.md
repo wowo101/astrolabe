@@ -306,7 +306,7 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       by the app controller, so it needs explicit wiring.)
 - [x] File preview as the rightmost column *in* the scrolling stack (one and a half times a
       column's width — a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
-      to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (first page rendered via poppler **on a worker
+      to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (first page rendered via poppler from the file's bytes, so any file name works, **on a worker
       thread** — a spinner shows while it renders, and a stale render is discarded if the selection
       moves on, so arrow-keying through PDFs never janks or shows the wrong page — `pdf` feature,
       reusing the zoomable image page, but shown as a **rendered document**: 75% of the pane width,

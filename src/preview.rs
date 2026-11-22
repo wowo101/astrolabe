@@ -642,10 +642,17 @@ impl Panes {
 /// so a selection that moved on skips the expensive step. Returns the texture and
 /// the page's aspect (height/width); `None` on any failure (not a PDF, encrypted,
 /// broken) or when superseded → icon fallback.
+///
+/// The bytes are read here and handed over with `new_from_data`. The crate's
+/// `new_from_file` pastes the path into a `file://` URI unescaped, so a name with
+/// `#`, `?` or `%` names another file and the preview falls back to the icon.
 #[cfg(feature = "pdf")]
 fn render_pdf(path: &std::path::Path, superseded: impl Fn() -> bool) -> Option<(gtk::gdk::Texture, f64)> {
     use gtk::cairo;
-    let doc = poppler::PopplerDocument::new_from_file(path, None).ok()?;
+    // poppler borrows `data` without copying it, and the crate's types don't say so:
+    // `data` is declared first so it is dropped after `doc` and `page`.
+    let mut data = std::fs::read(path).ok()?;
+    let doc = poppler::PopplerDocument::new_from_data(&mut data, None).ok()?;
     let page = doc.get_page(0)?;
     let (w, h) = page.get_size();
     if w <= 0.0 || h <= 0.0 || superseded() {
@@ -1128,5 +1135,34 @@ mod tests {
         assert!(is_textual("application/x-yaml"));
         assert!(!is_textual("image/png"));
         assert!(!is_textual("application/octet-stream"));
+    }
+
+    /// A one-page, 200×100pt PDF, small enough to inline.
+    #[cfg(feature = "pdf")]
+    const TINY_PDF: &[u8] = b"%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF
+";
+
+    /// File names carry URI-reserved characters (`#`, `%`, `?`) and non-ASCII;
+    /// each must still reach poppler as the same file.
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn pdf_renders_whatever_its_name() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let failed: Vec<_> = ["plain.pdf", "issue #2.pdf", "100%25 sure.pdf", "what?.pdf", "Anna’s （x）.pdf"]
+            .into_iter()
+            .filter(|name| {
+                let path = dir.join(name);
+                std::fs::write(&path, TINY_PDF).unwrap();
+                !super::render_pdf(&path, || false).is_some_and(|(_, aspect)| (aspect - 0.5).abs() < 0.01)
+            })
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(failed.is_empty(), "did not render: {failed:?}");
     }
 }

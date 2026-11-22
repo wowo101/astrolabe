@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — PDFs whose names hold `#`, `?` or `%` previewed as an icon
+
+The paper “The Cognitive Domain of a Glider…” showed an enlarged icon in the preview column instead of
+its first page. Its file name contains `#2`. The `poppler` crate (0.6.0, the latest release) builds the
+`file://` URI for `poppler_document_new_from_file` by pasting the path in unescaped. poppler then read
+`#2…` as a fragment and opened a file that doesn't exist, and the preview fell back to the icon. A
+`?` cuts the path the same way, and `%xx` is decoded into another name. *Which layer gave:* the
+design – it trusted the crate's path API. `render_pdf` now reads the bytes itself and passes them to
+`new_from_data`; the buffer is declared before the document so it outlives it, because poppler
+borrows it without copying. A preview reads the whole file into memory, capped by the existing
+100 MB limit. The other routes were weighed and dropped. Calling poppler-glib's FFI directly with a
+`gio::File` URI would need a second document type, because the crate's wrapper can't be built from a
+raw pointer. `poppler-rs` 0.26 is a different binding on a newer glib than gtk4-rs 0.9. The test
+`pdf_renders_whatever_its_name` renders a tiny inline PDF under five names. Before the fix it failed
+for exactly the `#`, `?` and `%25` names.
+
+---
+
 ## 2026-11-22 — The action bar loses its file buttons
 
 Wolfgang doesn't use New Folder, Trash, Compress, Copy, Cut, Paste, or the Trash folder's Restore and
