@@ -243,25 +243,29 @@ pub fn path_vanished(p: &std::path::Path) -> bool {
     }
 }
 
-/// An entry of the user's templates folder, as New Document lists it.
+/// An entry of a folder that a context submenu mirrors (New Document's templates,
+/// Scripts): a file to act on, or a sub-folder shown as a submenu.
 #[cfg(feature = "console")]
 #[derive(Debug, PartialEq)]
-pub enum Template {
-    /// A template file; `label` is its name without the extension.
+pub enum MenuFile {
     File { label: String, path: std::path::PathBuf },
-    /// A sub-folder of templates, shown as a submenu.
-    Folder { label: String, entries: Vec<Template> },
+    Folder { label: String, entries: Vec<MenuFile> },
 }
 
-/// The templates under `root`, sorted by label (case-insensitively), skipping
-/// hidden entries, backup files (`~`) and folders with no templates, descending at
-/// most `depth` folder levels. Unreadable folders count as empty.
+/// The entries under `root` that `label` accepts (it returns the file's menu
+/// label), sorted by label case-insensitively, skipping hidden entries, backup
+/// files (`~`) and folders left empty, descending at most `depth` folder levels.
+/// Symlinks are followed. Unreadable folders count as empty.
 #[cfg(feature = "console")]
-pub fn list_templates(root: &std::path::Path, depth: usize) -> Vec<Template> {
+fn list_menu_files(
+    root: &std::path::Path,
+    depth: usize,
+    label: &dyn Fn(&std::path::Path, &str) -> Option<String>,
+) -> Vec<MenuFile> {
     let Ok(read) = std::fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut out: Vec<Template> = read
+    let mut out: Vec<MenuFile> = read
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -270,24 +274,51 @@ pub fn list_templates(root: &std::path::Path, depth: usize) -> Vec<Template> {
             }
             let path = entry.path();
             if path.is_dir() {
-                let entries = if depth > 0 { list_templates(&path, depth - 1) } else { Vec::new() };
-                (!entries.is_empty()).then_some(Template::Folder { label: name, entries })
+                let entries = if depth > 0 { list_menu_files(&path, depth - 1, label) } else { Vec::new() };
+                (!entries.is_empty()).then_some(MenuFile::Folder { label: name, entries })
             } else if path.is_file() {
-                let label = std::path::Path::new(&name)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or(name);
-                Some(Template::File { label, path })
+                label(&path, &name).map(|label| MenuFile::File { label, path })
             } else {
                 None
             }
         })
         .collect();
-    let key = |t: &Template| match t {
-        Template::File { label, .. } | Template::Folder { label, .. } => label.to_lowercase(),
+    let key = |t: &MenuFile| match t {
+        MenuFile::File { label, .. } | MenuFile::Folder { label, .. } => label.to_lowercase(),
     };
     out.sort_by_key(key);
     out
+}
+
+/// The templates under `root`, as New Document lists them: every file, labelled
+/// without its extension.
+#[cfg(feature = "console")]
+pub fn list_templates(root: &std::path::Path, depth: usize) -> Vec<MenuFile> {
+    list_menu_files(root, depth, &|_, name| {
+        Some(
+            std::path::Path::new(name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| name.to_string()),
+        )
+    })
+}
+
+/// The scripts under `root`, as Files' Scripts submenu lists them: executable
+/// files, labelled with their full name.
+#[cfg(feature = "console")]
+pub fn list_scripts(root: &std::path::Path, depth: usize) -> Vec<MenuFile> {
+    use std::os::unix::fs::PermissionsExt;
+    list_menu_files(root, depth, &|path, name| {
+        let executable = path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+        executable.then(|| name.to_string())
+    })
+}
+
+/// Files' scripts folder, which Astrolabe shares so a script works in both.
+#[cfg(feature = "console")]
+pub fn scripts_dir() -> std::path::PathBuf {
+    gtk::glib::user_data_dir().join("nautilus/scripts")
 }
 
 #[cfg(test)]
@@ -307,7 +338,7 @@ mod tests {
     #[cfg(feature = "console")]
     #[test]
     fn templates_are_listed_like_files_lists_them() {
-        use super::{list_templates, Template};
+        use super::{list_templates, MenuFile};
         let root = std::env::temp_dir().join(format!("astrolabe-templates-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Office/Empty")).unwrap();
@@ -319,13 +350,43 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                Template::File { label: "markdown_note".into(), path: root.join("markdown_note.md") },
+                MenuFile::File { label: "markdown_note".into(), path: root.join("markdown_note.md") },
                 // The empty sub-folder is dropped; the extension is not part of the label.
-                Template::Folder {
+                MenuFile::Folder {
                     label: "Office".into(),
-                    entries: vec![Template::File { label: "Letter".into(), path: root.join("Office/Letter.odt") }],
+                    entries: vec![MenuFile::File { label: "Letter".into(), path: root.join("Office/Letter.odt") }],
                 },
-                Template::File { label: "Text File".into(), path: root.join("Text File.txt") },
+                MenuFile::File { label: "Text File".into(), path: root.join("Text File.txt") },
+            ]
+        );
+    }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn scripts_are_the_executable_files() {
+        use super::{list_scripts, MenuFile};
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("astrolabe-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Media")).unwrap();
+        for (f, mode) in [("Keep.sh", 0o755), ("notes.txt", 0o644), ("Media/Transcribe", 0o700)] {
+            std::fs::write(root.join(f), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(root.join(f), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        // A link to an executable counts, as hatch installs them.
+        std::os::unix::fs::symlink(root.join("Keep.sh"), root.join("Linked")).unwrap();
+        let got = list_scripts(&root, 3);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            got,
+            vec![
+                // The extension stays part of the label; the plain file is left out.
+                MenuFile::File { label: "Keep.sh".into(), path: root.join("Keep.sh") },
+                MenuFile::File { label: "Linked".into(), path: root.join("Linked") },
+                MenuFile::Folder {
+                    label: "Media".into(),
+                    entries: vec![MenuFile::File { label: "Transcribe".into(), path: root.join("Media/Transcribe") }],
+                },
             ]
         );
     }

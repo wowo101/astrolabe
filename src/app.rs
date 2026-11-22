@@ -236,6 +236,15 @@ pub enum Nav {
     Right,
 }
 
+/// How a context-menu script runs, as GNOME Files runs it: in the folder it was
+/// chosen in, with the variables Files sets for its scripts.
+#[cfg(feature = "console")]
+#[derive(Debug)]
+pub struct ScriptRun {
+    cwd: PathBuf,
+    env: Vec<(&'static str, String)>,
+}
+
 #[derive(Debug)]
 pub enum AppMsg {
     /// An entry was selected in the column at `index`.
@@ -343,12 +352,15 @@ pub enum AppMsg {
     /// then rename it inline.
     #[cfg(feature = "console")]
     ActionNewDocument { dir: PathBuf, template: PathBuf },
-    /// Action bar: zip the selection into an archive in the current directory.
+    /// Zip the selection into an archive next to it (context menu).
     #[cfg(feature = "console")]
     ActionCompress,
     /// Extract an archive into a new folder next to it (context menu).
     #[cfg(feature = "console")]
     ActionExtract(PathBuf),
+    /// Run `script` on the selection, in `dir` (context menu → Scripts).
+    #[cfg(feature = "console")]
+    ActionRunScript { dir: PathBuf, script: PathBuf },
     /// An inline rename was committed in a column — run the `mv`.
     #[cfg(feature = "console")]
     ColumnRenamed { old_path: PathBuf, new_name: String },
@@ -363,18 +375,19 @@ pub enum AppMsg {
     /// A right-click set the action target (without navigating into it).
     #[cfg(feature = "console")]
     ColumnContextTarget { index: usize, path: PathBuf },
-    /// Run a command. `reveal` opens the history immediately (typed commands);
-    /// actions pass `false` so they don't barge the history open — it reveals
-    /// itself only if the command produces output (see `CommandOutput`). `commit`, if
-    /// set, records the command on the undo/redo stacks once it succeeds.
-    /// `release_clipboard` clears the held copy/move set once the command succeeds
-    /// (a move-paste; a failed move keeps the set).
+    /// Run a command. `reveal` marks a typed command, recorded for autosuggestion;
+    /// actions pass `false`. Either way the history opens only once the command
+    /// produces output (see `CommandOutput`). `commit`, if set, records the command
+    /// on the undo/redo stacks once it succeeds. `release_clipboard` clears the held
+    /// copy/move set once the command succeeds (a move-paste; a failed move keeps
+    /// the set). `script` runs a context-menu script (see [`ScriptRun`]).
     #[cfg(feature = "console")]
     RunCommand {
         cmd: String,
         reveal: bool,
         commit: Option<UndoCommit>,
         release_clipboard: bool,
+        script: Option<ScriptRun>,
     },
     /// Stop running command `run` (its stop button in the transcript).
     #[cfg(feature = "console")]
@@ -1713,6 +1726,7 @@ impl App {
                     reveal: false,
                     commit: Some(UndoCommit::Undo(r)),
                     release_clipboard: false,
+                    script: None,
                 });
             }
             Err(why) => self.refuse(&format!("{why} (dropped from undo)")),
@@ -1735,6 +1749,7 @@ impl App {
             reveal: false,
             commit: Some(UndoCommit::Redo(r)),
             release_clipboard: false,
+            script: None,
         });
         self.update_action_bar();
     }
@@ -1750,6 +1765,7 @@ impl App {
             reveal: false,
             commit: Some(UndoCommit::Action(r)),
             release_clipboard,
+            script: None,
         });
     }
 
@@ -1995,6 +2011,9 @@ impl SimpleComponent for App {
                         PasteInto => AppMsg::ActionPaste(Some(dir)),
                         // `dir` here is the clicked folder (not the column's).
                         AddFavourite => AppMsg::AddFavourite(dir),
+                        RunScript(script) => AppMsg::ActionRunScript { dir, script },
+                        // `dir` here is the folder to show.
+                        GoTo => AppMsg::NavigateTo(dir),
                     }
                 }
             });
@@ -2026,6 +2045,7 @@ impl SimpleComponent for App {
                     reveal: true,
                     commit: None,
                     release_clipboard: false,
+                    script: None,
                 });
             }, {
                 let input = sender.input_sender().clone();
@@ -2795,6 +2815,7 @@ impl SimpleComponent for App {
                     reveal: false,
                     commit: None,
                     release_clipboard: false,
+                    script: None,
                 });
             }
 
@@ -2859,6 +2880,7 @@ impl SimpleComponent for App {
                     reveal: false,
                     commit: None,
                     release_clipboard: false,
+                    script: None,
                 });
             }
 
@@ -3277,6 +3299,21 @@ impl SimpleComponent for App {
             // → "x/", or "x 2/" if taken), with bsdtar (libarchive: zip, tar.*, 7z, rar,
             // iso, cpio …). Undo trashes the folder; then drop into rename on it.
             #[cfg(feature = "console")]
+            AppMsg::ActionRunScript { dir, script } => {
+                let selection = self.selection.borrow().clone();
+                match script_invocation(&script, &dir, &selection) {
+                    Ok((cmd, run)) => sender.input(AppMsg::RunCommand {
+                        cmd,
+                        reveal: false,
+                        commit: None,
+                        release_clipboard: false,
+                        script: Some(run),
+                    }),
+                    Err(why) => self.refuse(why),
+                }
+            }
+
+            #[cfg(feature = "console")]
             AppMsg::ActionExtract(archive) => {
                 let (Some(parent), Some(name)) = (archive.parent(), archive.file_name()) else {
                     return;
@@ -3487,6 +3524,7 @@ impl SimpleComponent for App {
                 reveal,
                 commit,
                 release_clipboard,
+                script,
             } => {
                 // Only typed commands feed autosuggestion (not action-issued
                 // gio trash / cp / mv …).
@@ -3498,10 +3536,13 @@ impl SimpleComponent for App {
                 if self.nav.deepest().is_some_and(|d| !d.is_dir()) {
                     self.prune_missing();
                 }
-                let cwd = self
-                    .nav
-                    .deepest()
-                    .unwrap_or_else(|| self.nav.root().to_path_buf());
+                let (cwd, script_env) = match script {
+                    Some(ScriptRun { cwd, env }) => (cwd, env),
+                    None => (
+                        self.nav.deepest().unwrap_or_else(|| self.nav.root().to_path_buf()),
+                        Vec::new(),
+                    ),
+                };
 
                 // `cd` is app-owned: intercept it and navigate the browser
                 // instead of spawning a shell (the columns *are* the cwd).
@@ -3552,6 +3593,11 @@ impl SimpleComponent for App {
                 );
                 launcher.set_cwd(&cwd);
                 own_process_group(&launcher);
+                // A script's variables reach it through `mise exec`, which passes
+                // its environment on.
+                for (key, value) in &script_env {
+                    launcher.setenv(key, value, true);
+                }
 
                 // Build the argv. With mise, run via `mise exec` so the command
                 // gets *this directory's* declared env (like a real terminal here);
@@ -3951,11 +3997,50 @@ fn preview_column(preview: &gtk::Box, col_width: i32) -> gtk::Box {
     column
 }
 
+/// The command line and run settings that run `script` on `selection` from `dir`, as
+/// GNOME Files runs its scripts. The arguments are the selected names, relative to
+/// `dir` where they are inside it. Each of the newline-ended path and URI lists
+/// holds the whole selection, and the current URI names `dir`.
+#[cfg(feature = "console")]
+fn script_invocation(
+    script: &Path,
+    dir: &Path,
+    selection: &[PathBuf],
+) -> Result<(String, ScriptRun), &'static str> {
+    let utf8 = |p: &Path| p.to_str().map(str::to_string);
+    let not_utf8 = "scripts: names that aren't valid UTF-8 aren't supported by actions yet; use the console";
+    // Under the home folder the script is written `~/'…'`, which the shell still
+    // expands, so the logged line stays short.
+    let mut cmd = match script.strip_prefix(glib::home_dir()) {
+        Ok(rest) => format!("~/{}", shell_quote(&utf8(rest).ok_or(not_utf8)?)),
+        Err(_) => shell_quote(&utf8(script).ok_or(not_utf8)?),
+    };
+    let (mut paths, mut uris) = (String::new(), String::new());
+    for path in selection {
+        let full = utf8(path).ok_or(not_utf8)?;
+        let arg = path.strip_prefix(dir).ok().and_then(utf8).filter(|a| !a.is_empty()).unwrap_or_else(|| full.clone());
+        cmd.push(' ');
+        // A name starting with `-` would be read as an option.
+        cmd.push_str(&shell_quote(&if arg.starts_with('-') { format!("./{arg}") } else { arg }));
+        paths.push_str(&full);
+        paths.push('\n');
+        uris.push_str(&gio::File::for_path(path).uri());
+        uris.push('\n');
+    }
+    let env = vec![
+        ("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS", paths),
+        ("NAUTILUS_SCRIPT_SELECTED_URIS", uris),
+        ("NAUTILUS_SCRIPT_CURRENT_URI", gio::File::for_path(dir).uri().to_string()),
+    ];
+    Ok((cmd, ScriptRun { cwd: dir.to_path_buf(), env }))
+}
+
 /// The sort switch in the action bar: a menu button whose popover lists the keys
 /// (radios) above a linked pair of direction buttons labelled for the chosen key
 /// (A–Z / Z–A, Oldest / Newest first, Smallest / Largest first). Choosing a key
 /// starts it in its natural direction; either change re-sorts every column, and
-/// the popover stays open so key and direction can be set in one visit.
+/// the popover stays open so key and direction can be set in one visit. The
+/// button itself shows the current key and direction.
 #[cfg(feature = "console")]
 fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::MenuButton {
     use crate::column::SortKey;
@@ -4058,6 +4143,30 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
 #[cfg(test)]
 mod tests {
     use super::dir_chain;
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn scripts_get_what_files_passes() {
+        use std::path::Path;
+        let dir = Path::new("/home/u/My Docs");
+        let selection = [dir.join("a b.pdf"), dir.join("-x"), Path::new("/elsewhere/c#1").to_path_buf()];
+        let (cmd, run) = super::script_invocation(Path::new("/s/Keep in Paperless…"), dir, &selection).unwrap();
+        assert_eq!(cmd, "'/s/Keep in Paperless…' 'a b.pdf' './-x' '/elsewhere/c#1'");
+        assert_eq!(run.cwd, dir);
+        let get = |k: &str| run.env.iter().find(|(key, _)| *key == k).map(|(_, v)| v.as_str()).unwrap();
+        assert_eq!(
+            get("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"),
+            "/home/u/My Docs/a b.pdf\n/home/u/My Docs/-x\n/elsewhere/c#1\n"
+        );
+        assert_eq!(
+            get("NAUTILUS_SCRIPT_SELECTED_URIS"),
+            "file:///home/u/My%20Docs/a%20b.pdf\nfile:///home/u/My%20Docs/-x\nfile:///elsewhere/c%231\n"
+        );
+        assert_eq!(get("NAUTILUS_SCRIPT_CURRENT_URI"), "file:///home/u/My%20Docs");
+        let home_script = relm4::gtk::glib::home_dir().join(".local/share/nautilus/scripts/It's");
+        let (cmd, _) = super::script_invocation(&home_script, dir, &[]).unwrap();
+        assert_eq!(cmd, "~/'.local/share/nautilus/scripts/It'\\''s'");
+    }
     use std::path::{Path, PathBuf};
 
     #[test]

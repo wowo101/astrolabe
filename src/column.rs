@@ -349,6 +349,10 @@ pub enum MenuAction {
     NewDocument(PathBuf),
     /// Add the clicked directory to the favourites rail (`dir` carries it).
     AddFavourite,
+    /// Run this script on the selection, in the column's directory.
+    RunScript(PathBuf),
+    /// Show `dir` in the browser (Open Scripts Folder).
+    GoTo,
 }
 
 /// Emitted when this column's selection changes.
@@ -2040,14 +2044,15 @@ fn menu_label(text: &str) -> String {
 
 /// Build the right-click menu as a native `GtkPopoverMenu`, laid out in GNOME
 /// Files' sections and order, with each item's shortcut shown. On a row (or a
-/// multi-selection containing it): open → cut/copy → file actions → folder extras
-/// → Properties. On empty space: create (New Folder, New Document ▸, Open in
-/// Terminal) → Paste, Select All → Empty Trash… (in the Trash) → Properties.
+/// multi-selection containing it): open (Extract, Open With, Scripts ▸) → cut/copy
+/// → file actions → folder extras → Properties. On empty space: create (New Folder,
+/// New Document ▸, Open in Terminal) → Paste, Select All → Empty Trash… (in the
+/// Trash) → Properties.
 ///
 /// `properties` is what Properties describes (the target set, or the column's
-/// directory). The only I/O is listing the templates folder for New Document, the
-/// MIME database lookup for Open With, and — for a file whose name gives no type —
-/// sniffing that one file.
+/// directory). The only I/O is listing the templates folder for New Document and
+/// the scripts folder for Scripts, the MIME database lookup for Open With, and —
+/// for a file whose name gives no type — sniffing that one file.
 #[cfg(feature = "console")]
 fn build_context_menu(
     row: Option<MenuRow>,
@@ -2156,6 +2161,11 @@ fn build_context_menu(
                     sub.append_item(&it);
                 }
                 open.append_submenu(Some("Open With"), &sub);
+            }
+        }
+        if !trash_tree {
+            if let Some(scripts) = scripts_menu(&group, sender, dir) {
+                open.append_submenu(Some("Scripts"), &scripts);
             }
         }
         if open.n_items() > 0 {
@@ -2298,10 +2308,9 @@ fn open_terminal_in(dir: &Path) {
 
 /// New Document's submenu: the files in the user's templates folder
 /// (`XDG_TEMPLATES_DIR`), labelled without their extension, with sub-folders as
-/// submenus, as GNOME Files lists them. Each adds a `new-document` action
-/// target to `group` that copies the template into `dir`. `None` — no New
-/// Document item, as in Files — when the folder is unset, is the home folder, or
-/// holds no templates.
+/// submenus, as GNOME Files lists them. Each item copies its template into `dir`.
+/// `None` – no New Document item, as in Files – when the folder is unset, is the
+/// home folder, or holds no templates.
 #[cfg(feature = "console")]
 fn templates_menu(
     group: &gio::SimpleActionGroup,
@@ -2316,41 +2325,84 @@ fn templates_menu(
     if templates.is_empty() {
         return None;
     }
-    let action = gio::SimpleAction::new("new-document", Some(gtk::glib::VariantTy::STRING));
-    {
-        let (s, dir) = (sender.clone(), dir.to_path_buf());
-        action.connect_activate(move |_, param| {
-            if let Some(template) = param.and_then(|p| p.get::<String>()) {
-                let _ = s.output(ColumnOutput::Menu {
-                    action: MenuAction::NewDocument(PathBuf::from(template)),
-                    dir: dir.clone(),
-                });
-            }
-        });
+    add_path_action(group, sender, dir, "new-document", MenuAction::NewDocument);
+    let menu = gio::Menu::new();
+    fill_file_menu(&menu, &templates, "ctx.new-document");
+    Some(menu)
+}
+
+/// Scripts' submenu: the executable files in Files' scripts folder, with
+/// sub-folders as submenus, then Open Scripts Folder, as GNOME Files lists them.
+/// Each item runs its script on the selection in `dir`. `None` – no Scripts item,
+/// as in Files – when the folder holds no scripts.
+#[cfg(feature = "console")]
+fn scripts_menu(
+    group: &gio::SimpleActionGroup,
+    sender: &relm4::factory::FactorySender<Column>,
+    dir: &Path,
+) -> Option<gio::Menu> {
+    let root = crate::util::scripts_dir();
+    let scripts = crate::util::list_scripts(&root, 3);
+    if scripts.is_empty() {
+        return None;
     }
+    add_path_action(group, sender, dir, "run-script", MenuAction::RunScript);
+    let list = gio::Menu::new();
+    fill_file_menu(&list, &scripts, "ctx.run-script");
+    let folder = gio::Menu::new();
+    {
+        let action = gio::SimpleAction::new("open-scripts-folder", None);
+        let s = sender.clone();
+        action.connect_activate(move |_, _| {
+            let _ = s.output(ColumnOutput::Menu { action: MenuAction::GoTo, dir: root.clone() });
+        });
+        group.add_action(&action);
+    }
+    folder.append(Some("Open Scripts Folder"), Some("ctx.open-scripts-folder"));
+    let menu = gio::Menu::new();
+    menu.append_section(None, &list);
+    menu.append_section(None, &folder);
+    Some(menu)
+}
+
+/// Add action `name` to `group`, taking a file path as its target and emitting
+/// `make(path)` as a menu action on `dir`.
+#[cfg(feature = "console")]
+fn add_path_action(
+    group: &gio::SimpleActionGroup,
+    sender: &relm4::factory::FactorySender<Column>,
+    dir: &Path,
+    name: &str,
+    make: fn(PathBuf) -> MenuAction,
+) {
+    let action = gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::STRING));
+    let (s, dir) = (sender.clone(), dir.to_path_buf());
+    action.connect_activate(move |_, param| {
+        if let Some(path) = param.and_then(|p| p.get::<String>()) {
+            let _ = s.output(ColumnOutput::Menu { action: make(PathBuf::from(path)), dir: dir.clone() });
+        }
+    });
     group.add_action(&action);
-    fn fill(menu: &gio::Menu, entries: &[crate::util::Template]) {
-        for t in entries {
-            match t {
-                crate::util::Template::File { label, path } => {
-                    let it = gio::MenuItem::new(Some(&menu_label(label)), None);
-                    it.set_action_and_target_value(
-                        Some("ctx.new-document"),
-                        Some(&path.to_string_lossy().to_variant()),
-                    );
-                    menu.append_item(&it);
-                }
-                crate::util::Template::Folder { label, entries } => {
-                    let sub = gio::Menu::new();
-                    fill(&sub, entries);
-                    menu.append_submenu(Some(&menu_label(label)), &sub);
-                }
+}
+
+/// Mirror a folder listing into `menu`: each file an item activating `action`
+/// with its path, each sub-folder a submenu.
+#[cfg(feature = "console")]
+fn fill_file_menu(menu: &gio::Menu, entries: &[crate::util::MenuFile], action: &str) {
+    for entry in entries {
+        match entry {
+            crate::util::MenuFile::File { label, path } => {
+                let it = gio::MenuItem::new(Some(&menu_label(label)), None);
+                it.set_action_and_target_value(Some(action), Some(&path.to_string_lossy().to_variant()));
+                menu.append_item(&it);
+            }
+            crate::util::MenuFile::Folder { label, entries } => {
+                let sub = gio::Menu::new();
+                fill_file_menu(&sub, entries, action);
+                menu.append_submenu(Some(&menu_label(label)), &sub);
             }
         }
     }
-    let menu = gio::Menu::new();
-    fill(&menu, &templates);
-    Some(menu)
 }
 
 /// A bound row's child widgets, in the layout order `setup` builds them: icon ·

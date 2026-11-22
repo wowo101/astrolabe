@@ -74,8 +74,8 @@ working dir) and *on* a target (the selection).**
 
 **Scope follows from this cut.** The navigator's job is to *see* and to host *recorded
 actions* — every GUI gesture GNOME Files offers for day-to-day use (copy/move/trash/rename,
-extract, permissions, devices), each still a command in the log. Bulk and scripted work stays in
-the console or a terminal. The line was moved deliberately on 2026-11-19 (see `LOG.md`); move it
+extract, permissions, devices, running a script from the Scripts menu), each still a command in
+the log. Bulk work, and writing scripts, stay in the console or a terminal. The line was moved deliberately on 2026-11-19 (see `LOG.md`); move it
 again only deliberately.
 
 ### P4 — One working directory, app-owned; each directory is a context

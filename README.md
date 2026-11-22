@@ -564,7 +564,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       launch, like Open — not a filesystem action; needs `sushi` installed (else the call is a no-op).
 - [x] **Context menu** (right-click): a native GTK menu laid out in **GNOME Files 51's sections and
       order**, each item showing its shortcut. On a row: **Extract** (an archive), **Open With
-      ⟨default app⟩** and an **Open With ▸** submenu of the apps for its type (a single file) │
+      ⟨default app⟩** and an **Open With ▸** submenu of the apps for its type (a single file),
+      **Scripts ▸** (while the scripts folder holds any) │
       **Cut / Copy** │ **Rename… / Paste Into Folder** (a folder, while a set is held) **/ Compress /
       Move to Trash / Delete Permanently…** │ **Open in Terminal / Add to Favourites** (a folder) │
       **Properties**. At the Trash's top level the file actions become **Restore From Trash / Delete
@@ -582,6 +583,14 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       `~/Templates`) by name without extension, sub-folders as submenus, as Files does; it's hidden
       while the folder holds no templates. Choosing one copies it into the column's folder under the
       template's name (made unique), as a recorded command that undo trashes, then drops into rename.
+- [x] **Scripts ▸** runs your scripts on the selection, as GNOME Files does, from the same folder
+      (`~/.local/share/nautilus/scripts`), so a script works in both. It lists the executable files
+      there by full name, sub-folders as submenus, then **Open Scripts Folder**, which shows the
+      folder in the columns. A script runs in the column's folder with the selected names as
+      arguments and the variables Files sets (`NAUTILUS_SCRIPT_SELECTED_FILE_PATHS`,
+      `NAUTILUS_SCRIPT_SELECTED_URIS`, `NAUTILUS_SCRIPT_CURRENT_URI`). It runs like a console
+      command: the log records it (`~/'.local/share/nautilus/scripts/…' 'name'`), streams its
+      output and offers the stop button. It is not undoable. Not offered in the Trash.
 - [x] **Open in Terminal**: launches your terminal (`$TERMINAL`, else `xdg-terminal-exec`, else the
       first known terminal on `PATH`) running your shell in the clicked folder (or the column's
       folder from empty space) — a leaf launch like Open, not a filesystem action.

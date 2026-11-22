@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — Scripts ▸ in the context menu
+
+Wolfgang runs scripts from Files' context menu (Keep in Paperless…, Transcribe meeting) and wanted
+the same here before Astrolabe becomes his main file manager. He chose to share Files' folder,
+`~/.local/share/nautilus/scripts`, so hatch's links serve both apps, and to send output to the log.
+*Which layer gave:* the principle, a little. P3 said scripted work stays in the console. Running a
+finished script on a selection is a Files gesture like Compress, so P3 now lists it among the
+recorded actions. Writing scripts and bulk work stay in the console.
+
+The menu follows Files 51's layout, read from the menu definition inside `/usr/bin/nautilus`. Scripts ▸
+closes the open section of the file menu, ends with Open Scripts Folder, and is absent from the
+empty-space menu. A script gets what Files passes: the selected names as arguments, the column's
+folder as working directory, and the newline-ended path and URI lists plus the current URI. Both of
+his scripts read the path list first. The run goes through the console's command path, so it is
+logged, streams its output, can be stopped and gets the folder's mise environment. Files gives the
+script no such record. The logged line writes the script as `~/'…'`, which `sh` expands (checked);
+the full path took a whole line. The template listing and the new script listing share one folder
+walker, which takes a labelling rule: a template's stem, or an executable's full name.
+
+Checked on Broadway with a probe script: one file, all seven entries of a folder, a sub-folder
+submenu, a non-executable file left out, and Open Scripts Folder. The display server crashed once,
+after the seven-entry run had finished, with an assertion in its own node decoding
+(`decode_nodes: node != NULL`), as it does on other re-layouts. Tests: `scripts_are_the_executable_files`
+and `scripts_get_what_files_passes`, each shown able to fail.
+
+---
+
 ## 2026-11-22 — The sort button names the current order
 
 With the file buttons gone the bar has room, so the sort button now shows the order beside its icon:
