@@ -5,6 +5,44 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — Disk-usage rule: review fixes; the UI harness can't reach the desktop
+
+An independent review of the size rule found these, all fixed:
+- **Symlinks.** A folder reached through a symlink (`~/data -> /mnt`) wasn't in the mount table under
+  the path the columns show, so its mounts read as subvolumes and were walked. Lookups now use real
+  paths.
+- **Second views.** A mounted btrfs top level (subvolid 5) or a bind mount had the same device as `/`
+  and counted as the same filesystem, so the disk was counted twice. The rule now reads mountinfo's
+  `root` field and `subvol=`: only a whole subvolume that the start doesn't already show is the same
+  filesystem. A mount point is checked even when the device doesn't change.
+- **Snapshots outside `.snapshots`** (btrbk, Timeshift, Docker's btrfs driver) were counted in full.
+  Read-only subvolumes now count as snapshots. `BTRFS_IOC_SUBVOL_GETFLAGS` reads the flag without
+  privileges; checked on `/home`, `/` and `/var/cache` (flags 0), and a plain folder gives EINVAL.
+- **ZFS datasets** were dropped silently. zfs, ceph, lustre and similar now count as storage, while
+  snap images (squashfs) and lxcfs don't.
+- **Properties on a symlinked folder** showed the link's size. Roots are followed again.
+- The map's header notes are kept with each render, so a re-entrant header write can't drop what
+  zero-size folders left out. A change to the mount table drops the size cache.
+
+The wording changed from "other filesystems" to "other mounts", since a bind mount is the same
+filesystem. Hard links count once within a cell; a file linked into two cells is in both, and the
+docs say so. `/` still reads ≥ 333.4 GB with the same notes.
+
+**The UI harness opened a real app on Wolfgang's desktop.** At 20:57 a test click opened
+`fx/zeta.txt`. GIO found no default in the sandboxed config and took the first system handler,
+Readest, which appeared on his Wayland session with the sandbox's empty library. Another session
+killed it. `.scratch/ui/run.sh` now:
+- starts the app without `WAYLAND_DISPLAY` or `DISPLAY`;
+- runs it on a private D-Bus whose only service folder is empty;
+- points `XDG_DATA_DIRS` at a mirror of `/usr/share` without `applications` and `dbus-1`;
+- replaces the terminal and openers with logging stubs, and makes a logging no-op the default app
+  for text/plain.
+
+Checked both ways: with the stub, Enter on `zeta.txt` logged the open and nothing else started;
+without it, the same Enter started no process.
+
+---
+
 ## 2026-11-22 — One rule for sizes; the map counts btrfs subvolumes
 
 At `/` the map claimed 22.3 GB. It stopped at every change of device number, and btrfs gives each

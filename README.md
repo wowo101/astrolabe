@@ -416,11 +416,14 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       storage** —
       `blocks × 512`, not the apparent `st_size`, at every level — so a sparse or pseudo file
       (`/proc/kcore` *reports* ~128 TB but allocates nothing) doesn't swamp the map. The walk **stays on
-      the framed directory's filesystem, judged by the mount table** (`src/du.rs`): btrfs subvolumes of
-      the same disk (`/home`, `/var/cache`, nested ones) count; other mounts, the pseudo-filesystems and
-      `.snapshots` don't. The header says what it leaves out and, at a mount point, the disk's used
-      space: `/  ≥ 333 GB · not counted: snapshots, 1 other filesystem, 66 unreadable folders · 415 GB
-      used on this disk` (`≥` because unreadable folders are missing). **Hard links count once.** Cached sizes are dropped for the
+      the framed directory's filesystem, judged by the mount table on real paths** (`src/du.rs`):
+      btrfs subvolumes of the same disk (`/home`, `/var/cache`, nested ones) count; other mounts (other
+      disks, shares, ZFS datasets, bind mounts, a mounted btrfs top level), the pseudo-filesystems and
+      snapshots (`.snapshots`, `_btrbk_snap`, `timeshift-btrfs`, any read-only subvolume) don't. The
+      header says what it leaves out and, at a mount point, the disk's used space: `/  ≥ 333 GB · not
+      counted: snapshots, 1 other mount, 66 unreadable folders · 415 GB used on this disk` (`≥` because
+      unreadable folders are missing). **Hard links count once within a cell** (a file linked into two
+      cells is in both). A change to the mount table drops the size cache. Cached sizes are dropped for the
       directories an action or command wrote to, and checked against each directory's inode and mtime,
       so a revisit after a change re-walks what changed.
 

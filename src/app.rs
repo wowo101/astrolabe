@@ -1141,6 +1141,7 @@ impl App {
                     tally.done.store(true, Ordering::Relaxed);
                 });
             if spawned.is_err() {
+                self.show_selection_size(count, "—".into(), None);
                 return;
             }
         }

@@ -25,8 +25,8 @@
 //!
 //! **Sizing never blocks the main thread.** The framed directory is read on a
 //! worker (`scan_dir`); child directories whose recursive size isn't cached are
-//! walked on one worker thread (`Walker`: allocated size, one filesystem,
-//! hard links once), the map refining in ~100 ms batches. Totals are cached per
+//! walked on one worker thread (`Walker`: allocated size, one filesystem, hard
+//! links once within a cell), the map refining in ~100 ms batches. Totals are cached per
 //! directory (LRU-bounded) and revalidated by inode + mtime; `Treemap::invalidate`
 //! drops the ones a mutation made stale.
 
@@ -418,11 +418,10 @@ struct Inner {
     /// current subject, so the dir-tracking writes (`frame_label`, `show`, and the
     /// async `du` completion) don't clobber it. Cleared by [`Treemap::unpin_header`].
     pinned: Cell<bool>,
-    /// What the framed level adds to the header beyond its cells: what it leaves
-    /// out (its own other-filesystem folders and unreadable entries, and those of
-    /// child folders dropped as zero-size) and, at a mount point, the disk's used
-    /// space.
-    level: Cell<LevelNotes>,
+    /// The mount table the cached sizes were walked under ([`Mounts::signature`]).
+    /// A mount or unmount changes what a cached folder's total covers without
+    /// touching its inode or mtime, so a new table drops the cache.
+    mounts_sig: Cell<u64>,
 }
 
 impl Treemap {
@@ -571,7 +570,7 @@ impl Treemap {
                 epoch: Cell::new(0),
                 pending: RefCell::new(None),
                 pinned: Cell::new(false),
-                level: Cell::new(LevelNotes::default()),
+                mounts_sig: Cell::new(0),
             }),
         }
     }
@@ -627,11 +626,11 @@ impl Treemap {
             if this.generation.load(Ordering::Relaxed) != gen || this.pinned.get() {
                 return;
             }
-            this.level.set(scan.notes);
-            let (children, missing) = this.cells(&scan);
+            this.check_mounts(&scan);
+            let (children, missing, notes) = this.cells(&scan);
             // Collapsed header: sum the cached children — a lower bound (`~`) while any
             // are unsized, "…" when nothing is known yet.
-            write_dir_header(&this.header, &dir, &children, this.level.get(), !missing.is_empty());
+            write_dir_header(&this.header, &dir, &children, notes, !missing.is_empty());
         });
     }
 
@@ -683,17 +682,18 @@ impl Treemap {
                 scan.entries.len(),
                 started.elapsed().as_secs_f64() * 1e3
             );
-            this.level.set(scan.notes);
-            let (mut children, missing) = this.cells(&scan);
+            this.check_mounts(&scan);
+            let (mut children, missing, notes) = this.cells(&scan);
             if missing.is_empty() {
                 // Every size known; if none carries any bytes, show the (equal-area,
                 // hatched) structure rather than a misleading "Empty".
                 if children.is_empty() {
                     children = this.placeholder_nodes(&scan);
                 }
-                this.show_ready(&dir, children);
+                this.show_ready(&dir, children, notes);
             } else {
-                this.show_computing(dir, scan, children, missing, gen, started);
+                // The scan carries the level's notes on, dropped folders' included.
+                this.show_computing(dir, Scan { notes, ..scan }, children, missing, gen, started);
             }
         });
     }
@@ -741,20 +741,22 @@ impl Inner {
         gen
     }
 
-    /// Add what a dropped (zero-size) child folder left out to the level's notes.
-    fn note_left_out(&self, left_out: LeftOut) {
-        let mut level = self.level.get();
-        level.left_out.add(left_out);
-        self.level.set(level);
+    /// Drop the size cache if the mount table changed since it was filled.
+    fn check_mounts(&self, scan: &Scan) {
+        let sig = scan.mounts.signature;
+        if self.mounts_sig.replace(sig) != sig {
+            self.sizes.borrow_mut().clear();
+        }
     }
 
     /// The cells `scan` yields from what's known now: files (sized from the scan)
     /// and child directories whose cached size is still valid. Returns `(cells,
-    /// missing)` — `missing` are the child directories to walk. A child directory
-    /// on another filesystem (a mount point) is not a cell (see [`Walker`]).
-    /// Zero-size entries are dropped (see [`Inner::placeholder_nodes`]); what a
-    /// dropped folder left out goes into the level's notes.
-    fn cells(&self, scan: &Scan) -> (Vec<Node>, Vec<PathBuf>) {
+    /// missing, notes)` — `missing` are the child directories to walk; `notes` the
+    /// level's header notes: the scan's, plus what dropped folders left out. A
+    /// child directory on another mount is not a cell (see
+    /// [`Walker`]). Zero-size entries are dropped (see [`Inner::placeholder_nodes`]).
+    fn cells(&self, scan: &Scan) -> (Vec<Node>, Vec<PathBuf>, LevelNotes) {
+        let mut notes = scan.notes;
         let mut sizes = self.sizes.borrow_mut();
         let mut nodes = Vec::new();
         let mut missing = Vec::new();
@@ -780,10 +782,10 @@ impl Inner {
                     left_out,
                 });
             } else {
-                self.note_left_out(left_out);
+                notes.left_out.add(left_out);
             }
         }
-        (nodes, missing)
+        (nodes, missing, notes)
     }
 
     /// One placeholder cell per entry for a directory whose children carry **no**
@@ -804,7 +806,7 @@ impl Inner {
                 is_dir: e.kind != EntryKind::File,
                 size: 0.0,
                 entry_counts: sizes.peek(&e.path).map(DirInfo::counts),
-                // Already in the level's notes: `cells` dropped these zero-size entries.
+                // Already in the level's notes: `cells` counted these zero-size entries.
                 left_out: LeftOut::default(),
             })
             .collect()
@@ -812,12 +814,12 @@ impl Inner {
 
     /// Render `dir` with its (fully-sized) `children`, animating a single-level
     /// parent/child move from the previously-framed dir.
-    fn show_ready(&self, dir: &Path, children: Vec<Node>) {
+    fn show_ready(&self, dir: &Path, children: Vec<Node>, notes: LevelNotes) {
         *self.pending.borrow_mut() = None; // settled render, nothing in flight here
         self.area.set_computing(false); // a fully-cached frame carries no badge
         let old_dir = self.current.borrow().clone();
         if !self.pinned.get() {
-            write_dir_header(&self.header, dir, &children, self.level.get(), false);
+            write_dir_header(&self.header, dir, &children, notes, false);
         }
 
         // Re-entrant / live-refresh call for the dir we already frame: a single
@@ -875,6 +877,7 @@ impl Inner {
         gen: u64,
         started: std::time::Instant,
     ) {
+        let mut notes = scan.notes;
         *self.current.borrow_mut() = Some(dir.clone());
 
         // Render whatever is already known right away (maybe nothing), badge on top.
@@ -883,7 +886,7 @@ impl Inner {
         // live map never depends on a cache entry surviving (LRU eviction only costs
         // a future re-walk).
         if !self.pinned.get() {
-            write_dir_header(&self.header, &dir, &initial, self.level.get(), true);
+            write_dir_header(&self.header, &dir, &initial, notes, true);
         }
         self.area.clear_anim();
         self.area.set_nodes(initial.clone());
@@ -956,7 +959,8 @@ impl Inner {
                                 entry_counts: Some(info.counts()),
                                 left_out: info.left_out,
                             }),
-                            Some(info) => this.note_left_out(info.left_out),
+                            // Its notes stay with the level, beside `nodes`.
+                            Some(info) => notes.left_out.add(info.left_out),
                             // Not superseded yet incomplete → the walk failed; settle
                             // on what's known rather than leave the badge stuck.
                             None => settled = true,
@@ -986,7 +990,7 @@ impl Inner {
                 nodes = this.placeholder_nodes(&scan);
             }
             if !this.pinned.get() {
-                write_dir_header(&this.header, &dir, &nodes, this.level.get(), !settled);
+                write_dir_header(&this.header, &dir, &nodes, notes, !settled);
             }
             this.area.set_nodes(nodes.clone());
             if settled {
@@ -1017,7 +1021,7 @@ struct LevelNotes {
 /// Write the seam header for directory `dir` showing `nodes`: its name, then the
 /// total (`du::total_text`: `~` while `counting`, `≥` with unreadable folders), what
 /// it leaves out, and at a mount point the disk's used space, e.g.
-/// "/  ≥ 400 GB · not counted: snapshots, 1 other filesystem, 36 unreadable folders ·
+/// "/  ≥ 333 GB · not counted: snapshots, 1 other mount, 66 unreadable folders ·
 /// 415 GB used on this disk".
 fn write_dir_header(header: &gtk::Label, dir: &Path, nodes: &[Node], level: LevelNotes, counting: bool) {
     let total: u64 = nodes.iter().map(|n| n.size as u64).sum();
@@ -1359,10 +1363,12 @@ struct Scan {
 /// runs off the main thread). An unreadable `dir` yields no entries.
 fn scan_dir(dir: &Path) -> Scan {
     let mounts = Mounts::load();
-    let fs = mounts.fs_of(dir).cloned();
+    // The mount table has real paths; `dir` may lie behind a symlink.
+    let real = crate::du::real_path(dir);
+    let fs = mounts.fs_of(&real).cloned();
     let dev = std::fs::metadata(dir).map(|m| m.dev()).unwrap_or(0);
     let mut notes = LevelNotes {
-        disk_used: mounts.is_storage_mount(dir).then(|| crate::du::disk_used(dir)).flatten(),
+        disk_used: mounts.is_storage_mount(&real).then(|| crate::du::disk_used(&real)).flatten(),
         ..LevelNotes::default()
     };
     let read = std::fs::read_dir(dir);
@@ -1377,12 +1383,11 @@ fn scan_dir(dir: &Path) -> Scan {
         };
         let path = entry.path();
         let meta = entry.metadata().ok();
+        let real_path = real.join(entry.file_name());
         let kind = if !file_type.is_dir() {
             EntryKind::File
-        } else if crate::du::is_pseudo_fs(&path) {
-            EntryKind::Mount
-        } else if meta.as_ref().is_some_and(|m| m.dev() != dev) {
-            match mounts.crossing(fs.as_ref(), &path) {
+        } else if meta.as_ref().is_some_and(|m| mounts.needs_check(&real_path, m.dev(), dev)) {
+            match mounts.crossing(fs.as_ref(), &real_path) {
                 Crossing::Same => EntryKind::Dir,
                 Crossing::Storage => {
                     notes.left_out.mounts += 1;
@@ -1440,9 +1445,10 @@ struct Walked {
 ///   framed level's files — so sparse files and `/proc`'s fake sizes (`kcore`
 ///   *reports* ~128 TB) don't swamp the map;
 /// - **stays on the framed directory's filesystem**, by the mount table (see
-///   [`Mounts::crossing`]): btrfs subvolumes of the same disk count, while another
-///   mount (a NAS, a USB disk) or `.snapshots` contributes nothing and is counted
-///   in [`DirInfo::left_out`], as are folders that can't be read;
+///   [`Mounts::crossing`], on real paths): btrfs subvolumes of the same disk
+///   count, while another mount (a NAS, a USB disk, a bind mount, the btrfs top
+///   level) or a snapshot contributes nothing and is counted in
+///   [`DirInfo::left_out`], as are folders that can't be read;
 /// - counts a **multiply-linked file once** (by device + inode), in the first
 ///   directory it's met in. A directory that missed such a file because it was
 ///   counted elsewhere in the walk has a total that differs from walking it alone,
@@ -1482,11 +1488,13 @@ impl<'a> Walker<'a> {
         let Ok(meta) = std::fs::symlink_metadata(root) else {
             return Some(DirInfo::default());
         };
-        let (info, complete) = self.walk(root, &meta);
+        let (info, complete) = self.walk(root, &crate::du::real_path(root), &meta);
         complete.then_some(info)
     }
 
-    fn walk(&mut self, dir: &Path, meta: &std::fs::Metadata) -> (DirInfo, bool) {
+    /// Walk `dir` (as shown; the cache's key) at the real path `real` (the mount
+    /// table's form).
+    fn walk(&mut self, dir: &Path, real: &Path, meta: &std::fs::Metadata) -> (DirInfo, bool) {
         let mut info = DirInfo {
             ino: meta.ino(),
             mtime: (meta.mtime(), meta.mtime_nsec()),
@@ -1518,16 +1526,15 @@ impl<'a> Walker<'a> {
             };
             if file_type.is_dir() {
                 let path = entry.path();
-                let crossing = if crate::du::is_pseudo_fs(&path) {
-                    Crossing::Virtual
-                } else if m.dev() == meta.dev() {
-                    Crossing::Same
+                let real_path = real.join(entry.file_name());
+                let crossing = if self.mounts.needs_check(&real_path, m.dev(), meta.dev()) {
+                    self.mounts.crossing(self.fs.as_ref(), &real_path)
                 } else {
-                    self.mounts.crossing(self.fs.as_ref(), &path)
+                    Crossing::Same
                 };
                 match crossing {
                     Crossing::Same => {
-                        let (sub, sub_complete) = self.walk(&path, &m);
+                        let (sub, sub_complete) = self.walk(&path, &real_path, &m);
                         info.size += sub.size;
                         info.left_out.add(sub.left_out);
                         complete &= sub_complete;
@@ -2017,6 +2024,18 @@ mod tests {
             assert_eq!(cached[&root.join("open")].left_out, one);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_behind_a_symlink_keeps_its_mounts() {
+        // `link -> /`: the columns keep the link in the path, which the mount table
+        // doesn't know; `link/proc` must still be a mount, not walked as a folder.
+        let root = scratch("symlinked");
+        std::os::unix::fs::symlink("/", root.join("link")).unwrap();
+        let scan = scan_dir(&root.join("link"));
+        let proc = scan.entries.iter().find(|e| e.name == "proc").map(|e| e.kind);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(proc, Some(EntryKind::Mount));
     }
 
     #[test]

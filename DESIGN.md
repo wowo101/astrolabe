@@ -135,9 +135,10 @@ no entries at all. Where the size view can't speak, the map still shows *what's 
 asserting there's nothing.
 
 **One rule for every total.** The map, a selection's summary, a column's header and Properties count
-the same way (`src/du.rs`): space on disk, hard links once, within one filesystem as the mount table
-defines it, so btrfs subvolumes of one disk are one filesystem. A total that leaves something out says
-so (other filesystems, snapshots, unreadable folders), and at a mount point the disk's own used space
+the same way (`src/du.rs`): space on disk, hard links once within a count, within one filesystem as
+the mount table defines it, so btrfs subvolumes of one disk are one filesystem and a second view of
+the same files (a bind mount, the btrfs top level, a snapshot) is not. A total that leaves something
+out says so (other mounts, snapshots, unreadable folders), and at a mount point the disk's own used space
 stands next to it, so the gap is visible. A single file, shown alone, keeps its length.
 
 - A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
