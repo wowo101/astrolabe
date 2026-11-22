@@ -21,7 +21,7 @@ use relm4::gtk::{self, gio, prelude::*};
 /// same `statx` call; filesystems that keep none (`/proc`, some network mounts)
 /// leave it unset, and the sort falls back to the modification time.
 pub const DIR_ATTRS: &str = "standard::name,standard::display-name,standard::type,\
-standard::is-hidden,standard::fast-content-type,standard::size,time::modified,time::created,access::can-write,\
+standard::is-hidden,standard::fast-content-type,standard::size,standard::allocated-size,time::modified,time::created,access::can-write,\
 standard::is-symlink,standard::symlink-target";
 
 /// The `gio::File` for a directory-listing item. `GtkDirectoryList` attaches it

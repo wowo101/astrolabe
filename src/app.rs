@@ -74,6 +74,8 @@ pub struct App {
     /// The next run id handed out by `RunCommand`.
     #[cfg(feature = "console")]
     next_run: Cell<u64>,
+    /// The background count behind a multi-selection's summary.
+    sizing: SelectionSizing,
     /// Targets of copies/moves still running: the planner treats them as taken, so
     /// two quick pastes can't pick the same name or overwrite each other.
     #[cfg(feature = "console")]
@@ -236,6 +238,26 @@ pub enum Nav {
     Right,
 }
 
+/// The background count behind a multi-selection's summary: its generation, which
+/// a newer selection, a single file or a hidden preview supersedes, and the running
+/// count's cancel flag.
+#[derive(Default)]
+struct SelectionSizing {
+    gen: Cell<u64>,
+    cancel: RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+}
+
+impl SelectionSizing {
+    /// Stop the running count, if any, and start a new generation.
+    fn supersede(&self) -> u64 {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.gen.set(self.gen.get() + 1);
+        self.gen.get()
+    }
+}
+
 /// How a context-menu script runs, as GNOME Files runs it: in the folder it was
 /// chosen in, with the variables Files sets for its scripts.
 #[cfg(feature = "console")]
@@ -259,9 +281,11 @@ pub enum AppMsg {
     ColumnMultiSelected {
         index: usize,
         count: usize,
-        total_size: u64,
         paths: Vec<PathBuf>,
     },
+    /// Progress of a multi-selection's background count (`gen` from
+    /// [`SelectionSizing`]): its total as shown, and what it leaves out.
+    SelectionSize { gen: u64, count: usize, total: String, note: Option<String> },
     /// The pointer is hovering an entry (path) — cross-modal highlight.
     Hover(Option<PathBuf>),
     /// Keyboard navigation within/between columns.
@@ -819,6 +843,7 @@ impl App {
     /// shared by column clicks, search results and map clicks, so all three leave
     /// the same state behind.
     fn show_file(&mut self, path: &Path, col: usize, line: Option<u32>, size: Option<u64>) {
+        self.sizing.supersede();
         self.nav.focused = col.min(self.nav.path.len().saturating_sub(1));
         #[cfg(feature = "console")]
         {
@@ -959,6 +984,7 @@ impl App {
 
     /// Hide the preview column and drop any in-flight render.
     fn hide_preview(&self) {
+        self.sizing.supersede();
         self.preview.emit(PreviewMsg::Hide);
         if let Some(column) = &self.preview_column {
             column.set_visible(false);
@@ -1062,7 +1088,7 @@ impl App {
     /// column, map, seam) and the action target are refreshed here: collapsed when
     /// nothing is left, the survivor shown when one is, re-summarised otherwise.
     #[cfg(feature = "console")]
-    fn prune_selection_set(&mut self) {
+    fn prune_selection_set(&mut self, sender: &ComponentSender<Self>) {
         let before = self.selection.borrow().clone();
         if before.len() < 2 {
             return;
@@ -1084,23 +1110,68 @@ impl App {
             }
             [one] => self.show_file(one, col, None, None),
             _ => {
-                let total_size: u64 = left
-                    .iter()
-                    .filter_map(|p| std::fs::metadata(p).ok())
-                    .filter(|m| !m.is_dir())
-                    .map(|m| m.len())
-                    .sum();
                 let count = left.len();
                 *self.selection.borrow_mut() = left.clone();
                 self.update_action_bar();
-                self.preview.emit(PreviewMsg::Summary { count, total_size });
                 #[cfg(feature = "treemap")]
-                {
-                    self.treemap.set_selection(left);
-                    self.treemap.set_header_summary(count, total_size);
-                }
+                self.treemap.set_selection(left.clone());
+                self.summarise_selection(count, left, sender);
             }
         }
+    }
+
+    /// Summarise a multi-selection of `count` items in the preview column and the
+    /// map header, counting its space on disk – folders included, by the rule in
+    /// `du` – on a worker thread. Both update as the count runs, a few times a
+    /// second, until it finishes or a newer subject supersedes it.
+    fn summarise_selection(&self, count: usize, paths: Vec<PathBuf>, sender: &ComponentSender<Self>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let gen = self.sizing.supersede();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.sizing.cancel.borrow_mut() = Some(cancel.clone());
+        self.show_selection_size(count, "…".into(), None);
+        let tally = Arc::new(crate::du::Tally::default());
+        {
+            let (tally, cancel) = (tally.clone(), cancel.clone());
+            let spawned = std::thread::Builder::new()
+                .name("selection-size".into())
+                .spawn(move || {
+                    crate::du::walk(&paths, &tally, &cancel);
+                    tally.done.store(true, Ordering::Relaxed);
+                });
+            if spawned.is_err() {
+                return;
+            }
+        }
+        let input = sender.input_sender().clone();
+        let mut shown = String::new();
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            if cancel.load(Ordering::Relaxed) {
+                return glib::ControlFlow::Break;
+            }
+            let done = tally.done.load(Ordering::Relaxed);
+            let left_out = tally.left_out();
+            let total = crate::du::total_text(tally.disk.load(Ordering::Relaxed), left_out, !done);
+            if total != shown || done {
+                shown = total.clone();
+                let note = left_out.describe();
+                let _ = input.send(AppMsg::SelectionSize { gen, count, total, note });
+            }
+            if done {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Show a multi-selection's count and total in the preview column and the map
+    /// header.
+    fn show_selection_size(&self, count: usize, total: String, note: Option<String>) {
+        #[cfg(feature = "treemap")]
+        self.treemap.set_header_summary(count, &total);
+        self.preview.emit(PreviewMsg::Summary { count, total, note });
     }
 
     /// The index of the column showing `dir`, if it's open.
@@ -1962,17 +2033,9 @@ impl SimpleComponent for App {
                     is_dir,
                     size,
                 },
-                ColumnOutput::MultiSelected {
-                    index,
-                    count,
-                    total_size,
-                    paths,
-                } => AppMsg::ColumnMultiSelected {
-                    index,
-                    count,
-                    total_size,
-                    paths,
-                },
+                ColumnOutput::MultiSelected { index, count, paths } => {
+                    AppMsg::ColumnMultiSelected { index, count, paths }
+                }
                 ColumnOutput::Hovered(path) => AppMsg::Hover(path),
                 ColumnOutput::Deselected { index } => AppMsg::ColumnDeselected { index },
                 #[cfg(feature = "console")]
@@ -2087,6 +2150,7 @@ impl SimpleComponent for App {
         let mut model = App {
             columns,
             preview,
+            sizing: SelectionSizing::default(),
             window: root.clone(),
             // The browser root is always the system root `/`; the start directory is
             // reached by navigating there (below). So every location — including a
@@ -2620,12 +2684,13 @@ impl SimpleComponent for App {
                 }
             }
 
-            AppMsg::ColumnMultiSelected {
-                index,
-                count,
-                total_size,
-                paths,
-            } => {
+            AppMsg::SelectionSize { gen, count, total, note } => {
+                if gen == self.sizing.gen.get() {
+                    self.show_selection_size(count, total, note);
+                }
+            }
+
+            AppMsg::ColumnMultiSelected { index, count, paths } => {
                 self.nav.focused = index;
                 // The action bar acts on the selection — here, the whole set.
                 #[cfg(feature = "console")]
@@ -2639,16 +2704,13 @@ impl SimpleComponent for App {
 
                 // The preview column summarises the set; the map highlights it and the
                 // seam header names it, collapsed or not (P6, P7).
-                self.preview.emit(PreviewMsg::Summary { count, total_size });
                 self.show_preview_column();
                 #[cfg(feature = "treemap")]
                 {
                     self.show_map_pane(); // frames the set's dir; clears prior selection
-                    self.treemap.set_selection(paths);
-                    self.treemap.set_header_summary(count, total_size);
+                    self.treemap.set_selection(paths.clone());
                 }
-                #[cfg(not(feature = "treemap"))]
-                let _ = &paths;
+                self.summarise_selection(count, paths, &sender);
             }
 
             AppMsg::Hover(path) => {
@@ -3797,7 +3859,7 @@ impl SimpleComponent for App {
                 // commands too (they carry no `commit`), so `rm somedir` reconciles,
                 // and after a failure too (a vanished cwd is why a spawn fails).
                 self.prune_missing();
-                self.prune_selection_set();
+                self.prune_selection_set(&sender);
                 // A move-paste releases its held set only once the move succeeded.
                 if release_clipboard && success {
                     self.clear_clipboard(true);

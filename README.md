@@ -88,7 +88,8 @@ point in it, shown as the chain from `/` down. The CLI start argument only choos
 browser opens, not a boundary.
 
 **Preview:** selecting a file opens a **preview column** to the right of its column, as in macOS
-Finder; a multi-selection opens it with a "N items · total size" summary. It is the rightmost column
+Finder; a multi-selection opens it with a "N items · space on disk" summary (folders included,
+counted in the background). It is the rightmost column
 of the scrolling stack, opens at **one and a half times a column's width**, resizes with the same
 handle as the columns (drag; double-click returns it to its opening width) and keeps that width for the
 window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
@@ -242,11 +243,13 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
   search) are **full-width bars** edge-to-edge between the column borders: the horizontal inset lives on
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
 - `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon /
-  multi-selection summary, with a metadata panel floating over the top of the scrolling content. The
+  multi-selection summary, with a metadata header above the scrolling content. The
   app wraps it in the preview column (`preview_column` in `app.rs`) and owns its visibility.
 - `src/thumbnails.rs` — row thumbnails: freedesktop cache lookup, sandboxed generation, worker
   queue and texture LRU.
 - `src/properties.rs` — the properties dialog and its reversible `chmod`.
+- `src/du.rs` — disk usage: the one counting rule behind every size total (mount-table filesystem
+  boundary, what a total leaves out, the background walker).
 - `src/clipboard.rs` — system-clipboard and drag-and-drop formats (gnome-copied-files, uri-list).
 - `src/devices.rs` — the rail's removable drives and network mounts (GIO volume monitor).
 - `src/launch.rs` — single instance, one window per launch, `org.freedesktop.FileManager1`.
@@ -282,7 +285,8 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       space deselects it and collapses the columns to its right.
 - [x] Keyboard nav: arrows + vim `hjkl` (up/down within a column; left/right between columns),
       scoped to the columns so it never intercepts console typing. Selection scrolls into view.
-- [x] Per-column header (folders / files / total size); hidden dotfiles are **hidden by
+- [x] Per-column header ("3 folders · 9 files (2.1 MB)": the files directly in the folder and their
+      space on disk; subfolders are sized by the map and Properties); hidden dotfiles are **hidden by
       default** (revealed by the eye toggle, and automatically when you navigate into a
       dot-directory), and **dimmed** when shown. A **sort switch** in the view section of the action
       bar names the current order on its face (“Size ↓”: the key, ↑ ascending, ↓ descending) and orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
@@ -300,7 +304,8 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       (Following links *as graph columns* — `beyond trees` — remains a separate Phase-4 idea.)
 - [x] **Multiselect**: a column's selection can be a *set* (`GtkMultiSelection`; Ctrl/Shift-click).
       Non-navigating (you can't descend into many things) — a multi-selection collapses the columns
-      to its right and shows a "N items · total size" summary in the preview column. The target for
+      to its right and shows a "N items · space on disk" summary in the preview column and the map
+      header, counted in the background (folders included) and refined as the count runs. The target for
       acting-on-selection and the prerequisite for recorded batch mutations. See `DESIGN.md` P6.
       (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
       by the app controller, so it needs explicit wiring.)
@@ -395,7 +400,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       the set made spatial.
       Selecting from the map (a file, or the set) **scrolls the row into view** in the browser.
       *This completes the map feature.*
-- [x] **Off-thread, progressively-refining `du -x` sizing**: the framed directory is read on a worker
+- [x] **Off-thread, progressively-refining disk-usage sizing**: the framed directory is read on a worker
       thread, and a directory whose child sizes aren't cached shows what's already known immediately with a **"Computing…" badge over the (still-refining) map**,
       while a worker thread walks the remaining children **all the way down** — no time budget — so the
       figures are **accurate**, not truncated. As each child's subtree finishes it lands on the map and
@@ -411,9 +416,11 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       storage** —
       `blocks × 512`, not the apparent `st_size`, at every level — so a sparse or pseudo file
       (`/proc/kcore` *reports* ~128 TB but allocates nothing) doesn't swamp the map. The walk **stays on
-      the framed directory's filesystem** (like `du -x`): other mounts, the pseudo-filesystems, and
-      btrfs subvolumes such as `/home` or `/.snapshots` aren't cells (so a snapshot isn't counted as a
-      copy; drill into `/home` to size it). **Hard links count once.** Cached sizes are dropped for the
+      the framed directory's filesystem, judged by the mount table** (`src/du.rs`): btrfs subvolumes of
+      the same disk (`/home`, `/var/cache`, nested ones) count; other mounts, the pseudo-filesystems and
+      `.snapshots` don't. The header says what it leaves out and, at a mount point, the disk's used
+      space: `/  ≥ 333 GB · not counted: snapshots, 1 other filesystem, 66 unreadable folders · 415 GB
+      used on this disk` (`≥` because unreadable folders are missing). **Hard links count once.** Cached sizes are dropped for the
       directories an action or command wrote to, and checked against each directory's inode and mtime,
       so a revisit after a change re-walks what changed.
 
@@ -683,8 +690,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       thread, at most once a second and backing off on big trees); it opens the log once, and closing
       the log again sticks. Stop cancels.
 - [x] **Properties** (context menu, **Alt+Enter**, or another app's `ShowItemProperties`): an
-      `adw::Dialog` with name, type, size (a folder's counted off the main thread on one filesystem,
-      hard links once, cancelled on close), location (click to go there), link target, times, owner
+      `adw::Dialog` with name, type, size (space on disk and content, counted off the main thread by
+      the map's rule, with what it leaves out, cancelled on close), location (click to go there), link target, times, owner
       and group, and **permissions** as owner/group/others × read/write/execute toggles (mixed bits
       show as inconsistent for a multi-selection; "Allow running as a program" for files). **Apply**
       runs a recorded, reversible `chmod` listing only the items that change; undo restores each

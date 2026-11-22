@@ -134,6 +134,12 @@ literal **"Empty folder"** text is then reserved for the one case where it's tru
 no entries at all. Where the size view can't speak, the map still shows *what's there* rather than
 asserting there's nothing.
 
+**One rule for every total.** The map, a selection's summary, a column's header and Properties count
+the same way (`src/du.rs`): space on disk, hard links once, within one filesystem as the mount table
+defines it, so btrfs subvolumes of one disk are one filesystem. A total that leaves something out says
+so (other filesystems, snapshots, unreadable folders), and at a mount point the disk's own used space
+stands next to it, so the gap is visible. A single file, shown alone, keeps its length.
+
 - A **multi-selection (P6) appears as highlighted regions** — the treemap is where a *set*
   becomes spatial: "these three, against everything else."
 - The treemap can also *drive* selection (rubber-band a region → select those files) and

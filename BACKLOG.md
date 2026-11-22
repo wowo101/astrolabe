@@ -17,6 +17,8 @@ Phase 7.
 - A script that starts a GUI app in the background (`xdg-open "$1" &`) passes on its output pipe
   and process group: the log shows the run as running until the app quits, and Stop closes the
   app. Files launches scripts detached. Finish the run when the script exits, if it bites.
+- The map header counts what it leaves out but doesn't name it; a tooltip could list the
+  mounts and unreadable folders. The column header counts a hard-linked file once per name.
 - Files menu items left out for now: Move to… / Copy to…, Create Link, Paste as Link, Open in New
   Window, Open With… for a folder.
 - Check on Wayland what Broadway couldn't show: dragging the preview column's handle, re-sorting a

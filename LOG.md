@@ -5,6 +5,42 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — One rule for sizes; the map counts btrfs subvolumes
+
+At `/` the map claimed 22.3 GB. It stopped at every change of device number, and btrfs gives each
+subvolume its own: `/home` (458 GB then), `/var/cache` (25 GB) and `/var/log` were left out without a
+word, and 36 folders only root can read counted as 0. Five places computed sizes three ways: the
+map (allocated, recursive, one device), Properties (length, recursive, one device), the column
+header (length of the direct files), a selection's summary (length of the files only, folders 0)
+and a single file (length). *Which layer gave:* the principle P7 already demanded true sizes; the
+design broke it, and P7 now states the rule.
+
+- `src/du.rs` holds the rule. The mount table decides what is the same filesystem: a device change
+  without a mount entry is a nested subvolume (same); a mount of the same device and type is another
+  subvolume (same); `.snapshots` is left out, since snapshots share data with the live files and
+  would count it again; anything else is another filesystem, mentioned only if it stores files.
+  With no mount table, every crossing is another filesystem.
+- Totals are space on disk everywhere; Properties adds content size. The map header and a
+  selection's summary say what they leave out; `≥` marks a total missing unreadable folders.
+- At a storage mount point the header adds the disk's used space (`statvfs`, as `df`).
+- The selection summary counts in the background (Properties' walker, moved into `du`), folders
+  included, refining a few times a second; a newer selection or a single file cancels it.
+- The column header keeps to the files directly in the folder and says so by its shape
+  ("9 files (2.1 MB)"), with their space on disk.
+
+Considered and dropped: marked map cells for left-out mounts. A cell needs an area, and counting a
+mount to get one is what the rule avoids; the header note says it instead. Showing the disk's used
+space at every mount point compares a subvolume's count with the whole disk at `/home`; it is
+labelled "used on this disk" so it reads as a fact about the disk.
+
+Checked on this machine: `/` settles at ≥ 333.3 GB with home 254 GB, swap 32 GB and `/var` 25 GB,
+noting snapshots, `/boot` and 66 unreadable folders, next to 415 GB used on the disk (`df`: 445.6e9
+bytes). A seven-item selection with a folder reads 216 KB, as `du` does. Tests:
+`subvolumes_of_one_disk_are_one_filesystem`, `root_level_counts_subvolumes_of_its_own_disk`,
+`unreadable_folders_are_counted_as_left_out`, each shown able to fail.
+
+---
+
 ## 2026-11-22 — Scripts ▸ in the context menu
 
 Wolfgang runs scripts from Files' context menu (Keep in Paperless…, Transcribe meeting) and wanted

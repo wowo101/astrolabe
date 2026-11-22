@@ -368,12 +368,11 @@ pub enum ColumnOutput {
         size: u64,
     },
     /// More than one entry is selected (Ctrl/Shift) — a set to act on, not to
-    /// descend into (DESIGN.md P6). Carries the count and total size so the
-    /// preview pane can show a summary.
+    /// descend into (DESIGN.md P6). Carries the count and paths; the app counts
+    /// the set's size for its summary.
     MultiSelected {
         index: usize,
         count: usize,
-        total_size: u64,
         /// The selected paths (for highlighting the set in the map).
         paths: Vec<PathBuf>,
     },
@@ -1330,15 +1329,11 @@ impl FactoryComponent for Column {
                     if count > 1 {
                         // A set to act on (P6) — don't descend, just summarise +
                         // carry the selected paths (so the map can highlight them).
-                        let mut total_size = 0u64;
                         let mut paths = Vec::with_capacity(count as usize);
                         for i in 0..count as u32 {
                             if let Some(info) =
                                 selection.item(set.nth(i)).and_downcast::<gio::FileInfo>()
                             {
-                                if !crate::util::is_dir(&info) {
-                                    total_size += info.size().max(0) as u64;
-                                }
                                 if let Some(p) =
                                     crate::util::file_of(&info).and_then(|f| f.path())
                                 {
@@ -1350,7 +1345,6 @@ impl FactoryComponent for Column {
                         let _ = sender.output(ColumnOutput::MultiSelected {
                             index: index.current_index(),
                             count: count as usize,
-                            total_size,
                             paths,
                         });
                         return;
@@ -2708,7 +2702,8 @@ fn apply_search_marks(row: &gtk::Box, badge: &gtk::Label, path: Option<&Path>, h
     }
 }
 
-/// The column header's running tally (folders / files / total file size).
+/// The column header's running tally: folders, files, and the files' space on disk
+/// (the files directly in the folder; the map and Properties count subfolders).
 #[derive(Clone, Copy, Default)]
 struct HeaderCounts {
     dirs: u32,
@@ -2723,7 +2718,7 @@ fn add_to_header(c: &mut HeaderCounts, info: &gio::FileInfo) {
         c.dirs += 1;
     } else {
         c.files += 1;
-        c.size += info.size().max(0) as u64;
+        c.size += info.attribute_uint64("standard::allocated-size");
     }
 }
 
@@ -2741,7 +2736,7 @@ fn recount_header(model: &impl IsA<gio::ListModel>) -> HeaderCounts {
 
 fn header_text(c: HeaderCounts) -> String {
     format!(
-        "{} folders · {} files · {}",
+        "{} folders · {} files ({})",
         c.dirs,
         c.files,
         crate::util::format_size(c.size)

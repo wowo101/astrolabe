@@ -91,7 +91,9 @@ pub enum PreviewMsg {
     #[cfg(feature = "console")]
     ShowAt { file: gio::File, line: u32 },
     /// Show a summary for a multi-selection (a set to act on, not preview).
-    Summary { count: usize, total_size: u64 },
+    /// A multi-selection: its size of `count` items as `du::total_text` writes it,
+    /// and what that total leaves out.
+    Summary { count: usize, total: String, note: Option<String> },
     /// Stop showing a file: drop any in-flight render (a directory is selected).
     /// The app hides the preview's column.
     Hide,
@@ -333,9 +335,9 @@ impl SimpleComponent for Preview {
             PreviewMsg::ShowAt { file, line } => {
                 self.render(file, Some(line));
             }
-            PreviewMsg::Summary { count, total_size } => {
+            PreviewMsg::Summary { count, total, note } => {
                 self.supersede();
-                self.panes.show_summary(count, total_size);
+                self.panes.show_summary(count, &total, note.as_deref());
             }
         }
     }
@@ -585,16 +587,15 @@ impl Panes {
         self.text_buffer.set_text(text);
     }
 
-    fn show_summary(&self, count: usize, total_size: u64) {
+    fn show_summary(&self, count: usize, total: &str, note: Option<&str>) {
         while let Some(child) = self.meta.first_child() {
             self.meta.remove(&child);
         }
         add_meta_row(&self.meta, "Selected", &format!("{count} items"));
-        add_meta_row(
-            &self.meta,
-            "Total size",
-            &crate::util::format_size(total_size),
-        );
+        add_meta_row(&self.meta, "On disk", total);
+        if let Some(note) = note {
+            add_meta_row(&self.meta, "", note);
+        }
         self.icon.set_icon_name(Some("edit-select-all-symbolic"));
         self.stack.set_visible_child_name("none");
     }

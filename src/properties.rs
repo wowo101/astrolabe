@@ -19,7 +19,9 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::du::{walk, Tally};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -251,73 +253,8 @@ pub fn chmod_reversible(change: &PermissionChange) -> Option<crate::actions::Rev
 }
 
 // ---------------------------------------------------------------------------
-// Recursive size (worker thread).
+// Recursive size (worker thread; the counting rule lives in `du`).
 // ---------------------------------------------------------------------------
-
-/// A running count, shared with the walker thread.
-#[derive(Default)]
-struct Tally {
-    bytes: AtomicU64,
-    files: AtomicU64,
-    dirs: AtomicU64,
-    /// Directories that couldn't be read (permission denied, vanished).
-    unreadable: AtomicU64,
-    /// Directories on other filesystems (mount points, btrfs subvolumes): counted as
-    /// folders, not entered.
-    other_fs: AtomicU64,
-    done: AtomicBool,
-}
-
-/// Count everything under `roots`: a root directory's contents (not itself), a root
-/// file as one file. Apparent sizes (what the bytes are, not the blocks they take),
-/// a hard-linked file once (count and bytes), symlinks not followed, and other
-/// filesystems not entered (like `du -x`). Stops early when `cancel` is set.
-fn walk(roots: &[PathBuf], tally: &Tally, cancel: &AtomicBool) {
-    let mut seen_links: HashSet<(u64, u64)> = HashSet::new();
-    let mut count = |meta: &std::fs::Metadata| {
-        if meta.nlink() > 1 && !seen_links.insert((meta.dev(), meta.ino())) {
-            return;
-        }
-        tally.files.fetch_add(1, Ordering::Relaxed);
-        tally.bytes.fetch_add(meta.len(), Ordering::Relaxed);
-    };
-    for root in roots {
-        let Ok(meta) = std::fs::metadata(root) else {
-            continue;
-        };
-        if !meta.is_dir() {
-            count(&meta);
-            continue;
-        }
-        let dev = meta.dev();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                tally.unreadable.fetch_add(1, Ordering::Relaxed);
-                continue;
-            };
-            for entry in entries.flatten() {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                let Ok(meta) = entry.metadata() else { continue };
-                if meta.is_dir() {
-                    tally.dirs.fetch_add(1, Ordering::Relaxed);
-                    if meta.dev() == dev {
-                        stack.push(entry.path());
-                    } else {
-                        tally.other_fs.fetch_add(1, Ordering::Relaxed);
-                    }
-                } else {
-                    count(&meta);
-                }
-            }
-        }
-    }
-}
 
 /// "1,234,567" — digits grouped in threes.
 pub fn group_digits(n: u64) -> String {
@@ -336,32 +273,26 @@ fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", group_digits(n), if n == 1 { one } else { many })
 }
 
+/// "482 GB on disk (480 GB content) · 12,345 files, 678 folders", with what the
+/// count leaves out, and "…" while it runs.
 fn tally_text(t: &Tally) -> String {
     let (files, dirs) = (
         t.files.load(Ordering::Relaxed),
         t.dirs.load(Ordering::Relaxed),
     );
+    let done = t.done.load(Ordering::Relaxed);
+    let left_out = t.left_out();
     let mut text = format!(
-        "{} · {}, {}",
+        "{} on disk ({} content) · {}, {}",
+        crate::du::total_text(t.disk.load(Ordering::Relaxed), left_out, false),
         crate::util::format_size(t.bytes.load(Ordering::Relaxed)),
         plural(files, "file", "files"),
         plural(dirs, "folder", "folders"),
     );
-    let unreadable = t.unreadable.load(Ordering::Relaxed);
-    if unreadable > 0 {
-        text.push_str(&format!(
-            " ({} unreadable)",
-            plural(unreadable, "folder", "folders")
-        ));
+    if let Some(note) = left_out.describe() {
+        text.push_str(&format!(" ({note})"));
     }
-    let other_fs = t.other_fs.load(Ordering::Relaxed);
-    if other_fs > 0 {
-        text.push_str(&format!(
-            " ({} on other filesystems not counted)",
-            plural(other_fs, "folder", "folders")
-        ));
-    }
-    if !t.done.load(Ordering::Relaxed) {
+    if !done {
         text.push_str(" …");
     }
     text
@@ -1087,6 +1018,25 @@ fn render(perms: &Perms) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn size_row_names_disk_use_content_and_what_is_left_out() {
+        use crate::du::Tally;
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = Tally::default();
+        t.disk.store(8192, Relaxed);
+        t.bytes.store(100, Relaxed);
+        t.files.store(3, Relaxed);
+        t.dirs.store(1, Relaxed);
+        t.unreadable.store(1, Relaxed);
+        assert_eq!(
+            super::tally_text(&t),
+            "≥ 8.0 KB on disk (100 B content) · 3 files, 1 folder (not counted: 1 unreadable folder) …"
+        );
+        t.done.store(true, Relaxed);
+        t.unreadable.store(0, Relaxed);
+        assert_eq!(super::tally_text(&t), "8.0 KB on disk (100 B content) · 3 files, 1 folder");
+    }
+
     const UX: u32 = 0o100;
     const GW: u32 = 0o020;
     const OR: u32 = 0o004;
@@ -1244,33 +1194,6 @@ mod tests {
         assert_eq!((mode(&a), mode(&b)), (0o740, 0o700));
         sh(&inverse);
         assert_eq!((mode(&a), mode(&b)), (0o644, 0o600));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn walk_counts_contents_once_and_stops_on_cancel() {
-        let dir = std::env::temp_dir().join(format!("astrolabe_walk_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("a"), [0u8; 100]).unwrap();
-        std::fs::write(dir.join("sub/b"), [0u8; 50]).unwrap();
-        std::fs::hard_link(dir.join("a"), dir.join("sub/a-link")).unwrap();
-        std::os::unix::fs::symlink(dir.join("a"), dir.join("link")).unwrap();
-        let tally = Tally::default();
-        walk(std::slice::from_ref(&dir), &tally, &AtomicBool::new(false));
-        // a (with its hard link, once), sub/b and the symlink are files; sub is a
-        // folder. The symlink counts its own (short) length.
-        assert_eq!(tally.files.load(Ordering::Relaxed), 3);
-        assert_eq!(tally.dirs.load(Ordering::Relaxed), 1);
-        let link_len = std::fs::symlink_metadata(dir.join("link")).unwrap().len();
-        assert_eq!(tally.bytes.load(Ordering::Relaxed), 150 + link_len);
-        let cancelled = Tally::default();
-        walk(
-            std::slice::from_ref(&dir),
-            &cancelled,
-            &AtomicBool::new(true),
-        );
-        assert_eq!(cancelled.files.load(Ordering::Relaxed), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

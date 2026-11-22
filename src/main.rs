@@ -19,6 +19,7 @@ mod console;
 mod context;
 #[cfg(feature = "console")]
 mod devices;
+mod du;
 #[cfg(feature = "console")]
 mod favourites;
 mod launch;
