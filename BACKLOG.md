@@ -13,10 +13,6 @@ guard, and the embedded VTE terminal (removed 2026-11-19). Thumbnails, once drop
 Phase 7.
 
 **Follow-ups noted 2026-11-22**
-- A PDF's preview came up blank (spinner, then the details panel with no page) in the build
-  installed from 353856d. The current code didn't reproduce it on Wayland in a debug or an
-  optimised build (Downloads, several PDFs), nor on Broadway; logging showed the page laid out at
-  75% of the column every time. If it recurs: which PDF, and what was previewed just before.
 - The sort order isn't remembered across sessions or shared between windows.
 - Files menu items left out for now: Move to… / Copy to…, Create Link, Paste as Link, Open in New
   Window, Open With… for a folder.

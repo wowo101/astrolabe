@@ -6,7 +6,7 @@ mental model of the machine, and to replace GNOME Files for day-to-day use.
 
 > **Status:** Phases 0–6 implemented. A GTK4/Rust Miller-column navigator with: keyboard (arrows +
 > `hjkl`) and mouse navigation; a rich file preview (image with pinch-zoom, PDF, rendered Markdown,
-> pretty-printed JSON, broad-language syntax highlighting) with a floating metadata panel; a
+> pretty-printed JSON, broad-language syntax highlighting) below a metadata header; a
 > chat-style **command surface** (the `console` feature) with live autocomplete, history recall, and
 > a search→results pane whose hits also **badge the columns**; a co-visible **treemap** disk-usage
 > view; symlink awareness; and recorded, undoable file actions. **Phase 7 — Files replacement** is in
@@ -89,14 +89,12 @@ browser opens, not a boundary.
 
 **Preview:** selecting a file opens a **preview column** to the right of its column, as in macOS
 Finder; a multi-selection opens it with a "N items · total size" summary. It is the rightmost column
-of the scrolling stack, opens at **twice a column's width**, resizes with the same handle as the
-columns (drag; double-click returns it to twice a column's width) and keeps that width for the
+of the scrolling stack, opens at **one and a half times a column's width**, resizes with the same
+handle as the columns (drag; double-click returns it to its opening width) and keeps that width for the
 window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
 `GdkTexture`/thumbnails. Images pinch-zoom in from their fit; PDFs render as a 75%-width page column
-that zooms both ways (0.25×–8×). A **metadata panel floats over the top** (95% opaque); text and
-images fill the pane with the panel floating over *their* top, while the generic-file icon is
-**centred in the space below it** (the panel inset tracks its height, re-measured after layout and on
-pane resize).
+that zooms both ways (0.25×–8×). A **metadata header** (type, dates, link target) sits at the top
+with the content below it.
 
 **Out of scope (delegated):** scripted and bulk work beyond the GUI gestures — done in the
 console or a terminal (yazi, shell).
@@ -306,8 +304,8 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       acting-on-selection and the prerequisite for recorded batch mutations. See `DESIGN.md` P6.
       (Keyboard range-extend — Shift-`j`/`k` — is a follow-up; the column nav keys are intercepted
       by the app controller, so it needs explicit wiring.)
-- [x] File preview as the rightmost column *in* the scrolling stack (double a column's width —
-      a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
+- [x] File preview as the rightmost column *in* the scrolling stack (one and a half times a
+      column's width — a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
       to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (first page rendered via poppler **on a worker
       thread** — a spinner shows while it renders, and a stale render is discarded if the selection
       moves on, so arrow-keying through PDFs never janks or shows the wrong page — `pdf` feature,

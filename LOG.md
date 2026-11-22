@@ -5,6 +5,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — The preview's header stops floating; the column narrows to 1.5×
+
+The blank PDF preview Wolfgang reported was an empty PDF, so nothing to fix there (two test windows
+on his desktop and the logged layout had shown the page laid out correctly).
+
+- **Metadata header above the content.** The panel floated over the content (95% opaque) with the
+  text and icon inset by its measured height, a scheme built when the preview was the bottom pane.
+  In a column it covered the top of a PDF page and image. It is now an ordinary header with the
+  content below, so the inset measuring and its resize and realize hooks are gone.
+- **Opening width 1.5× a column** (was 2×); double-click on its handle returns to it, and dragging
+  can't make it narrower than one column.
+
+---
+
 ## 2026-11-22 — First use: the preview column's reveal, the map's dimming, the sort toggle
 
 Wolfgang's feedback on the installed build.

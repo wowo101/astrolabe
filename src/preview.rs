@@ -1,6 +1,6 @@
 //! File preview: a relm4 component showing a selected file's contents (image /
 //! rendered PDF page / Markdown / pretty JSON / syntax-highlighted text / a
-//! generic icon) under a metadata panel that floats over the top. Rendering is
+//! generic icon) below a metadata header. Rendering is
 //! asynchronous: file queries, decoding and reading run off the main thread.
 //! The app shows it as the preview column, right of the selection's column, and
 //! hides that column while a directory is selected.
@@ -33,7 +33,7 @@ const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
 /// How long a render may run before the loading page replaces the previous file's
 /// content (about six frames: long enough that a local file never flashes it).
 const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
-/// Content inset, matching the columns' list padding.
+/// Text margin, matching the columns' list padding.
 const PAD: i32 = 8;
 
 /// The zoomable image page's widgets + state, bundled so the layout helpers and
@@ -65,7 +65,7 @@ struct Panes {
     source_buffer: sourceview5::Buffer,
     #[cfg(not(feature = "syntax"))]
     text_buffer: gtk::TextBuffer,
-    /// The text page's view (scrolled to a grep hit's line; inset below the panel).
+    /// The text page's view (scrolled to a grep hit's line).
     text_view: gtk::TextView,
     meta: gtk::Box,
 }
@@ -104,11 +104,8 @@ impl SimpleComponent for Preview {
     type Output = ();
 
     view! {
-        // The content stack fills the pane; the metadata panel *floats* over its
-        // top (a `GtkOverlay`), 95% opaque, so the file's text scrolls underneath
-        // it while the panel stays put. The text page scrolls in its own scroller
-        // (so scroll-to-line works natively) with a top inset equal to the panel's
-        // height, so the file starts just below it.
+        // The metadata header on top, the content stack filling the rest. The text
+        // page scrolls in its own scroller, so scroll-to-line works natively.
         #[root]
         gtk::Box {
             set_orientation: gtk::Orientation::Vertical,
@@ -144,7 +141,7 @@ impl SimpleComponent for Preview {
         let doc_layout_pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
         // Re-lay-out the image page when the pane width changes (the doc width is a
-        // fraction of it). Mirrors the inset's page-size hook; only docs need it
+        // fraction of it). Only docs need it
         // (an image fits the viewport via content-fit and tracks resize for free).
         {
             let page = ImagePage {
@@ -262,14 +259,9 @@ impl SimpleComponent for Preview {
         icon.set_pixel_size(96);
         icon.set_halign(gtk::Align::Center);
         icon.set_hexpand(true); // fill the scroller's width so halign centres the icon
-        // Centre in the space *below* the floating panel: with valign Center, GTK
-        // centres the widget-plus-margins box, so the panel-height top margin
-        // (apply_content_inset) shifts the centre down by half the panel — i.e.
-        // the icon centres in the visible region under it.
         icon.set_valign(gtk::Align::Center);
         icon.add_css_class("dim-label");
-        // In a scroller, so a short column can still show the icon below the panel.
-        // (Inset: apply_content_inset.)
+        // In a scroller, so a short column can still show the whole icon.
         let icon_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&icon)
@@ -298,56 +290,12 @@ impl SimpleComponent for Preview {
         let meta = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
-            // Float across the top of the content, not down the whole pane.
-            .valign(gtk::Align::Start)
-            .halign(gtk::Align::Fill)
             .build();
         meta.add_css_class("preview-meta");
 
-        // The stack fills the pane; the metadata panel floats over its top so the
-        // content scrolls underneath the (95%-opaque) panel.
-        let overlay = gtk::Overlay::new();
-        overlay.set_hexpand(true);
-        overlay.set_vexpand(true);
-        overlay.set_child(Some(&stack));
-        overlay.add_overlay(&meta);
-        root.append(&overlay);
-
-        // Re-tuck the content under the panel when the pane width changes: a
-        // narrower pane wraps the metadata values onto more lines, so the panel
-        // grows and the inset must follow. The text page's scroller viewport width
-        // (its hadjustment page-size) tracks the pane width — the same width-change
-        // signal the breadcrumb uses to re-elide.
-        if let Some(scroll) = stack.child_by_name("text").and_downcast::<gtk::ScrolledWindow>() {
-            let meta = meta.clone();
-            let text_view = text_view.clone();
-            let icon = icon.clone();
-            scroll
-                .hadjustment()
-                .connect_notify_local(Some("page-size"), move |_, _| {
-                    // Defer out of the allocation pass this notify fires within —
-                    // mutating margins synchronously here re-enters layout.
-                    let (meta, text_view, icon) =
-                        (meta.clone(), text_view.clone(), icon.clone());
-                    gtk::glib::idle_add_local_once(move || {
-                        apply_content_inset(&meta, &text_view, &icon);
-                    });
-                });
-        }
-        // Re-apply the inset once the text view is realized: `apply_content_inset`
-        // skips the text top margin while unrealized (setting it then trips a
-        // GtkTextView assertion), so the first preview shown before realization would
-        // otherwise never get tucked below the panel until an unrelated resize fired.
-        {
-            let meta = meta.clone();
-            let icon = icon.clone();
-            text_view.connect_map(move |tv| {
-                let (meta, tv, icon) = (meta.clone(), tv.clone(), icon.clone());
-                gtk::glib::idle_add_local_once(move || {
-                    apply_content_inset(&meta, &tv, &icon);
-                });
-            });
-        }
+        // The metadata header, then the content below it.
+        root.append(&meta);
+        root.append(&stack);
 
         let model = Preview {
             panes: Panes {
@@ -648,21 +596,7 @@ impl Panes {
             &crate::util::format_size(total_size),
         );
         self.icon.set_icon_name(Some("edit-select-all-symbolic"));
-        self.sync_content_inset();
         self.stack.set_visible_child_name("none");
-    }
-
-    /// Keep the content tucked below the floating metadata panel. Deferred to idle
-    /// so the panel is measured *after* this layout pass — its wrapped height
-    /// depends on its allocated width, which (on the first preview) is only known
-    /// once it's been allocated.
-    fn sync_content_inset(&self) {
-        let meta = self.meta.clone();
-        let text_view = self.text_view.clone();
-        let icon = self.icon.clone();
-        gtk::glib::idle_add_local_once(move || {
-            apply_content_inset(&meta, &text_view, &icon);
-        });
     }
 
     /// Fill the metadata panel. `link` is the file's own (not-followed) info, for
@@ -698,43 +632,6 @@ impl Panes {
                 }
             }
         }
-        self.sync_content_inset();
-    }
-}
-
-/// Tuck the content below the floating metadata panel by the panel's measured height,
-/// applied *inside* each page's scroller. Only the two pages that would otherwise
-/// render *under* the panel are inset:
-/// - the **text** page scrolls under the panel, so the inset is the text view's own top
-///   margin (first line below the panel, then slides behind it as you scroll);
-/// - the **icon** ("none") page centres below the panel: the inset is the icon's top
-///   margin (inside its scroller), which with `valign: Center` shifts the centring
-///   region down by the panel's height — the icon centres in the space under it.
-///
-/// The **image** page fills the column with the panel floating over its top (like the text
-/// page), and the transient **loading** spinner needs no inset.
-fn apply_content_inset(meta: &gtk::Box, text_view: &gtk::TextView, icon: &gtk::Image) {
-    // Before its first allocation, assume the width the preview column opens at.
-    let width = if meta.width() > 0 { meta.width() } else { 2 * crate::column::default_width() };
-    let panel = meta.measure(gtk::Orientation::Vertical, width).1;
-    let inset = panel + PAD;
-
-    // Set each margin only when it actually changes: a top-margin change can add a
-    // vertical scrollbar → the viewport width changes → the resize hook fires again,
-    // so an unconditional set would feed back into an endless re-apply loop.
-
-    // The text page's inset is the view's internal top margin. Set it only when the
-    // view is *realized*: changing it while unrealized leaves the text layout
-    // unvalidated and trips GTK's `gtk_text_view_validate_onscreen` assertion (a hard
-    // abort). The first preview applies once the view maps (the map hook fires
-    // post-realization).
-    if text_view.is_realized() && text_view.top_margin() != inset {
-        text_view.set_top_margin(inset);
-    }
-
-    // The icon page sits below the panel — inset the icon itself, inside its scroller.
-    if icon.margin_top() != inset {
-        icon.set_margin_top(inset);
     }
 }
 
@@ -1049,7 +946,7 @@ fn markdown_runs(text: &str) -> Vec<(String, Vec<MdStyle>)> {
 }
 
 /// Render Markdown into `buffer` as styled text (see [`markdown_runs`]), reusing
-/// the preview's text view (so it scrolls and honours the floating-meta inset).
+/// the preview's text view (so it scrolls like any text).
 fn render_markdown(buffer: &gtk::TextBuffer, text: &str) {
     buffer.set_text("");
     let tag_for = |style: MdStyle| match style {

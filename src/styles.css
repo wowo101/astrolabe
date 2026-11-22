@@ -358,13 +358,10 @@
 }
 
 /* File preview pane: a column-like separator on its left. */
-/* The metadata panel floats over the top of the scrolling content (a GtkOverlay),
-   so it carries its own 95%-opaque background — content scrolls faintly beneath it
-   — and a bottom rule to delineate it from what's passing under. */
+/* The preview's metadata header, ruled off from the content below it. */
 .preview-meta {
     padding: 8px;
     font-size: 0.9em;
-    background-color: alpha(@view_bg_color, 0.95);
     border-bottom: 1px solid alpha(currentColor, 0.12);
 }
 

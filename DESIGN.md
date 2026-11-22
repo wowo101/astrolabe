@@ -156,7 +156,7 @@ the other cells as they are, so the folder still reads as a whole.
 selected file, or a multi-selection — the seam states its name and size/count. So a single line
 serves two jobs: the **header** of the map when open, and a **status line** when collapsed (the map
 slides to zero under it, *flat on the seam*: the seam *is* the collapsed state, not a remnant of
-it). The detailed metadata (type, dates) stays as the preview's floating panel; the seam carries
+it). The detailed metadata (type, dates) stays in the preview's header; the seam carries
 only the identity (name + size/count) that's worth keeping on screen at all times.
 
 **Navigation: zoom-and-sync, single level.** A fixed map that only *highlights* the active item

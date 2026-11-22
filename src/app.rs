@@ -4012,22 +4012,22 @@ impl SimpleComponent for App {
 }
 
 /// The preview's column in the stack: the preview beside a resize handle, opening
-/// at twice a column's `col_width`. Hidden until a file is selected; it keeps a
-/// width the user drags (or double-click resets) for the window's lifetime.
+/// at one and a half times a column's `col_width`. Hidden until a file is
+/// selected; it keeps a width the user drags (or double-click resets) for the
+/// window's lifetime.
 fn preview_column(preview: &gtk::Box, col_width: i32) -> gtk::Box {
-    let double = 2 * col_width;
+    let opening = col_width * 3 / 2;
     let column = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     column.add_css_class("column");
-    column.add_css_class("preview-column");
-    column.set_width_request(double);
+    column.set_width_request(opening);
     column.set_hexpand(false);
     preview.set_hexpand(true);
     column.append(preview);
     let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     handle.add_css_class("column-resize");
     column.append(&handle);
-    crate::column::wire_resize_handle(&column, &handle, double / 2, 4 * col_width, move |_| {
-        Some(double)
+    crate::column::wire_resize_handle(&column, &handle, col_width, 4 * col_width, move |_| {
+        Some(opening)
     });
     column.set_visible(false);
     column
