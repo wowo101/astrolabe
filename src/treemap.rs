@@ -627,10 +627,11 @@ impl Treemap {
                 return;
             }
             this.check_mounts(&scan);
-            let (children, missing, notes) = this.cells(&scan);
-            // Collapsed header: sum the cached children — a lower bound (`~`) while any
-            // are unsized, "…" when nothing is known yet.
-            write_dir_header(&this.header, &dir, &children, notes, !missing.is_empty());
+            let (children, missing, stale, notes) = this.cells(&scan);
+            // Collapsed header: sum the cached children — approximate (`~`) while any
+            // are unsized or due a recount, "…" when nothing is known yet.
+            let approximate = !missing.is_empty() || !stale.is_empty();
+            write_dir_header(&this.header, &dir, &children, notes, approximate);
         });
     }
 
@@ -683,17 +684,25 @@ impl Treemap {
                 started.elapsed().as_secs_f64() * 1e3
             );
             this.check_mounts(&scan);
-            let (mut children, missing, notes) = this.cells(&scan);
+            let (mut children, missing, stale, notes) = this.cells(&scan);
+            // The scan carries the level's notes on, dropped folders' included.
+            let scan = Scan { notes, ..scan };
             if missing.is_empty() {
                 // Every size known; if none carries any bytes, show the (equal-area,
                 // hatched) structure rather than a misleading "Empty".
                 if children.is_empty() {
                     children = this.placeholder_nodes(&scan);
                 }
-                this.show_ready(&dir, children, notes);
+                this.show_ready(&dir, children.clone(), notes, !stale.is_empty());
+                if !stale.is_empty() {
+                    // Shown (and zoomed to) at once; old totals recount behind it.
+                    *this.pending.borrow_mut() = Some(dir.clone());
+                    this.walk_children(dir, scan, children, stale, gen, started, false);
+                }
             } else {
-                // The scan carries the level's notes on, dropped folders' included.
-                this.show_computing(dir, Scan { notes, ..scan }, children, missing, gen, started);
+                let mut walk = missing;
+                walk.extend(stale);
+                this.show_computing(dir, scan, children, walk, gen, started);
             }
         });
     }
@@ -703,7 +712,8 @@ impl Treemap {
     /// own total and every ancestor's. Pass a mutation's written directories (for a
     /// typed command, its working directory). A child directory replaced or given
     /// new entries is caught on the next read by its changed inode/mtime; a change
-    /// deeper inside an untouched child directory is not.
+    /// deeper inside an untouched child directory is caught by the background
+    /// recount of totals older than [`RECOUNT_AFTER`].
     ///
     /// Returns whether the framed directory is affected — then any walk for it is
     /// cancelled, and the caller should re-show it (`show`/`frame_label`).
@@ -751,21 +761,29 @@ impl Inner {
 
     /// The cells `scan` yields from what's known now: files (sized from the scan)
     /// and child directories whose cached size is still valid. Returns `(cells,
-    /// missing, notes)` — `missing` are the child directories to walk; `notes` the
-    /// level's header notes: the scan's, plus what dropped folders left out. A
-    /// child directory on another mount is not a cell (see
-    /// [`Walker`]). Zero-size entries are dropped (see [`Inner::placeholder_nodes`]).
-    fn cells(&self, scan: &Scan) -> (Vec<Node>, Vec<PathBuf>, LevelNotes) {
+    /// missing, stale, notes)` — `missing` are the child directories to walk;
+    /// `stale` those shown from a total old enough to recount ([`RECOUNT_AFTER`]);
+    /// `notes` the level's header notes: the scan's, plus what dropped folders left
+    /// out. A child directory on another mount is not a cell (see [`Walker`]).
+    /// Zero-size entries are dropped (see [`Inner::placeholder_nodes`]); a stale
+    /// one is walked as missing, so its notes aren't counted twice.
+    fn cells(&self, scan: &Scan) -> (Vec<Node>, Vec<PathBuf>, Vec<PathBuf>, LevelNotes) {
         let mut notes = scan.notes;
         let mut sizes = self.sizes.borrow_mut();
         let mut nodes = Vec::new();
         let mut missing = Vec::new();
+        let mut stale = Vec::new();
         for e in &scan.entries {
             let (size, entry_counts, left_out) = match e.kind {
                 EntryKind::File => (e.size, None, LeftOut::default()),
                 EntryKind::Mount => continue,
                 EntryKind::Dir => match sizes.get(&e.path) {
-                    Some(info) if info.matches(e) => (info.size, Some(info.counts()), info.left_out),
+                    Some(info) if info.matches(e) && !(info.is_stale() && info.size == 0) => {
+                        if info.is_stale() {
+                            stale.push(e.path.clone());
+                        }
+                        (info.size, Some(info.counts()), info.left_out)
+                    }
                     _ => {
                         missing.push(e.path.clone());
                         continue;
@@ -785,7 +803,7 @@ impl Inner {
                 notes.left_out.add(left_out);
             }
         }
-        (nodes, missing, notes)
+        (nodes, missing, stale, notes)
     }
 
     /// One placeholder cell per entry for a directory whose children carry **no**
@@ -814,12 +832,14 @@ impl Inner {
 
     /// Render `dir` with its (fully-sized) `children`, animating a single-level
     /// parent/child move from the previously-framed dir.
-    fn show_ready(&self, dir: &Path, children: Vec<Node>, notes: LevelNotes) {
+    /// `recounting`: some cells show old totals being recounted, so the header's
+    /// total is approximate.
+    fn show_ready(&self, dir: &Path, children: Vec<Node>, notes: LevelNotes, recounting: bool) {
         *self.pending.borrow_mut() = None; // settled render, nothing in flight here
         self.area.set_computing(false); // a fully-cached frame carries no badge
         let old_dir = self.current.borrow().clone();
         if !self.pinned.get() {
-            write_dir_header(&self.header, dir, &children, notes, false);
+            write_dir_header(&self.header, dir, &children, notes, recounting);
         }
 
         // Re-entrant / live-refresh call for the dir we already frame: a single
@@ -865,9 +885,8 @@ impl Inner {
 
     /// Frame `dir` but some child-directory sizes aren't cached yet: show what's
     /// already known immediately with a "Computing…" badge over it, then walk the
-    /// `missing` children's subtrees **fully** (no time budget) on one worker
-    /// thread, **refining the map in ~100 ms batches** as they land until every
-    /// child is exact. `initial` is the already-known cells (rendered now).
+    /// `missing` children (see [`Inner::walk_children`]). `initial` is the
+    /// already-known cells (rendered now).
     fn show_computing(
         self: &Rc<Self>,
         dir: PathBuf,
@@ -877,20 +896,39 @@ impl Inner {
         gen: u64,
         started: std::time::Instant,
     ) {
-        let mut notes = scan.notes;
         *self.current.borrow_mut() = Some(dir.clone());
-
         // Render whatever is already known right away (maybe nothing), badge on top.
-        // `nodes` is the growing render list — each batch appends the walked
-        // children to it directly rather than re-deriving from the cache, so the
-        // live map never depends on a cache entry surviving (LRU eviction only costs
-        // a future re-walk).
         if !self.pinned.get() {
-            write_dir_header(&self.header, &dir, &initial, notes, true);
+            write_dir_header(&self.header, &dir, &initial, scan.notes, true);
         }
         self.area.clear_anim();
         self.area.set_nodes(initial.clone());
         self.area.set_computing(true);
+        self.walk_children(dir, scan, initial, missing, gen, started, true);
+    }
+
+    /// Walk the `to_walk` children of the framed `dir` **fully** (no time budget)
+    /// on one worker thread, **refining the map in ~100 ms batches** as they land
+    /// until every child is exact. `nodes` is what the map shows now: a walked
+    /// child already among them (an old total being recounted) is updated in
+    /// place, a new one appended. `badge`: the "Computing…" badge is up and clears
+    /// when the walk settles; a quiet recount has none, and holds its updates while
+    /// a zoom is playing. Each batch updates the map from `nodes` directly rather
+    /// than re-deriving from the cache, so the live map never depends on a cache
+    /// entry surviving (LRU eviction only costs a future re-walk).
+    #[allow(clippy::too_many_arguments)]
+    fn walk_children(
+        self: &Rc<Self>,
+        dir: PathBuf,
+        scan: Scan,
+        mut nodes: Vec<Node>,
+        to_walk: Vec<PathBuf>,
+        gen: u64,
+        started: std::time::Instant,
+        badge: bool,
+    ) {
+        let mut notes = scan.notes;
+        let missing = to_walk;
 
         // The walk: one worker thread for all the missing children, in order,
         // sending each finished subtree back. It stops the moment a newer frame
@@ -926,8 +964,8 @@ impl Inner {
         }
 
         let epoch = self.epoch.get();
-        let mut nodes = initial;
         let mut remaining = missing.len();
+        let mut dirty = false;
         let this = self.clone();
         glib::timeout_add_local(REFINE_BATCH, move || {
             if this.generation.load(Ordering::Relaxed) != gen {
@@ -949,18 +987,31 @@ impl Inner {
                                 cache.put(path, info);
                             }
                         }
-                        // A zero-byte subtree is dropped, matching `cells`.
+                        // A recounted child replaces its old cell; a zero-byte subtree
+                        // is dropped, matching `cells`.
+                        let shown = nodes.iter().position(|n| n.path == walked.path);
                         match walked.info {
-                            Some(info) if info.size > 0 => nodes.push(Node {
-                                name: name_of(&walked.path),
-                                path: walked.path,
-                                is_dir: true,
-                                size: info.size as f64,
-                                entry_counts: Some(info.counts()),
-                                left_out: info.left_out,
-                            }),
+                            Some(info) if info.size > 0 => {
+                                let node = Node {
+                                    name: name_of(&walked.path),
+                                    path: walked.path,
+                                    is_dir: true,
+                                    size: info.size as f64,
+                                    entry_counts: Some(info.counts()),
+                                    left_out: info.left_out,
+                                };
+                                match shown {
+                                    Some(i) => nodes[i] = node,
+                                    None => nodes.push(node),
+                                }
+                            }
                             // Its notes stay with the level, beside `nodes`.
-                            Some(info) => notes.left_out.add(info.left_out),
+                            Some(info) => {
+                                if let Some(i) = shown {
+                                    nodes.remove(i);
+                                }
+                                notes.left_out.add(info.left_out);
+                            }
                             // Not superseded yet incomplete → the walk failed; settle
                             // on what's known rather than leave the badge stuck.
                             None => settled = true,
@@ -980,19 +1031,25 @@ impl Inner {
                     break;
                 }
             }
-            if !landed && !settled {
+            dirty |= landed;
+            if !dirty && !settled {
                 return glib::ControlFlow::Continue;
             }
-            if settled && nodes.is_empty() {
+            if settled && nodes.iter().all(|n| n.size == 0.0) {
                 // The whole directory settled with no disk usage — only empty
                 // folders / zero-byte files. Show that structure (equal-area,
                 // hatched) rather than "Empty".
                 nodes = this.placeholder_nodes(&scan);
             }
+            // A quiet recount waits for a zoom to finish before changing the cells.
+            if !badge && this.area.imp().anim.borrow().is_some() {
+                return glib::ControlFlow::Continue;
+            }
             if !this.pinned.get() {
                 write_dir_header(&this.header, &dir, &nodes, notes, !settled);
             }
             this.area.set_nodes(nodes.clone());
+            dirty = false;
             if settled {
                 *this.pending.borrow_mut() = None;
                 this.area.set_computing(false);
@@ -1297,6 +1354,14 @@ fn window_corner_radius() -> f64 {
 /// bounds it to one relayout + base render per tick.
 const REFINE_BATCH: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How old a cached folder total may be before framing its parent recounts it in
+/// the background. A change deep inside a folder (another program deleting files)
+/// leaves the folder's own inode and mtime alone, so only a recount sees it. The
+/// old total shows meanwhile, marked `~`. Short enough that outside changes show
+/// within minutes; long enough that moving around a large tree doesn't recount it
+/// on every step (a full count of `/` reads the disk for about a minute).
+const RECOUNT_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// What the size cache knows about a directory: its recursive allocated size, its
 /// direct entry counts (the cell's "N files · M folders"), and the inode + mtime
 /// it was walked at, to tell whether the entry still describes the directory.
@@ -1309,9 +1374,16 @@ struct DirInfo {
     mtime: (i64, i64),
     /// What `size` doesn't cover, anywhere in the subtree.
     left_out: LeftOut,
+    /// When the walk finished this folder (`None` before then).
+    counted_at: Option<std::time::Instant>,
 }
 
 impl DirInfo {
+    /// Whether the total is old enough to recount ([`RECOUNT_AFTER`]).
+    fn is_stale(&self) -> bool {
+        self.counted_at.is_none_or(|t| t.elapsed() > RECOUNT_AFTER)
+    }
+
     /// Whether this cache entry still describes the directory `e` read now: same
     /// inode (not replaced) and same mtime (no entry added, removed or renamed).
     fn matches(&self, e: &ScanEntry) -> bool {
@@ -1548,6 +1620,7 @@ impl<'a> Walker<'a> {
             }
         }
         if complete {
+            info.counted_at = Some(std::time::Instant::now());
             self.out.insert(dir.to_path_buf(), info);
         }
         (info, complete)
@@ -2053,6 +2126,21 @@ mod tests {
             assert_eq!(kind("home"), Some(EntryKind::Dir));
             assert!(scan.notes.disk_used.is_some_and(|u| u > 0));
         }
+    }
+
+    #[test]
+    fn walked_totals_go_stale_after_the_recount_age() {
+        let root = scratch("stale");
+        let cancelled = || false;
+        let (mounts, on) = fs(&root);
+        let info = Walker::new(&mounts, on, &cancelled).walk_root(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!info.is_stale(), "a fresh walk is current");
+        let old = std::time::Instant::now().checked_sub(RECOUNT_AFTER + std::time::Duration::from_secs(1));
+        if let Some(old) = old {
+            assert!(DirInfo { counted_at: Some(old), ..info }.is_stale());
+        }
+        assert!(DirInfo::default().is_stale(), "never counted is stale");
     }
 
     #[test]

@@ -425,7 +425,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       unreadable folders are missing). **Hard links count once within a cell** (a file linked into two
       cells is in both). A change to the mount table drops the size cache. Cached sizes are dropped for the
       directories an action or command wrote to, and checked against each directory's inode and mtime,
-      so a revisit after a change re-walks what changed.
+      so a revisit after a change re-walks what changed. A change deeper down, made outside Astrolabe
+      (a script emptying the trash), leaves those alone, so a **total older than five minutes is
+      recounted in the background** whenever its parent is framed: the old total shows at once,
+      marked `~`, the zoom plays, and the cell updates when the recount lands.
 
 **Phase 5 — Command surface** — see LOG for the design
 - [x] Layout skeleton (`console` feature, `mise run run-console`): fixed-height command region on

@@ -5,6 +5,33 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-22 — Old map totals recount in the background
+
+After `trash-purge` freed 202.8 GB, the running Astrolabe still showed home at its old size. The
+map reuses a cached folder total while the folder's own inode and mtime are unchanged. A deletion
+deep inside `~/.local/share/Trash` changes the trash folders, but not `~` or `~/.local`, so their
+totals looked valid. Astrolabe's own commands drop the totals of every folder above what they
+write; changes from outside had no such path, and only a restart cleared them. *Which layer gave:*
+the design. P7 already says a size that lies is worse than a slow one.
+
+Every walked total now records when it was counted. Framing a folder shows a cached child total
+older than five minutes at once, marked `~`, and recounts it on the worker thread; the cell
+updates when the recount lands. A quiet recount has no "Computing…" badge and waits for the zoom
+to finish before changing cells. A stale total of 0 is walked as missing, so what it left out
+isn't counted twice.
+
+The age limit is a trade-off. A full count of `/` reads the disk for about a minute, so recounting
+on every visit would keep the disk busy while moving around a big tree. Five minutes shows outside
+changes soon enough. Alternatives considered: watching every cached folder with inotify (up to
+260k watches) and fanotify on the whole filesystem (needs root).
+
+Checked on Broadway with the limit cut to five seconds. A 1 MB file was written two levels below
+the framed folder; `folder-b`'s mtime stayed the same. Reframing then showed 1.2 MB where it had
+shown 196 KB. With the five-minute limit, the same steps left the old total, so the check can fail.
+Test: `walked_totals_go_stale_after_the_recount_age`.
+
+---
+
 ## 2026-11-22 — Disk-usage rule: review fixes; the UI harness can't reach the desktop
 
 An independent review of the size rule found these, all fixed:
