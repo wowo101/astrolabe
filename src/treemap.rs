@@ -134,8 +134,6 @@ mod imp {
         /// (progressively refining) cells until it settles. Unlike a whole-pane
         /// message this doesn't replace the map — the cells keep growing beneath it.
         pub(super) computing: Cell<bool>,
-        /// Radius of the map's bottom corners (matches the window's rounding).
-        pub(super) corner_radius: Cell<f64>,
         /// Cached squarified layout for the current nodes at a given size — shared
         /// by drawing and hit-testing, recomputed only when nodes or size change.
         pub(super) layout_cache: RefCell<Option<(f64, f64, Layout)>>,
@@ -167,25 +165,9 @@ mod imp {
                 return;
             }
 
-            // Round the bottom corners to match the window (the map sits at the
-            // window's bottom edge). Clip the GSK content so cells/animation honour it.
-            // With the favourites rail (console feature) the rail owns the window's
-            // bottom-left, so the map only meets the window edge at the bottom-right —
-            // round just that corner; without the rail the map spans the full bottom.
-            let radius = self.corner_radius.get();
-            let clipped = radius > 0.0;
-            if clipped {
-                let r = radius as f32;
-                let bl = if cfg!(feature = "console") { 0.0 } else { r };
-                let rrect = gsk::RoundedRect::new(
-                    graphene::Rect::new(0.0, 0.0, w as f32, h as f32),
-                    graphene::Size::new(0.0, 0.0), // top-left
-                    graphene::Size::new(0.0, 0.0), // top-right
-                    graphene::Size::new(r, r),     // bottom-right
-                    graphene::Size::new(bl, bl),   // bottom-left
-                );
-                snapshot.push_rounded_clip(&rrect);
-            }
+            // Clip to the map's square bounds, so a zoom transition can't paint over
+            // the seam or the columns.
+            snapshot.push_clip(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
 
             let computing = self.computing.get();
             if let Some(a) = self.anim.borrow().as_ref() {
@@ -253,9 +235,7 @@ mod imp {
                 render_computing_badge(snapshot, w, h);
             }
 
-            if clipped {
-                snapshot.pop();
-            }
+            snapshot.pop();
         }
     }
 }
@@ -337,11 +317,6 @@ impl MapArea {
         if self.imp().computing.replace(on) != on {
             self.queue_draw();
         }
-    }
-
-    fn set_corner_radius(&self, radius: f64) {
-        self.imp().corner_radius.set(radius);
-        self.queue_draw();
     }
 
     /// Update hover; returns whether it changed (so the caller can notify).
@@ -444,7 +419,6 @@ impl Treemap {
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.add_css_class("treemap");
-        area.set_corner_radius(window_corner_radius());
 
         // Warm the render-to-texture pipeline at realize: the *first* render_texture
         // in the process pays a one-time ~80ms GPU/shader warmup, which would
@@ -1332,30 +1306,6 @@ fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
-}
-
-/// The window's corner radius for rounding the map's bottom corners: read niri's
-/// `geometry-corner-radius` if present, else 12px (GTK4/Adwaita isn't readily
-/// queryable, and 12 matches its default closely enough).
-fn window_corner_radius() -> f64 {
-    const FALLBACK: f64 = 12.0;
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|c| c.join("niri").join("config.kdl"));
-    let Some(path) = config else {
-        return FALLBACK;
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return FALLBACK;
-    };
-    // First `geometry-corner-radius <n> ...` wins (best-effort; rules can vary).
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix("geometry-corner-radius"))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .find_map(|tok| tok.parse::<f64>().ok())
-        .filter(|r| *r >= 0.0)
-        .unwrap_or(FALLBACK)
 }
 
 /// How long the refine loop waits between applying batches of walked children.

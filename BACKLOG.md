@@ -7,10 +7,9 @@ then system integration, clipboard/DnD interop, standard shortcuts, devices & tr
 properties & permissions, progress & cancel, and thumbnails.
 
 Deliberately dropped earlier (recorded in `LOG.md`): the collapsible JSON tree, graph navigation
-over symlinks/tags/relations, bookmarks, the slim/transient shell prompt, the 1px split-divider
-trim, kinetic-scroll speedup tuning, a dedicated "excellent highlighting" pass, the full-screen-TUI
-guard, and the embedded VTE terminal (removed 2026-11-19). Thumbnails, once dropped, are back in
-Phase 7.
+over symlinks/tags/relations, bookmarks, the slim/transient shell prompt, kinetic-scroll speedup
+tuning, a dedicated "excellent highlighting" pass, the full-screen-TUI guard, and the embedded VTE
+terminal (removed 2026-11-19). Thumbnails and the 1px divider pass, once dropped, are back.
 
 **Follow-ups noted 2026-11-22**
 - The sort order isn't remembered across sessions or shared between windows.

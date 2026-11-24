@@ -150,6 +150,7 @@ impl Console {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(TRANSCRIPT_HEIGHT)
+            .css_classes(["console-log"])
             .build();
         // The revealer animates the transcript in/out (the command line stays).
         let revealer = gtk::Revealer::builder()

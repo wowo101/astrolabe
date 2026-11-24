@@ -143,10 +143,8 @@
     background-color: alpha(currentColor, 0.08);
 }
 
-/* Search results pane: a striped list between the console and the browser. */
-.results-pane {
-    border-bottom: 1px solid alpha(currentColor, 0.18);
-}
+/* Search results pane: a list between the console and the browser. The split's
+   1px handle below it is its divider. */
 .results-header {
     padding: 2px 2px 2px 8px;
     background-color: alpha(currentColor, 0.06);
@@ -176,12 +174,14 @@
     background-color: alpha(currentColor, 0.15);
 }
 /* The action-bar icon buttons, one step smaller (matching the view toggles):
-   smaller symbolic icon + tighter padding, min-size released to fit. */
+   smaller symbolic icon + tighter padding, min-size released to fit. Adwaita sets
+   button labels bold; the sort button's label takes the UI font's own weight. */
 .action-bar button {
     min-height: 0;
     min-width: 0;
     padding: 4px;
     -gtk-icon-size: 14px;
+    font-weight: inherit;
 }
 /* The view toggles (history / treemap / show-hidden) — standard linked toggles,
    one step smaller than default header buttons: smaller symbolic icon and tighter
@@ -225,7 +225,6 @@ headerbar.main-header:backdrop {
 .favourites-bar {
     padding: 4px 3px;
     background-color: alpha(currentColor, 0.04);
-    border-top: 1px solid alpha(currentColor, 0.12);
     border-right: 1px solid alpha(currentColor, 0.12);
 }
 .favourites-bar button {
@@ -284,9 +283,16 @@ headerbar.main-header:backdrop {
     opacity: 1;
 }
 
-/* Chat-style command surface (console feature). */
+/* Chat-style command surface (console feature). Every divider in the window is
+   one 1px rule in 12 % ink, and each seam gets exactly one: the title bar draws
+   its own bottom line, so nothing under it adds a top border. Top to bottom the
+   console is the log (ruled off below, so its rule goes with it when hidden), the
+   path bar (ruled off below), and the command line (ruled off below). */
 .console {
-    border-bottom: 1px solid alpha(currentColor, 0.18);
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+.console-log {
+    border-bottom: 1px solid alpha(currentColor, 0.12);
 }
 .console-hint {
     padding: 8px;
@@ -297,7 +303,7 @@ headerbar.main-header:backdrop {
     padding: 4px 8px;
 }
 .console-bar {
-    border-top: 1px solid alpha(currentColor, 0.12);
+    border-bottom: 1px solid alpha(currentColor, 0.12);
     background-color: alpha(currentColor, 0.06);
 }
 /* The breadcrumb provides the bar content; the bar provides the chrome. */
@@ -379,7 +385,7 @@ headerbar.main-header:backdrop {
     border-bottom: 1px solid alpha(currentColor, 0.12);
 }
 
-/* Make the pane split dividers match the column separators (1px). */
+/* The pane split dividers match the column separators (1px). */
 paned.split > separator {
     min-width: 1px;
     min-height: 1px;
@@ -402,11 +408,11 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     box-shadow: none;
 }
 /* The always-visible seam bar above the map: the collapse toggle + the framed
-   directory's name & size. Carries the dividing chrome (ground + 1px rules). */
+   directory's name & size. The split's handle is the rule above it; it rules
+   itself off from the map below. */
 .treemap-seam {
     padding: 3px 6px;
     background-color: alpha(currentColor, 0.06);
-    border-top: 1px solid alpha(currentColor, 0.12);
     border-bottom: 1px solid alpha(currentColor, 0.12);
     font-size: 0.9em;
 }

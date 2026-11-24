@@ -5,6 +5,34 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-24 — One-pixel dividers, path rule, lighter sort label, square map corner
+
+Four refinements Wolfgang asked for.
+
+**Dividers.** Measured on Broadway, light scheme, scale 1. Two seams were 2 px. Under the title bar,
+libadwaita's own bottom line sat on top of the path bar's top border (and of the rail's). Above
+the map, the split's handle sat on top of the seam bar's top border. The search results split
+also used GTK's default handle, under the results pane's own border. Each seam now gets one rule,
+and the title bar's line is the only one at the top. The log's rule moved to its own bottom edge,
+so it hides with the log. The results split takes the same 1 px handle as the map split. The 18 %
+rules under the console and the results became 12 %, like the rest. After the change every
+divider on the window scanned 1 px.
+
+**Path and console.** The path bar now has a rule below it, between the path and the command line.
+
+**Sort label.** Adwaita draws button labels bold. The action bar's buttons now inherit the UI
+font's weight, so "Name ↑" sits in the same weight as the rest of the window. Only the sort button
+has a label there; the sort popover's direction pair keeps Adwaita's bold.
+
+**Map corner.** The map rounded its bottom-right corner to niri's first `geometry-corner-radius`
+(12). niri now squares tiled windows and rounds floating ones itself, so the map's corner stuck
+out. The map now clips to its square bounds, which still keeps a zoom inside it, and the niri
+config reader is gone.
+
+`DESIGN.md` is unchanged: no principle moved.
+
+---
+
 ## 2026-11-24 — Folder icons, map hues, CI, no held-set label
 
 **Row alignment.** A niri window screenshot at scale 1.5 gave the numbers. In the selected row the

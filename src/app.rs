@@ -2498,6 +2498,7 @@ impl SimpleComponent for App {
         if let Some(main) = widgets.outer.last_child() {
             widgets.outer.remove(&main);
             let split = gtk::Paned::new(gtk::Orientation::Vertical);
+            split.add_css_class("split");
             split.set_vexpand(true);
             split.set_wide_handle(false);
             split.set_resize_start_child(false);

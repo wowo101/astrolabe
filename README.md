@@ -330,7 +330,9 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
 
 **Phase 2 — Seam bar & split**
 - [x] Resizable vertical splits (`gtk::Paned`) with a 1px divider matching the column
-      separators; list padding (horizontal inset + top).
+      separators; list padding (horizontal inset + top). **Every divider is one 1px rule in 12 %
+      ink**, one per seam: under the title bar (its own line), below the log, the path bar, the
+      command line, the results and the rail, between columns, and above and below the map's seam bar.
 - [x] Breadcrumb path bar at the console/columns seam: clickable segments built from `NavState`,
       so it updates from clicks / `hjkl` / console `cd`; clicking a crumb navigates. (Below the
       columns without the console.) Each segment shows its **full path** as a tooltip and **copies
@@ -340,9 +342,8 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
 **Phase 3 — Polish & feel**
 - [x] **Ownership / sudo awareness**: items the current user can't write show a **padlock** in the
       browser (via gio `access::can-write`) — a heads-up that operations will need elevated rights.
-- [x] The map's **bottom corner(s) are rounded** to match the window (radius from niri's
-      `geometry-corner-radius`, else 12px) — only the bottom-right when the favourites rail is present
-      (it owns the window's bottom-left), both bottom corners without it.
+- [x] The map's corners are **square**; the window's own rounding, if any, comes from the
+      compositor or libadwaita.
 - [x] **`libadwaita` theming**: a proper `adw::Application` foundation (`adw::init` + the Adwaita
       base stylesheet, so the named colours `styles.css` already uses — `@view_bg_color`,
       `@accent_*` — resolve and the system **accent** flows in). The colour scheme **follows the
@@ -354,8 +355,8 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
 (Structural preview — rendered Markdown — and image **pinch-to-zoom** shipped under Phase 1's
 preview bullet. The **icon-theme** half of the once-dropped "thumbnails/icon-theme" item is now
 **back** — file MIME icons resolve against a fuller theme (see `src/util.rs`) — and **thumbnails**
-are back too (Phase 7); other once-listed polish — a dedicated "excellent highlighting" pass, the 1px-hairline
-divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
+are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-listed polish — a dedicated
+"excellent highlighting" pass, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 **Phase 4 — "insightful" features**
 - [x] **Search** shipped as the Phase-6 search→results view. The rest of "beyond trees" —
@@ -490,7 +491,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
       **dimmed at rest, brightening on hover** (matching the favourites rail). The bar ends with the
-      view section (after a separator): a **sort** menu whose button shows the current key and direction (see Phase 1) and the
+      view section (after a separator): a **sort** menu whose button shows the current key and direction (see Phase 1), in the UI font's
+      own weight where Adwaita would make it bold, and the
       **show-hidden** eye toggle. The **log show/hide** lives on the console's
       **`❯` prompt** (an expand/collapse arrow, ▸ closed / ▲ open), and the **map show/hide** lives in
       the map's seam bar (▸ closed / ▼ open) — so the header carries no view toggles.
