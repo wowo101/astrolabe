@@ -375,7 +375,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
       cell layer is cached as a render node, so hover repaints only the one cell — no lag on large
       directories). Each cell starts from a hue derived from its name; a cell that would match a
-      larger neighbour's hue turns away from it, so touching cells always differ by at least 40°.
+      larger neighbour's hue turns away from it, so touching cells differ by at least 40° wherever
+      16 turns of the colour wheel allow (cells 2 px or less across keep their name's hue).
 - [x] **Cell labels carry name, size, and (for a folder) its direct contents** — drawn right on the
       segment (size, then `· N files · M folders`, each shown only when non-zero) when the cell is tall
       enough, so a GB-sized folder of subdirectories reads "… · 12 folders" rather than "0 files". The

@@ -22,8 +22,11 @@ starting point. The layout gives cells out largest first, and a cell whose hue s
 a touching, larger cell turns by the golden angle until it clears all of them (or as far as 16
 turns allow). The hues are part of the layout, so the zoom textures and the settled map agree. A
 resize can change which cells touch, and with it a small cell's colour. Neighbours are found
-through a 32 px bucket grid: comparing every pair took 0.84 s for 20,000 cells, the grid 24 ms
-(release build). Test: `touching_cells_get_different_hues`, which fails with the spreading
+through a 32 px bucket grid, and cells 2 px or less across (border only) are left out. Release
+build, 20,000 cells: comparing every pair took 0.84 s; the grid alone took 24 ms with even sizes
+but 0.90 s with sizes falling as 1/i², where the tiny cells pile into a few buckets; leaving the
+tiny cells out brings that to 6 ms, and the even case to 20 ms.
+Test: `touching_cells_get_different_hues`, which fails with the spreading
 switched off.
 
 **CI.** Every push since at least 2026-11-22 failed CI on two trash tests. Locally they never ran:

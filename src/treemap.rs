@@ -79,8 +79,6 @@ struct Rect {
     h: f64,
 }
 
-/// A squarified layout: each node's index paired with its rect. Shared (Rc) so
-/// drawing and hit-testing reuse one computation.
 /// One laid-out cell: the node it shows, where, and its hue (see [`spread_hues`]).
 #[derive(Clone, Copy)]
 struct Tile {
@@ -89,6 +87,8 @@ struct Tile {
     hue: f64,
 }
 
+/// A squarified layout, one [`Tile`] per node. Shared (Rc) so drawing and
+/// hit-testing reuse one computation.
 type Layout = Rc<Vec<Tile>>;
 
 impl Rect {
@@ -1869,13 +1869,17 @@ const MIN_HUE_GAP: f64 = 40.0;
 /// colour and the smaller cells around it give way. A clashing hue is turned by
 /// the golden angle until it clears every neighbour by [`MIN_HUE_GAP`]; if no turn
 /// does, the one that clears them most wins. Deterministic for a given layout, so
-/// the zoom textures and the settled map agree.
+/// the zoom textures and the settled map agree. Cells 2 px or less across show only
+/// their border, so they keep their name's hue and stay out of the lookup: a folder
+/// of a few big files and 20,000 tiny ones would otherwise pile the tiny cells into
+/// a few buckets and compare them all with each other (0.9 s).
 fn spread_hues(tiles: &mut [Tile]) {
     const GOLDEN_ANGLE: f64 = 137.507_764;
     // Neighbours are found through a coarse grid of buckets, each listing the
     // tiles that reach into it, so a big folder's thousands of cells each check
     // only the few around them.
     const BUCKET: f64 = 32.0;
+    const TINY: f64 = 2.0;
     let Some(first) = tiles.first() else { return };
     let (x0, y0) = tiles.iter().fold((first.rect.x, first.rect.y), |(x, y), t| {
         (x.min(t.rect.x), y.min(t.rect.y))
@@ -1890,6 +1894,9 @@ fn spread_hues(tiles: &mut [Tile]) {
     let mut grid: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for k in 0..tiles.len() {
         let rect = tiles[k].rect;
+        if rect.w <= TINY || rect.h <= TINY {
+            continue;
+        }
         let (cols, rows) = span(rect);
         let mut near: Vec<f64> = Vec::new();
         for c in cols.clone() {
