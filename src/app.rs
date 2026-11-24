@@ -154,6 +154,10 @@ pub struct App {
     /// location can be highlighted (without rebuilding the rail on every nav).
     #[cfg(feature = "console")]
     favourite_buttons: RefCell<Vec<(PathBuf, gtk::Button)>>,
+    /// Move-pastes of a held cut still running; while any is, other actions
+    /// don't end the cut, so a failed move still keeps the set.
+    #[cfg(feature = "console")]
+    cut_pastes: Cell<u32>,
     /// The rail's "+" at its foot, where the icon picker opens.
     #[cfg(feature = "console")]
     favourite_add: RefCell<Option<gtk::Button>>,
@@ -509,6 +513,8 @@ pub enum AppMsg {
         success: bool,
         commit: Option<UndoCommit>,
         release_clipboard: bool,
+        /// A file action from the app: its success ends a pending cut.
+        ends_cut: bool,
     },
     /// Search run `run` finished. `stdout` is parsed into the results pane (titled
     /// `query`, paths resolved against `base`); `stderr` (errors) goes to the
@@ -1983,6 +1989,7 @@ impl SimpleComponent for App {
 
                 #[name = "header_bar"]
                 adw::HeaderBar {
+                    add_css_class: "main-header",
                     // Linked toggle buttons are the conventional header-bar pattern
                     // for a few related view options (GNOME HIG). Ordered to mirror
                     // the window top→bottom (console, treemap) then the content
@@ -2236,6 +2243,8 @@ impl SimpleComponent for App {
             favourite_buttons: RefCell::new(Vec::new()),
             #[cfg(feature = "console")]
             favourite_add: RefCell::new(None),
+            #[cfg(feature = "console")]
+            cut_pastes: Cell::new(0),
             #[cfg(feature = "console")]
             favourites_watch: None,
             columns_hadj: None,
@@ -3615,12 +3624,11 @@ impl SimpleComponent for App {
                 if reveal {
                     self.console.record_history(&cmd);
                 }
-                // A file action from the GUI (rename, trash, new folder, a drop,
-                // undo …) ends a pending cut; the paste of that cut releases it
-                // itself once the move lands. Typed commands and scripts leave it.
-                if !reveal && !release_clipboard && script.is_none() {
-                    self.cancel_cut();
-                }
+                // A file action from the app (rename, trash, new folder, a drop,
+                // undo …) ends a pending cut once it succeeds (see `CommandDone`).
+                // The paste of the cut releases it itself; typed commands and
+                // scripts leave it.
+                let ends_cut = !reveal && !release_clipboard && script.is_none();
                 // A cwd that vanished underneath us (deleted from outside) would make
                 // the spawn fail; collapse to what still exists first.
                 if self.nav.deepest().is_some_and(|d| !d.is_dir()) {
@@ -3658,6 +3666,9 @@ impl SimpleComponent for App {
 
                 let run_id = self.next_run.get();
                 self.next_run.set(run_id + 1);
+                if release_clipboard {
+                    self.cut_pastes.set(self.cut_pastes.get() + 1);
+                }
                 // An elevated command's processes run as root, out of our reach, so it
                 // gets no stop button.
                 let stoppable = !cmd.starts_with("pkexec ");
@@ -3745,6 +3756,7 @@ impl SimpleComponent for App {
                             success: false,
                             commit,
                             release_clipboard,
+                            ends_cut,
                         });
                         return;
                     }
@@ -3819,6 +3831,7 @@ impl SimpleComponent for App {
                             success,
                             commit,
                             release_clipboard,
+                            ends_cut,
                         });
                     });
                 }
@@ -3859,6 +3872,7 @@ impl SimpleComponent for App {
                 success,
                 commit,
                 release_clipboard,
+                ends_cut,
             } => {
                 self.running.borrow_mut().remove(&run);
                 self.command_finished();
@@ -3887,8 +3901,15 @@ impl SimpleComponent for App {
                 self.prune_missing();
                 self.prune_selection_set(&sender);
                 // A move-paste releases its held set only once the move succeeded.
+                // Another file action that succeeded ends a pending cut, unless a
+                // paste of it is still moving (a failed move keeps the set).
+                if release_clipboard {
+                    self.cut_pastes.set(self.cut_pastes.get().saturating_sub(1));
+                }
                 if release_clipboard && success {
                     self.clear_clipboard(true);
+                } else if ends_cut && success && self.cut_pastes.get() == 0 {
+                    self.cancel_cut();
                 }
                 // Record the result on the undo/redo stacks. An entry moves between
                 // stacks only when its command succeeded; on failure it returns to the
@@ -4178,7 +4199,6 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     directions.add_css_class("linked");
     directions.add_css_class("sort-direction");
     directions.set_homogeneous(true);
-    directions.set_hexpand(true);
     directions.set_margin_top(4);
     directions.append(&ascending);
     directions.append(&descending);
@@ -4188,6 +4208,9 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
             let (up, down) = m.key.direction_labels();
             faces[0].set_visible_child_name(up);
             faces[1].set_visible_child_name(down);
+            // A custom child gives the toggle no text of its own to be read out.
+            ascending.update_property(&[gtk::accessible::Property::Label(up)]);
+            descending.update_property(&[gtk::accessible::Property::Label(down)]);
             descending.set_active(m.descending);
             ascending.set_active(!m.descending);
         }

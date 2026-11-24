@@ -539,8 +539,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       still running holds its target names, so a quick second paste picks "(copy 2)" or asks.
       Actions refuse names that aren't valid UTF-8 (the command form can't carry them yet). **Cut greys
       out the held rows** (icon and name; a selected one keeps its selection bar) until the paste,
-      **Esc**, or **another file action** from the app (rename, trash, new folder, a drop, undo …)
-      ends the cut. Typed commands and scripts leave it.
+      **Esc**, or a successful **other file action** from the app (rename, trash, new folder, a
+      drop, undo, a permission change …) ends the cut. Typed commands and scripts leave it.
 - [x] **Each command owns its output block**, placed under its own `❯` line: output from a
       command still running lands there even after you navigate elsewhere, and concurrent commands
       don't mix. A running command shows a **stop** button, which ends every process it started

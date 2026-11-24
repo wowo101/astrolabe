@@ -51,8 +51,9 @@
     opacity: 0.6;
 }
 
-/* Hidden (dot)files are dimmed when shown. */
-.hidden {
+/* Hidden (dot)files are dimmed when shown. Like cut rows below, the contents
+   dim, so a selected one keeps its full selection bar. */
+.column listview .hidden > * {
     opacity: 0.6;
 }
 
@@ -68,7 +69,7 @@
 .column listview .symlink {
     font-style: italic;
 }
-.column listview .broken-symlink {
+.column listview .broken-symlink > * {
     opacity: 0.55;
 }
 
@@ -199,11 +200,12 @@
     background-color: alpha(currentColor, 0.12);
 }
 
-/* The title bar shares the favourites rail's ground (the rule below), so the
-   frame round the content is one shade in light and dark. Adwaita's own header
-   colour is white in light mode. */
-headerbar,
-headerbar:backdrop {
+/* The main window's title bar shares the favourites rail's ground (the rule
+   below), so the frame round the content is one shade in light and dark.
+   Adwaita's own header colour is white in light mode. Dialog headers (Properties)
+   stay transparent over their dialog. */
+headerbar.main-header,
+headerbar.main-header:backdrop {
     background-color: @window_bg_color;
     background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
 }

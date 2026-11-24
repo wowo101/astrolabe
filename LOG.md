@@ -10,16 +10,20 @@ current state; this file holds the reasoning, alternatives, and research that pr
 Four points from use.
 
 **Title bar.** In light mode Adwaita draws the header white (#ffffff), while the rail beside it
-is the window ground plus 4 % ink (#f2f2f3). The header now uses the rail's rule. In dark mode
+is the window ground plus 4 % ink (#f2f2f3). The main window's header now uses the rail's rule.
+The rule carries a class: a bare `headerbar` selector, at application priority, also painted the
+Properties dialog's header, which libadwaita leaves transparent. In dark mode
 the two were already close (#2e2e32 against #2c2c30); both are now #2b2b2f. Measured on
 Broadway in both schemes.
 
 **Cut.** Cut dimming already worked, but it set the opacity of the whole row. The row you cut is
 usually still selected, so the blue bar turned pale and the row didn't look greyed out. The
-opacity now sits on the row's contents, so the bar stays solid. Wolfgang also asked that another
-action cancel a cut. Any file action the app issues now ends it: rename, trash, delete, new folder,
-compress, extract, a drop, undo, redo. A move-paste of the cut is the exception; it releases the
-cut itself once the move lands. Navigation and selection keep the cut, because that is how you
+opacity now sits on the row's contents, so the bar stays solid; hidden files and broken links got
+the same treatment. Wolfgang also asked that another action cancel a cut. Any file action the app
+issues now ends it once it succeeds: rename, trash, delete, new folder, compress, extract, a drop,
+undo, redo, a permission change in Properties, Restore, Empty Trash. A failed or polkit-cancelled
+action leaves the cut. A move-paste of the cut releases it itself once the move lands; while one is
+running, nothing else ends the cut, so a failed move still keeps the set. Navigation and selection keep the cut, because that is how you
 reach the destination. Typed commands and scripts also keep it: most typed commands (`ls`) change
 nothing. *Which layer gave:* the design; DESIGN.md gains "a cut is half of one gesture". Checked
 on Broadway: after Ctrl+X the held-set label showed (82 dark pixels in its area); after Ctrl+Shift+N

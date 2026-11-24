@@ -346,10 +346,11 @@ stderr to the log and leaves the results pane alone. So neither pane pops up emp
 navigate keeps the *destination* in the same currency as everything else — the current directory
 (P4) — instead of a modal folder picker. Paste targets the deepest dir (or, from a right-click menu,
 the right-clicked column's dir); a move clears the held set **only once it succeeds**, a copy keeps
-it. The held set has a **single source of truth** (`hold_clipboard`/`clear_clipboard`), so the
+it. The held set has a **single source of truth** (`set_held`/`drop_held`), so the
 derived "is something held" flag and the cut dimming can't drift. **A cut is half of one gesture**:
-any other file action from the app (rename, trash, new folder, a drop, undo) ends it, so a cut left
-behind can't turn a later paste into a move nobody meant. Navigating and selecting keep it, since
+any other file action from the app (rename, trash, new folder, a drop, undo) ends it once that
+action succeeds, so a cut left behind can't turn a later paste into a move nobody meant. While a
+paste of the cut is still moving, nothing else ends it, so a failed move keeps the set. Navigating and selecting keep it, since
 that is how you reach the destination; typed commands and scripts keep it too. **Drag & drop is the
 direct-manipulation twin** — drop to move, hold **Ctrl** to copy (GDK's native copy modifier, so the
 cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it). **A drag reaches a deep
