@@ -69,8 +69,8 @@ shortcuts — click one to **jump there**, right-click to remove. Icons are dimm
 (it's chrome) and brighten on hover; the favourite **whose folder you're currently in** is
 shown full-strength with an accent (exact match, not an ancestor). It starts with **Home** and
 **Trash**, is grown by the rail's bottom **"+"** (favourite the current folder) or **"Add to
-Favourites"** (a directory's right-click menu) — both open an **icon picker** drawn from the app's
-own symbolic icon set — and **persists** across sessions (tab-separated lines under the XDG config
+Favourites"** (a directory's right-click menu) — both open an **icon picker** beside the "+", drawn
+from the app's own symbolic icon set — and **persists** across sessions (tab-separated lines under the XDG config
 dir). Clicking a favourite reveals the **destination** (the deepest column, with its near-context
 filling leftward); a favourite is just a saved jump target in the one tree. Below the favourites, a
 **device section** lists removable drives, phones and network mounts from GIO's volume monitor (the
@@ -136,7 +136,7 @@ In the columns (GNOME Files' keys where they exist):
 | Space | quick-look (Sushi) |
 | `/` | find in the focused column (↓ or Ctrl+G next match, Enter/Esc close) |
 | Ctrl+A | select all in the column |
-| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (Esc cancels a cut) |
+| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (Esc or another file action cancels a cut) |
 | F2 | rename |
 | Alt+Enter | properties |
 | Delete, Ctrl+Backspace | move to Trash |
@@ -292,7 +292,9 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       bar names the current order on its face (“Size ↓”: the key, ↑ ascending, ↓ descending) and orders every column by **Name** (default), **Type** (extension), **Date modified**, **Date
       created** or **Size**, each ascending or descending: a popover of key radios over a two-button
       direction row labelled for the key (A–Z / Z–A, Oldest / Newest first, Smallest / Largest
-      first), the chosen half tinted with the accent. Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
+      first), the chosen half tinted with the accent. The popover keeps one size whichever key is
+      chosen (each direction button is as wide as its longest label), and the direction row spans
+      its full width. Choosing a key starts it in its natural direction (names A–Z, dates newest first, sizes
       largest first). Folders always come first, sorted among themselves by the same key; the name
       breaks ties. Date created reads the file's birth time and falls back to the modification time
       where the filesystem keeps none (`/proc`, some network mounts). Selection
@@ -476,7 +478,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 
 **Phase 6 — Acting on objects**
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
-      continuous with the title bar — it governs everything below, starting with navigation).
+      continuous with the title bar — it governs everything below, starting with navigation). The
+      title bar shares the favourites rail's ground, in light and dark.
       `back forward │ undo redo │ sort show-hidden`, then the held-set label ("Copy 3") while a set is
       held. File actions have no buttons: they live on their keys and in the context menu. Its icon
       buttons are one step smaller than default header buttons. Back/forward
@@ -534,8 +537,10 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       into its own folder duplicates** it as "name (copy).ext"; an item is never copied into itself.
       Two items with the same name can't be dropped into one folder (refused), and a copy or move
       still running holds its target names, so a quick second paste picks "(copy 2)" or asks.
-      Actions refuse names that aren't valid UTF-8 (the command form can't carry them yet). **Cut dims the held rows** until
-      paste or **Esc** (cancel).
+      Actions refuse names that aren't valid UTF-8 (the command form can't carry them yet). **Cut greys
+      out the held rows** (icon and name; a selected one keeps its selection bar) until the paste,
+      **Esc**, or **another file action** from the app (rename, trash, new folder, a drop, undo …)
+      ends the cut. Typed commands and scripts leave it.
 - [x] **Each command owns its output block**, placed under its own `❯` line: output from a
       command still running lands there even after you navigate elsewhere, and concurrent commands
       don't mix. A running command shows a **stop** button, which ends every process it started

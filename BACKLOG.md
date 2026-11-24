@@ -23,7 +23,11 @@ Phase 7.
 - Files menu items left out for now: Move to… / Copy to…, Create Link, Paste as Link, Open in New
   Window, Open With… for a folder.
 - Check on Wayland what Broadway couldn't show: dragging the preview column's handle, re-sorting a
-  column live, and the Trash folder's menus.
+  column live (choosing a sort key crashes `gtk4-broadwayd` 4.24.1 in `append_node_ops`, on the
+  2026-11-22 build too), the Trash folder's menus, and the icon picker sliding up to stay on screen.
+- Rows at display scale 1.5: text and the folder arrow look slightly too high against the icon and
+  the highlight. At scale 1 on Broadway the icon, the arrow and the capitals are centred in the
+  highlight to within half a pixel. Measure on the real display before changing anything.
 
 **Follow-ups noted 2026-11-20**
 - Windows opened from a terminal by a second launch run with the *first* instance's environment

@@ -56,8 +56,10 @@
     opacity: 0.6;
 }
 
-/* Rows held for a move (cut) are dimmed until paste or cancel. */
-.column listview .cut {
+/* Rows held for a move (cut) are greyed out until the paste, Escape or another
+   file action ends the cut. The row's contents dim, not the row, so a cut row that
+   is still selected keeps its full selection bar under greyed-out text. */
+.column listview .cut > * {
     opacity: 0.4;
 }
 
@@ -195,6 +197,15 @@
 .view-toggles > button:checked {
     opacity: 1;
     background-color: alpha(currentColor, 0.12);
+}
+
+/* The title bar shares the favourites rail's ground (the rule below), so the
+   frame round the content is one shade in light and dark. Adwaita's own header
+   colour is white in light mode. */
+headerbar,
+headerbar:backdrop {
+    background-color: @window_bg_color;
+    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
 }
 
 /* Favourites rail: a slim, full-height icon-only sidebar left of the content,

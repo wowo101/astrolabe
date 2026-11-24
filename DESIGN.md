@@ -326,7 +326,7 @@ open just by running (it would startle and, on a silent success, add nothing); t
 *output*. A successful trash/cp/mv — or any command that prints nothing — stays closed; a command
 that prints (typically an error) gently slides the log in. This holds for typed commands too: typing
 alone doesn't open the log. The transcript itself **grows to fit its output and then scrolls** (it
-starts at the first line's height, not a fixed block). (A *cut* dims its held rows until paste or
+starts at the first line's height, not a fixed block). (A *cut* greys out its held rows until paste or
 cancel, so the pending move is visible where it will happen.)
 
 **Recording is separate from revealing.** Every command is *recorded* in its directory's log as it
@@ -347,7 +347,10 @@ navigate keeps the *destination* in the same currency as everything else — the
 (P4) — instead of a modal folder picker. Paste targets the deepest dir (or, from a right-click menu,
 the right-clicked column's dir); a move clears the held set **only once it succeeds**, a copy keeps
 it. The held set has a **single source of truth** (`hold_clipboard`/`clear_clipboard`), so the
-derived "is something held" flag and the cut dimming can't drift. **Drag & drop is the
+derived "is something held" flag and the cut dimming can't drift. **A cut is half of one gesture**:
+any other file action from the app (rename, trash, new folder, a drop, undo) ends it, so a cut left
+behind can't turn a later paste into a move nobody meant. Navigating and selecting keep it, since
+that is how you reach the destination; typed commands and scripts keep it too. **Drag & drop is the
 direct-manipulation twin** — drop to move, hold **Ctrl** to copy (GDK's native copy modifier, so the
 cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it). **A drag reaches a deep
 target by navigating, not by a special mode:** dwelling on a folder mid-drag **springs it open** as the

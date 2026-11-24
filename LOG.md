@@ -5,6 +5,50 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-24 — Title bar, cut, favourites picker, sort popover
+
+Four points from use.
+
+**Title bar.** In light mode Adwaita draws the header white (#ffffff), while the rail beside it
+is the window ground plus 4 % ink (#f2f2f3). The header now uses the rail's rule. In dark mode
+the two were already close (#2e2e32 against #2c2c30); both are now #2b2b2f. Measured on
+Broadway in both schemes.
+
+**Cut.** Cut dimming already worked, but it set the opacity of the whole row. The row you cut is
+usually still selected, so the blue bar turned pale and the row didn't look greyed out. The
+opacity now sits on the row's contents, so the bar stays solid. Wolfgang also asked that another
+action cancel a cut. Any file action the app issues now ends it: rename, trash, delete, new folder,
+compress, extract, a drop, undo, redo. A move-paste of the cut is the exception; it releases the
+cut itself once the move lands. Navigation and selection keep the cut, because that is how you
+reach the destination. Typed commands and scripts also keep it: most typed commands (`ls`) change
+nothing. *Which layer gave:* the design; DESIGN.md gains "a cut is half of one gesture". Checked
+on Broadway: after Ctrl+X the held-set label showed (82 dark pixels in its area); after Ctrl+Shift+N
+it was gone (0) and the row was no longer dimmed.
+
+**Favourites.** On Wolfgang's display the icon picker never appeared, so no favourite could be
+added; `~/.config/astrolabe/favourites` had never been written. The picker pointed at the whole
+rail, which runs the full height of the window, and opened below it. GTK lets a popover below or
+above its anchor only flip vertically and slide sideways (`gtkpopover.c`, `create_popup_layout`:
+`FLIP_Y | SLIDE_X` for top and bottom, `FLIP_X | SLIDE_Y` for left and right). niri keeps window
+popups within the window's width and the output's height. Below a full-height window there is no
+room, and none above either, so the picker landed off-screen. Broadway doesn't constrain popups:
+there it opened past the window's bottom edge, and adding worked from both "+" and the context
+menu. The picker now opens to the right of the "+", where it may slide up to stay on screen.
+Not yet seen on niri itself.
+
+**Sort popover.** Its width followed the direction labels, so it changed with the key (191 px for
+Name). Each direction button now holds a stack of every label that side can show, which measures
+as the widest, so the popover's width no longer depends on the key; the pair spans it. Measured at
+270 px with Name chosen. Choosing another key crashes `gtk4-broadwayd`, with the old build too, so
+the other keys were not measured.
+
+**Not done: row alignment.** Wolfgang sees text and the folder arrow slightly too high at display
+scale 1.5. At scale 1 on Broadway, the icon (centre 172), the arrow (171.5) and the capitals
+(171.5) all sit in the highlight's centre (171.5). A window screenshot would have replaced a
+pending cut on his clipboard, so it waits.
+
+---
+
 ## 2026-11-22 — Old map totals recount in the background
 
 After `trash-purge` freed 202.8 GB, the running Astrolabe still showed home at its old size. The

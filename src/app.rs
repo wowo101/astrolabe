@@ -154,6 +154,9 @@ pub struct App {
     /// location can be highlighted (without rebuilding the rail on every nav).
     #[cfg(feature = "console")]
     favourite_buttons: RefCell<Vec<(PathBuf, gtk::Button)>>,
+    /// The rail's "+" at its foot, where the icon picker opens.
+    #[cfg(feature = "console")]
+    favourite_add: RefCell<Option<gtk::Button>>,
     /// Watches the favourites file, which every window shares; `None` if it can't.
     #[cfg(feature = "console")]
     favourites_watch: Option<gio::FileMonitor>,
@@ -1480,6 +1483,14 @@ impl App {
         self.update_action_bar();
     }
 
+    /// End a pending cut; a held copy stays, to be pasted again.
+    #[cfg(feature = "console")]
+    fn cancel_cut(&self) {
+        if self.clip_mode.get() == ClipMode::Move && !self.clipboard.borrow().is_empty() {
+            self.clear_clipboard(false);
+        }
+    }
+
     /// Release the held set (paste-success or cancel) — the single clear path. Our
     /// own claim on the system clipboard goes with it, so a cancelled cut is no
     /// longer offered as a cut. `moved` (a cut's move succeeded) also empties
@@ -1716,6 +1727,7 @@ impl App {
             });
         }
         bar.append(&add);
+        *self.favourite_add.borrow_mut() = Some(add);
 
         self.refresh_favourites_active();
     }
@@ -1736,13 +1748,18 @@ impl App {
     }
 
     /// Open the icon picker for a pending favourite at `path`: a popover grid of our
-    /// symbolic icons; choosing one commits the favourite (`FavouriteChosen`).
+    /// symbolic icons; choosing one commits the favourite (`FavouriteChosen`). It
+    /// opens to the right of the rail's "+", where the new favourite will appear. A
+    /// popover beside its anchor may slide up to stay on screen; one below or above
+    /// may only flip (GTK's anchor hints), so pointing below the full-height rail
+    /// put it off-screen.
     #[cfg(feature = "console")]
     fn open_icon_picker(&self, path: PathBuf, sender: &ComponentSender<Self>) {
-        let Some(bar) = &self.favourites_bar else {
+        let Some(add) = self.favourite_add.borrow().clone() else {
             return;
         };
         let pop = gtk::Popover::new();
+        pop.set_position(gtk::PositionType::Right);
         pop.add_css_class("icon-picker");
         let grid = gtk::FlowBox::new();
         grid.set_selection_mode(gtk::SelectionMode::None);
@@ -1769,7 +1786,7 @@ impl App {
         }
         pop.set_child(Some(&grid));
         pop.connect_closed(|p| p.unparent());
-        pop.set_parent(bar);
+        pop.set_parent(&add);
         pop.popup();
     }
 
@@ -2217,6 +2234,8 @@ impl SimpleComponent for App {
             favourites_bar: None,
             #[cfg(feature = "console")]
             favourite_buttons: RefCell::new(Vec::new()),
+            #[cfg(feature = "console")]
+            favourite_add: RefCell::new(None),
             #[cfg(feature = "console")]
             favourites_watch: None,
             columns_hadj: None,
@@ -3596,6 +3615,12 @@ impl SimpleComponent for App {
                 if reveal {
                     self.console.record_history(&cmd);
                 }
+                // A file action from the GUI (rename, trash, new folder, a drop,
+                // undo …) ends a pending cut; the paste of that cut releases it
+                // itself once the move lands. Typed commands and scripts leave it.
+                if !reveal && !release_clipboard && script.is_none() {
+                    self.cancel_cut();
+                }
                 // A cwd that vanished underneath us (deleted from outside) would make
                 // the spawn fail; collapse to what still exists first.
                 if self.nav.deepest().is_some_and(|d| !d.is_dir()) {
@@ -4106,7 +4131,9 @@ fn script_invocation(
 /// (A–Z / Z–A, Oldest / Newest first, Smallest / Largest first). Choosing a key
 /// starts it in its natural direction; either change re-sorts every column, and
 /// the popover stays open so key and direction can be set in one visit. The
-/// button itself shows the current key and direction.
+/// popover keeps one size whichever key is chosen: each direction button is sized
+/// for its widest label, and the pair spans the popover's full width. The button
+/// itself shows the current key and direction.
 #[cfg(feature = "console")]
 fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::MenuButton {
     use crate::column::SortKey;
@@ -4128,14 +4155,30 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
     let mode = Rc::new(Cell::new(initial));
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
 
-    // The direction pair; its labels follow the key.
+    // The direction pair; its labels follow the key. Each face is a stack of every
+    // label that side can show, so it measures as the widest of them and the
+    // popover doesn't resize when the key changes.
     let ascending = gtk::ToggleButton::new();
     let descending = gtk::ToggleButton::new();
     descending.set_group(Some(&ascending));
+    let faces: [gtk::Stack; 2] = std::array::from_fn(|side| {
+        let face = gtk::Stack::new();
+        for key in SortKey::ALL {
+            let (up, down) = key.direction_labels();
+            let text = if side == 0 { up } else { down };
+            if face.child_by_name(text).is_none() {
+                face.add_named(&gtk::Label::new(Some(text)), Some(text));
+            }
+        }
+        face
+    });
+    ascending.set_child(Some(&faces[0]));
+    descending.set_child(Some(&faces[1]));
     let directions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     directions.add_css_class("linked");
     directions.add_css_class("sort-direction");
     directions.set_homogeneous(true);
+    directions.set_hexpand(true);
     directions.set_margin_top(4);
     directions.append(&ascending);
     directions.append(&descending);
@@ -4143,8 +4186,8 @@ fn sort_menu_button(input: relm4::Sender<AppMsg>, initial: SortMode) -> gtk::Men
         let (ascending, descending) = (ascending.clone(), descending.clone());
         move |m: SortMode| {
             let (up, down) = m.key.direction_labels();
-            ascending.set_label(up);
-            descending.set_label(down);
+            faces[0].set_visible_child_name(up);
+            faces[1].set_visible_child_name(down);
             descending.set_active(m.descending);
             ascending.set_active(!m.descending);
         }
