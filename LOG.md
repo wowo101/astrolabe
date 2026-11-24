@@ -5,6 +5,41 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-24 — Folder icons, map hues, CI, no held-set label
+
+**Row alignment.** A niri window screenshot at scale 1.5 gave the numbers. In the selected row the
+highlight's centre is at device row 412.5, the name's capitals 412.5, the arrow and padlock 412.
+The layout was centred to half a device pixel. The folder icon's body sits under its tab, low in
+its 16 px box: in a plain row the name's capitals centre on 250.5 and the arrow on 250, while the
+folder's body centres 2 device px lower. That made the text and arrow look high. Folder icons now
+sit 1 px higher, by margins that cancel, so the row keeps its height. File icons fill their box
+and stay put. On Broadway the folder icon moved from rows 192–207 to 191–206; the name and arrow
+didn't move.
+
+**Map colours.** Each cell's hue came from a hash of its name, so neighbours could match by chance
+(`.cache` and `.local` side by side in one brown, in the screenshot). The name's hue is now the
+starting point. The layout gives cells out largest first, and a cell whose hue sits within 40° of
+a touching, larger cell turns by the golden angle until it clears all of them (or as far as 16
+turns allow). The hues are part of the layout, so the zoom textures and the settled map agree. A
+resize can change which cells touch, and with it a small cell's colour. Neighbours are found
+through a 32 px bucket grid: comparing every pair took 0.84 s for 20,000 cells, the grid 24 ms
+(release build). Test: `touching_cells_get_different_hues`, which fails with the spreading
+switched off.
+
+**CI.** Every push since at least 2026-11-22 failed CI on two trash tests. Locally they never ran:
+`gio trash` refuses files on this machine's tmpfs `/tmp`, and the tests skip when it does. On the
+runner `/tmp` is on disk, so `gio trash` worked, but listing `trash:///` needs the gvfs daemon,
+which only starts on a session bus, and the runner has none. Reproduced here with the scratch dirs
+on the home disk: both fail with GIO's plain local backend, and both pass under `dbus-run-session`.
+CI now installs gvfs and runs the tests under `dbus-run-session`, and sets
+`ASTROLABE_REQUIRE_TRASH`, which makes the skip a failure. With it set, the tests fail on the
+tmpfs `/tmp` here, so the gate can fail.
+
+**Held-set label.** Wolfgang asked to drop the "Copy 3" / "Move 1" label beside the eye toggle. A
+cut still shows on the greyed rows; a copy now shows nowhere until it is pasted.
+
+---
+
 ## 2026-11-24 — Title bar, cut, favourites picker, sort popover
 
 Four points from use.

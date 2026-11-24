@@ -1015,6 +1015,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `gio trash` refused the scratch file (a tmpfs `/tmp`, as on many desktops,
+    /// is a system mount it won't trash on), so a trash test can't run here. CI sets
+    /// `ASTROLABE_REQUIRE_TRASH`, which turns the skip into a failure.
+    fn skip_without_trash() {
+        assert!(
+            std::env::var_os("ASTROLABE_REQUIRE_TRASH").is_none(),
+            "gio trash failed, and ASTROLABE_REQUIRE_TRASH is set"
+        );
+        eprintln!("skipped: gio trash can't trash in {}", std::env::temp_dir().display());
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("astrolabe_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1160,7 +1171,7 @@ mod tests {
         };
         if !gio_trash(&f) {
             std::fs::remove_dir_all(&dir).ok();
-            return; // no usable trash in this environment
+            return skip_without_trash();
         }
         let entry = trash_entries(std::slice::from_ref(&f)).pop().expect("trashed entry");
         let name = entry.uri.rsplit('/').next().unwrap().to_string();
@@ -1263,7 +1274,7 @@ mod tests {
         };
         if !trashed(&f) {
             std::fs::remove_dir_all(&dir).ok();
-            return; // no usable trash in this environment
+            return skip_without_trash();
         }
         std::fs::write(&f, b"new").unwrap();
         let mut r = Reversible::new(

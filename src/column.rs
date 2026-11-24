@@ -986,8 +986,10 @@ impl FactoryComponent for Column {
             }
             if crate::util::is_dir(&info) {
                 arrow.set_icon_name(Some("go-next-symbolic"));
+                icon.add_css_class("folder-icon");
             } else {
                 arrow.set_icon_name(None);
+                icon.remove_css_class("folder-icon");
             }
             // Symlinks: italicise the name (`.symlink`) and show the target in a
             // tooltip; a link whose type resolves to `symbolic-link` is broken

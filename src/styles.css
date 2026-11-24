@@ -32,6 +32,14 @@
 .column listview .row-body {
     padding: 3px 8px;
 }
+/* A folder icon's body sits low in its box, under the tab: at scale 1.5 its
+   centre is 2 device px below the name's and the arrow's (measured on Adwaita's
+   folder icons). Raising it 1px lines the three up; the margins cancel, so the
+   row's height is unchanged. */
+.column listview .row-body > image.folder-icon {
+    margin-top: -1px;
+    margin-bottom: 1px;
+}
 /* The selected (folder) row: a full-width accent bar between the column borders.
    Adwaita paints its own inset, rounded selection on the `row` node — drop that and
    paint our full-bleed body box instead. (Background only, so the row node's
@@ -239,13 +247,6 @@ headerbar.main-header:backdrop {
 /* Icon picker popover: a tight grid of our symbolic icons. */
 .icon-picker flowboxchild {
     padding: 0;
-}
-
-/* The held copy/move set, shown faintly next to the paste button. */
-.action-clip {
-    margin-left: 4px;
-    opacity: 0.5;
-    font-size: 0.85em;
 }
 
 /* Highlighted command entries in the transcript: keep the token colours but drop

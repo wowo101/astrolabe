@@ -222,7 +222,10 @@ Pushing the **tag** is what cuts the release: `.github/workflows/release.yml` bu
 the same library sonames as a rolling Arch/CachyOS system — an Ubuntu build mismatches, poppler
 especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and publishes them to the
 [Releases](https://github.com/wowo101/astrolabe/releases) page with generated notes. Pushing to
-`main` alone only runs CI (`ci.yml`), not a release.
+`main` alone only runs CI (`ci.yml`: builds, clippy and the tests), not a release. CI runs the tests
+on a private session bus, where the gvfs daemon starts on demand: the trash tests list `trash:///`,
+which needs it. They skip themselves where `gio trash` refuses the temp dir (a tmpfs `/tmp`, common on
+desktops); CI sets `ASTROLABE_REQUIRE_TRASH`, which turns that skip into a failure.
 
 ## Project layout
 
@@ -371,7 +374,8 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       child directory to **zoom in**, click the frame (or its header) to **go up**. **Cross-modal
       hover**: hovering a row in the browser highlights the matching map cell and vice-versa (the
       cell layer is cached as a render node, so hover repaints only the one cell — no lag on large
-      directories).
+      directories). Each cell starts from a hue derived from its name; a cell that would match a
+      larger neighbour's hue turns away from it, so touching cells always differ by at least 40°.
 - [x] **Cell labels carry name, size, and (for a folder) its direct contents** — drawn right on the
       segment (size, then `· N files · M folders`, each shown only when non-zero) when the cell is tall
       enough, so a GB-sized folder of subdirectories reads "… · 12 folders" rather than "0 files". The
@@ -480,8 +484,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
 - [x] **Actions bar** as the **leftmost group of the header bar** (on standard window chrome,
       continuous with the title bar — it governs everything below, starting with navigation). The
       title bar shares the favourites rail's ground, in light and dark.
-      `back forward │ undo redo │ sort show-hidden`, then the held-set label ("Copy 3") while a set is
-      held. File actions have no buttons: they live on their keys and in the context menu. Its icon
+      `back forward │ undo redo │ sort show-hidden`. File actions have no buttons: they live on their keys and in the context menu. Its icon
       buttons are one step smaller than default header buttons. Back/forward
       walk a per-session history of visited locations (a new visit truncates the forward branch,
       browser-style); buttons enable/disable with the history position. Buttons read as chrome —
@@ -526,8 +529,7 @@ divider trim, kinetic-speedup tuning — remains **dropped**; see `LOG.md`.)
       Deleting the **selected** entry, by any means (an action, a typed command, another app),
       deselects it: the column notices its selected path is gone from disk and collapses as if
       empty space was clicked, so its preview closes and the map comes back.
-- [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection (shown faintly in the
-      bar), then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
+- [x] **Copy / Move** via **mark-then-paste**: Copy or Cut holds the selection, then Paste drops it into the current directory as a real `cp -r`/`mv` (P8). A move clears
       the held set once it succeeds; a copy keeps it (paste into several places). **Copy and Cut also
       go on the system clipboard** in the formats other file managers read (`x-special/gnome-copied-files`,
       Dolphin's cut marker, `text/uri-list`, plain paths), and **Paste takes files copied or cut in

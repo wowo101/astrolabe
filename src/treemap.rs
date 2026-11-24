@@ -81,7 +81,15 @@ struct Rect {
 
 /// A squarified layout: each node's index paired with its rect. Shared (Rc) so
 /// drawing and hit-testing reuse one computation.
-type Layout = Rc<Vec<(usize, Rect)>>;
+/// One laid-out cell: the node it shows, where, and its hue (see [`spread_hues`]).
+#[derive(Clone, Copy)]
+struct Tile {
+    node: usize,
+    rect: Rect,
+    hue: f64,
+}
+
+type Layout = Rc<Vec<Tile>>;
 
 impl Rect {
     fn contains(&self, px: f64, py: f64) -> bool {
@@ -231,8 +239,8 @@ mod imp {
                 if let Some(i) = self.hover_index.get() {
                     if let Some(node) = nodes.get(i) {
                         if !selection.contains(&node.path) {
-                            if let Some((_, r)) = layout.iter().find(|(j, _)| *j == i) {
-                                draw_hover_cell(snapshot, node, *r);
+                            if let Some(t) = layout.iter().find(|t| t.node == i) {
+                                draw_hover_cell(snapshot, node, *t);
                             }
                         }
                     }
@@ -318,8 +326,8 @@ impl MapArea {
         }
         self.layout(w, h)
             .iter()
-            .find(|(_, r)| r.contains(x, y))
-            .map(|(i, _)| *i)
+            .find(|t| t.rect.contains(x, y))
+            .map(|t| t.node)
     }
 
     /// Toggle the "Computing…" badge (drawn over the cells while a sizing walk runs).
@@ -1122,8 +1130,8 @@ fn build_anim(
     let context_layout = node_layout(context, inner);
     let focal = context_layout
         .iter()
-        .find(|(i, _)| context[*i].path == focal_path)
-        .map(|(_, r)| *r)?;
+        .find(|t| context[t.node].path == focal_path)
+        .map(|t| t.rect)?;
     let subject_layout = node_layout(subject, inner);
     Some(Anim {
         context_tex: cells_texture(renderer, context, &context_layout, w, h),
@@ -1142,7 +1150,7 @@ fn build_anim(
 fn cells_texture(
     renderer: &gsk::Renderer,
     nodes: &[Node],
-    layout: &[(usize, Rect)],
+    layout: &[Tile],
     w: f64,
     h: f64,
 ) -> Option<gdk::Texture> {
@@ -1150,10 +1158,10 @@ fn cells_texture(
     // GPU-native quads (no cairo bitmap → render_texture has nothing to upload):
     // a dark base rect per cell with the fill inset 1px gives the cell border.
     let border = gdk::RGBA::new(0.0, 0.0, 0.0, 0.5);
-    for (i, r) in layout {
+    for Tile { node: i, rect: r, hue } in layout {
         // Match the settled cell's colour (empties wash pale) so a zoom doesn't
         // colour-pop on settle; the hatch is text-like detail we skip in the texture.
-        let base = color_for(&nodes[*i]);
+        let base = color_for(&nodes[*i], *hue);
         let (red, green, blue) = if is_empty_cell(&nodes[*i]) { empty_wash(base) } else { base };
         snapshot.append_color(&border, &graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32));
         if r.w > 2.0 && r.h > 2.0 {
@@ -1180,7 +1188,7 @@ fn cells_texture(
 fn render_static(
     snapshot: &gtk::Snapshot,
     nodes: &[Node],
-    layout: &[(usize, Rect)],
+    layout: &[Tile],
     selection: &HashSet<PathBuf>,
     w: f64,
     h: f64,
@@ -1193,19 +1201,20 @@ fn render_static(
 
     let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
     set_cell_font(&cr);
-    for (i, r) in layout {
-        let node = &nodes[*i];
+    for tile in layout {
+        let node = &nodes[tile.node];
         let state = if selection.contains(&node.path) {
             CellState::Selected
         } else {
             CellState::Normal
         };
-        draw_cell(&cr, node, *r, state);
+        draw_cell(&cr, node, *tile, state);
     }
 }
 
 /// Draw a single cell in its hovered state, on top of the cached static layer.
-fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, r: Rect) {
+fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, tile: Tile) {
+    let r = tile.rect;
     // A little padding so the 2px hover border isn't clipped at the cell edge.
     let pad = 2.0;
     let bounds = graphene::Rect::new(
@@ -1216,7 +1225,7 @@ fn draw_hover_cell(snapshot: &gtk::Snapshot, node: &Node, r: Rect) {
     );
     let cr = snapshot.append_cairo(&bounds);
     set_cell_font(&cr);
-    draw_cell(&cr, node, r, CellState::Hovered);
+    draw_cell(&cr, node, tile, CellState::Hovered);
 }
 
 /// A small dark pill with `text`, horizontally centred near the top edge (a status
@@ -1720,10 +1729,11 @@ fn draw_empty_hatch(cr: &cairo::Context, r: Rect) {
 
 /// Draw one cell (fill + border + name/size label) into `r`. Used for the static
 /// (settled) map; animation layers are built from GSK color nodes (text-free).
-fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
+fn draw_cell(cr: &cairo::Context, node: &Node, tile: Tile, state: CellState) {
+    let r = tile.rect;
     let empty = is_empty_cell(node);
-    let (mut red, mut green, mut blue) =
-        if empty { empty_wash(color_for(node)) } else { color_for(node) };
+    let base = color_for(node, tile.hue);
+    let (mut red, mut green, mut blue) = if empty { empty_wash(base) } else { base };
     match state {
         CellState::Hovered | CellState::Selected => {
             red = (red + 0.16).min(1.0);
@@ -1821,7 +1831,7 @@ fn draw_cell(cr: &cairo::Context, node: &Node, r: Rect, state: CellState) {
 /// of collapsing to nothing — so the map still shows the structure it can't size.
 /// Those cells are drawn with the "empty" hatch (see [`draw_cell`]) so equal areas
 /// read as "nothing to size", not "same size".
-fn node_layout(nodes: &[Node], rect: Rect) -> Vec<(usize, Rect)> {
+fn node_layout(nodes: &[Node], rect: Rect) -> Vec<Tile> {
     if nodes.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 {
         return Vec::new();
     }
@@ -1842,7 +1852,90 @@ fn node_layout(nodes: &[Node], rect: Rect) -> Vec<(usize, Rect)> {
     let areas: Vec<f64> =
         order.iter().map(|&i| if equal { scale } else { nodes[i].size * scale }).collect();
     let rects = squarify(&areas, rect);
-    order.into_iter().zip(rects).collect()
+    let mut tiles: Vec<Tile> = order
+        .into_iter()
+        .zip(rects)
+        .map(|(node, rect)| Tile { node, rect, hue: name_hue(&nodes[node]) })
+        .collect();
+    spread_hues(&mut tiles);
+    tiles
+}
+
+/// Hues at least this far apart (degrees) read as different colours side by side.
+const MIN_HUE_GAP: f64 = 40.0;
+
+/// Turn each tile's hue away from the larger neighbours it would otherwise match.
+/// Tiles arrive largest first with their name's hue, so a big cell keeps its
+/// colour and the smaller cells around it give way. A clashing hue is turned by
+/// the golden angle until it clears every neighbour by [`MIN_HUE_GAP`]; if no turn
+/// does, the one that clears them most wins. Deterministic for a given layout, so
+/// the zoom textures and the settled map agree.
+fn spread_hues(tiles: &mut [Tile]) {
+    const GOLDEN_ANGLE: f64 = 137.507_764;
+    // Neighbours are found through a coarse grid of buckets, each listing the
+    // tiles that reach into it, so a big folder's thousands of cells each check
+    // only the few around them.
+    const BUCKET: f64 = 32.0;
+    let Some(first) = tiles.first() else { return };
+    let (x0, y0) = tiles.iter().fold((first.rect.x, first.rect.y), |(x, y), t| {
+        (x.min(t.rect.x), y.min(t.rect.y))
+    });
+    let span = |r: Rect| {
+        let cell = |v: f64, o: f64| ((v - o) / BUCKET).floor().max(0.0) as usize;
+        (
+            cell(r.x - 1.0, x0)..=cell(r.x + r.w + 1.0, x0),
+            cell(r.y - 1.0, y0)..=cell(r.y + r.h + 1.0, y0),
+        )
+    };
+    let mut grid: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for k in 0..tiles.len() {
+        let rect = tiles[k].rect;
+        let (cols, rows) = span(rect);
+        let mut near: Vec<f64> = Vec::new();
+        for c in cols.clone() {
+            for r in rows.clone() {
+                let bucket = grid.entry((c, r)).or_default();
+                near.extend(
+                    bucket
+                        .iter()
+                        .filter(|&&j| touches(tiles[j].rect, rect))
+                        .map(|&j| tiles[j].hue),
+                );
+                bucket.push(k);
+            }
+        }
+        let gap = |h: f64| near.iter().map(|&n| hue_distance(h, n)).fold(f64::INFINITY, f64::min);
+        let base = tiles[k].hue;
+        let (mut best, mut best_gap) = (base, gap(base));
+        for turn in 1..=16 {
+            if best_gap >= MIN_HUE_GAP {
+                break;
+            }
+            let h = (base + f64::from(turn) * GOLDEN_ANGLE) % 360.0;
+            let g = gap(h);
+            if g > best_gap {
+                (best, best_gap) = (h, g);
+            }
+        }
+        tiles[k].hue = best;
+    }
+}
+
+/// Distance between two hues round the colour wheel, 0–180°.
+fn hue_distance(a: f64, b: f64) -> f64 {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+/// Whether two cells share a stretch of border (a corner alone doesn't count).
+fn touches(a: Rect, b: Rect) -> bool {
+    const EPS: f64 = 0.5;
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) - a0.max(b0) > EPS;
+    let side_by_side = ((a.x + a.w - b.x).abs() < EPS || (b.x + b.w - a.x).abs() < EPS)
+        && overlap(a.y, a.y + a.h, b.y, b.y + b.h);
+    let stacked = ((a.y + a.h - b.y).abs() < EPS || (b.y + b.h - a.y).abs() < EPS)
+        && overlap(a.x, a.x + a.w, b.x, b.x + b.w);
+    side_by_side || stacked
 }
 
 fn squarify(areas: &[f64], rect: Rect) -> Vec<Rect> {
@@ -1910,13 +2003,17 @@ fn worst(row: &[f64], s: f64) -> f64 {
     (s2 * max / sum2).max(sum2 / (s2 * min))
 }
 
-/// A stable hue per name; directories read brighter than files.
-fn color_for(node: &Node) -> (f64, f64, f64) {
+/// A stable starting hue per name (see [`spread_hues`] for neighbours).
+fn name_hue(node: &Node) -> f64 {
     let mut hash = 0u32;
     for b in node.name.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(b as u32);
     }
-    let hue = (hash % 360) as f64;
+    f64::from(hash % 360)
+}
+
+/// A cell's colour at `hue`; directories read brighter than files.
+fn color_for(node: &Node, hue: f64) -> (f64, f64, f64) {
     let (sat, light) = if node.is_dir { (0.42, 0.46) } else { (0.22, 0.36) };
     hsl_to_rgb(hue, sat, light)
 }
@@ -1980,12 +2077,41 @@ mod tests {
         let rect = Rect { x: 0.0, y: 0.0, w: 12.0, h: 8.0 };
         let layout = node_layout(&nodes, rect);
         assert_eq!(layout.len(), 3, "one cell per empty child");
-        let covered: f64 = layout.iter().map(|(_, r)| r.w * r.h).sum();
+        let covered: f64 = layout.iter().map(|t| t.rect.w * t.rect.h).sum();
         assert!((covered - 96.0).abs() < 1e-6, "covered = {covered}");
         // Equal weights → equal areas.
-        let area = |i: usize| layout.iter().find(|(j, _)| *j == i).map(|(_, r)| r.w * r.h).unwrap();
+        let area = |i: usize| layout.iter().find(|t| t.node == i).map(|t| t.rect.w * t.rect.h).unwrap();
         assert!((area(0) - area(1)).abs() < 1e-6 && (area(1) - area(2)).abs() < 1e-6);
         assert!(nodes.iter().all(is_empty_cell), "zero-size cells read as empty");
+    }
+
+    /// Names whose hashes give the same hue, laid out side by side, still end up
+    /// with clearly different colours; and across a realistic spread of sizes no
+    /// two touching cells share a hue.
+    #[test]
+    fn touching_cells_get_different_hues() {
+        let names: Vec<String> = (0..2000).map(|i| format!("f{i}")).collect();
+        let first = node(&names[0], 1.0);
+        let twin = names[1..]
+            .iter()
+            .find(|n| name_hue(&node(n, 1.0)) == name_hue(&first))
+            .expect("two names with one hue");
+        let pair = [node(&names[0], 2.0), node(twin, 1.0)];
+        let rect = Rect { x: 0.0, y: 0.0, w: 30.0, h: 20.0 };
+        let layout = node_layout(&pair, rect);
+        assert!(touches(layout[0].rect, layout[1].rect));
+        assert!(hue_distance(layout[0].hue, layout[1].hue) >= MIN_HUE_GAP);
+
+        let many: Vec<Node> = (0..40).map(|i| node(&names[i], 1.0 + (i * i % 97) as f64)).collect();
+        let layout = node_layout(&many, Rect { x: 0.0, y: 0.0, w: 900.0, h: 500.0 });
+        for (k, a) in layout.iter().enumerate() {
+            for b in &layout[k + 1..] {
+                if touches(a.rect, b.rect) {
+                    let d = hue_distance(a.hue, b.hue);
+                    assert!(d >= MIN_HUE_GAP, "{} and {} are {d:.0}° apart", many[a.node].name, many[b.node].name);
+                }
+            }
+        }
     }
 
     #[test]

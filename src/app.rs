@@ -232,8 +232,6 @@ struct ActionButtons {
     forward: Option<gtk::Button>,
     undo: Option<gtk::Button>,
     redo: Option<gtk::Button>,
-    /// Dim label showing the held set ("Copy 3" / "Move 1"), hidden when empty.
-    clip_label: Option<gtk::Label>,
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -1331,18 +1329,6 @@ impl App {
         // Paste works on a held set, or on files another app put on the clipboard.
         let can_paste = held > 0 || self.clip_offers_files.get();
         self.clipboard_held.set(can_paste); // gates the context menu's Paste item
-        if let Some(l) = &self.buttons.clip_label {
-            if held > 0 {
-                let verb = match self.clip_mode.get() {
-                    ClipMode::Copy => "Copy",
-                    ClipMode::Move => "Move",
-                };
-                l.set_text(&format!("{verb} {held}"));
-                l.set_visible(true);
-            } else {
-                l.set_visible(false);
-            }
-        }
     }
 
     /// Whether the selection is trashed items (direct children of the Trash), where
@@ -2357,10 +2343,6 @@ impl SimpleComponent for App {
             let redo = make_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
             wire(&redo, || AppMsg::ActionRedo);
 
-            let clip_label = gtk::Label::new(None);
-            clip_label.add_css_class("action-clip");
-            clip_label.set_visible(false);
-
             let sort_button = sort_menu_button(sender.input_sender().clone(), model.sort_mode.get());
 
             // Show-hidden lives at the end of the action bar (after a separator) —
@@ -2379,8 +2361,7 @@ impl SimpleComponent for App {
             }
 
             // Order: navigation history, undo history, then the view options (sort,
-            // show-hidden) and the held-set label. File actions live on their keys and
-            // in the context menu.
+            // show-hidden). File actions live on their keys and in the context menu.
             let sep = || gtk::Separator::new(gtk::Orientation::Vertical);
             action_bar.append(&back);
             action_bar.append(&forward);
@@ -2390,7 +2371,6 @@ impl SimpleComponent for App {
             action_bar.append(&sep());
             action_bar.append(&sort_button);
             action_bar.append(&show_hidden);
-            action_bar.append(&clip_label);
 
             widgets.header_bar.pack_start(&action_bar);
             model.show_hidden_toggle = Some(show_hidden);
@@ -2399,7 +2379,6 @@ impl SimpleComponent for App {
                 forward: Some(forward),
                 undo: Some(undo),
                 redo: Some(redo),
-                clip_label: Some(clip_label),
             };
         }
 

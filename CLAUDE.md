@@ -15,6 +15,12 @@ principle we still hold), sometimes our **habits** (the principle and design wer
 were using them wrong). Coherence across all three is the target, and it's something we
 sustain, not reach once.
 
+## Finishing a change
+
+**Reinstall as the last step of every change** – `mise run install` (release build into
+`~/.local/bin`), so Wolfgang can test straight away. A running window keeps the old build until
+he restarts it; say so.
+
 ## Project documentation model
 
 Three living documents with distinct jobs:
