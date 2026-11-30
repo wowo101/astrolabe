@@ -444,7 +444,10 @@ folders") is incoherent: a search spans dozens of folders but only a few columns
 The resolution: the result set is a **queryable index** (matched paths + per-ancestor counts), not
 a global highlight, consulted **per visible row** in `bind`/refresh — so there's no concurrency to
 reconcile; a column only ever marks what it's showing. Badges live with the results pane (cleared
-on close), so it's a mode you enter and leave, not persistent chrome.
+on close), so it's a mode you enter and leave, not persistent chrome. A column with nothing selected
+**scrolls its first hit into view** – a matching file or a folder holding matches – when it opens
+and when the results change; a column with a selection keeps showing it, since that's its place in
+the path.
 
 ---
 

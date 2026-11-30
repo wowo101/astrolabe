@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Columns scroll to their first search hit; a stronger match wash
+
+Wolfgang asked that navigating search results scroll the folders with results, and the first
+result, into view, and that matched files stand out a little more.
+
+- A column with **nothing selected** scrolls its first hit (in list order: a folder with matches or
+  a matching file) into view, once when its listing first finishes loading and again whenever the
+  results change. `scroll_to` moves the least it can, so a hit already on screen stays put. A column
+  with a selection is left alone: its selected row is its place in the path, already scrolled to.
+- The matched-file wash goes from 22 % to 36 % accent, still lighter than the selection bar.
+
+**Checked** on Broadway with 80 folders where the hits sit in `dir70` and `dir75`: after `s
+target-hit`, the folder column showed `dir65`–`dir70` with the badge on `dir70` (it starts at
+`dir00` without the scroll); navigating into `dir70` (61 files, the match last) scrolled the new
+column to the matching file.
+
+---
+
 ## 2026-11-30 — Identical copies fold into one search result; `locate` fixed
 
 Wolfgang still saw "multiple entries for the same file" searching `michigan`: five rows of

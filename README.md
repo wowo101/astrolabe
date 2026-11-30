@@ -682,7 +682,7 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       before a newer search and finishes after it logs its count without replacing the list.
 - [x] **Results routed into the browser**: while the results pane is open, the columns show **match
       badges** on directories (an accent pill counting the matching files *inside* a directory's subtree) and a
-      **faint accent wash on matched files** — so the hits are also navigable spatially, not just as a
+      **accent wash on matched files** (lighter than the selection bar) — so the hits are also navigable spatially, not just as a
       flat list. Computed from a shared index (matched paths + per-ancestor counts) built once per
       search; consulted per *visible* row, so there's no cross-folder concurrency problem. Lives with
       the results pane: cleared when it closes.

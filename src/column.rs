@@ -1394,6 +1394,39 @@ impl FactoryComponent for Column {
         // - The **reselect** scan is O(n) worst case, so it stays coalesced into a
         //   single idle pass guarded by a flag: a burst schedules it once and the
         //   idle (lower priority than the load I/O) runs after the burst settles.
+        // A column opened while search results are showing scrolls its first hit
+        // into view once its listing has loaded (one-shot: later reloads don't
+        // jump). Nothing is selected in a newly opened column.
+        #[cfg(feature = "console")]
+        {
+            let list_view = widgets.list_view.downgrade();
+            let search = self.search.clone();
+            let handler = Rc::new(RefCell::new(None));
+            let once = handler.clone();
+            let settled = move |l: &gtk::DirectoryList| {
+                if l.is_loading() {
+                    return false;
+                }
+                let (list_view, search) = (list_view.clone(), search.clone());
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(list_view) = list_view.upgrade() {
+                        scroll_to_first_hit(&list_view, &search.borrow());
+                    }
+                });
+                true
+            };
+            if !settled(&self.directory_list) {
+                let h = self.directory_list.connect_loading_notify(move |l| {
+                    if settled(l) {
+                        if let Some(id) = once.borrow_mut().take() {
+                            l.disconnect(id);
+                        }
+                    }
+                });
+                *handler.borrow_mut() = Some(h);
+            }
+        }
+
         let seed = recount_header(&self.filter_model);
         widgets.header.set_text(&header_text(seed));
         {
@@ -1640,6 +1673,9 @@ impl FactoryComponent for Column {
                     if let Some(badge) = row_badge(&r.row) {
                         apply_search_marks(&r.row, &badge, Some(&r.path), &hits);
                     }
+                }
+                if let Some(list_view) = &self.list_view {
+                    scroll_to_first_hit(list_view, &hits);
                 }
             }
             ColumnInput::SetHover(path) => {
@@ -2560,6 +2596,29 @@ fn scroll_to_selected(list_view: &gtk::ListView, selection: &gtk::MultiSelection
     }
     let pos = set.nth(0);
     if pos != gtk::INVALID_LIST_POSITION {
+        list_view.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
+    }
+}
+
+/// Scroll the column's first search hit – a matching file or a folder holding
+/// matches – into view, in list order. Only when nothing in the column is
+/// selected: a selection is the column's place in the path and stays on screen.
+/// `scroll_to` moves the least it can, so a hit already visible stays put.
+#[cfg(feature = "console")]
+fn scroll_to_first_hit(list_view: &gtk::ListView, hits: &SearchHits) {
+    if hits.matches.is_empty() {
+        return;
+    }
+    let Some(selection) = list_view.model().and_downcast::<gtk::MultiSelection>() else {
+        return;
+    };
+    if selection.selection().size() > 0 {
+        return;
+    }
+    let first = (0..selection.n_items()).find(|&i| {
+        path_at(&selection, i).is_some_and(|p| hits.matches.contains(&p) || hits.subtree.contains_key(&p))
+    });
+    if let Some(pos) = first {
         list_view.scroll_to(pos, gtk::ListScrollFlags::empty(), None);
     }
 }
