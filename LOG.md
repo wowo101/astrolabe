@@ -5,6 +5,21 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — CI: the walk test no longer depends on `fd` being installed
+
+CI had failed on every push since the search field landed, always on one test. It checked the `fd`
+command the name walk builds, but `walk_argv` looked `fd` up on `PATH` itself. The Ubuntu runner has
+no `fd`, so there the `find` fallback was built and the test's expectations didn't fit. Hiding `fd`
+from `PATH` reproduced the failure locally. The app was never wrong; the test only held on a
+machine with `fd`.
+
+`walk_argv` now takes the `fd` path as an argument; the caller looks it up. The test builds both
+commands, with and without `fd`, so it gives the same result anywhere and now covers the `find`
+branch, which nothing tested before. **Checked:** it passes with `fd` hidden from `PATH`, and it
+fails when the `find` glob loses its `*…*`.
+
+---
+
 ## 2026-11-30 — Results list: the arrow keys steer the browser too
 
 With hover-select gone, Wolfgang found the list inconsistent: a clicked row showed its file in the

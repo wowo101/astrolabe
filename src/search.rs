@@ -141,7 +141,7 @@ pub fn jobs(q: &Query) -> Vec<Job> {
     }
     jobs.push(Job {
         source: Source::Walk,
-        argv: walk_argv(q),
+        argv: walk_argv(q, glib::find_program_in_path("fd")),
     });
     jobs
 }
@@ -270,9 +270,10 @@ fn snippets_sparql(q: &Query, hits: &[ResultRow]) -> Option<String> {
     ))
 }
 
-/// The walk: `fd` for the longest word (the rarest, so the fewest lines to
-/// filter), or `find` without it. The other words are checked in [`parse`].
-fn walk_argv(q: &Query) -> Vec<OsString> {
+/// The walk: `fd` (when `fd` is its path) for the longest word (the rarest, so
+/// the fewest lines to filter), or `find` without it. The other words are
+/// checked in [`parse`].
+fn walk_argv(q: &Query, fd: Option<PathBuf>) -> Vec<OsString> {
     let word = q
         .words
         .iter()
@@ -280,7 +281,7 @@ fn walk_argv(q: &Query) -> Vec<OsString> {
         .expect("a query has a word")
         .clone();
     let scope: OsString = q.scope.clone().into();
-    if let Some(fd) = glib::find_program_in_path("fd") {
+    if let Some(fd) = fd {
         let mut argv: Vec<OsString> = vec![
             fd.into(),
             "--fixed-strings".into(),
@@ -790,10 +791,18 @@ mod tests {
 
     #[test]
     fn walk_searches_the_longest_word() {
-        let argv = walk_argv(&q("a longest b", "/s"));
+        let query = q("a longest b", "/s");
+        let argv = walk_argv(&query, Some(PathBuf::from("/usr/bin/fd")));
         let n = argv.len();
+        assert_eq!(argv[0], "/usr/bin/fd");
         assert_eq!(argv[n - 2], "longest");
         assert_eq!(argv[n - 1], "/s");
+
+        let argv = walk_argv(&query, None);
+        let n = argv.len();
+        assert_eq!(argv[..2], ["find", "/s"]);
+        assert_eq!(argv[n - 2], "*longest*");
+        assert_eq!(argv[n - 1], "-print");
     }
 
     #[test]

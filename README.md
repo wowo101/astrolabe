@@ -227,6 +227,8 @@ especially), packages a `astrolabe-X.Y.Z-x86_64-linux.tar.gz` + `.sha256`, and p
 on a private session bus, where the gvfs daemon starts on demand: the trash tests list `trash:///`,
 which needs it. They skip themselves where `gio trash` refuses the temp dir (a tmpfs `/tmp`, common on
 desktops); CI sets `ASTROLABE_REQUIRE_TRASH`, which turns that skip into a failure.
+The runner has no `fd`, so a test of code that picks a tool from `PATH` passes the tool in
+instead of looking it up, and covers each branch.
 
 ## Project layout
 
