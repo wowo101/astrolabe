@@ -425,8 +425,9 @@ bytes stays separate – yearly versions of a deck are different things. `locate
 verb, but plocate's DB is only as good as `updatedb.conf`: with plocate 1.1.25's default
 `PRUNE_BIND_MOUNTS`, a btrfs `@home` subvolume at `/home` is pruned as a bind mount and home is
 missing from the DB entirely. The pane is not a Miller column; it's a flat, **virtualised**
-(`GtkListView`) list whose job is to be a **launchpad**: selecting a hit steers the browser to that
-file (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
+(`GtkListView`) list whose job is to be a **launchpad**: selecting a hit – by click or arrow keys –
+steers the browser to that file; the highlight has one meaning, *the result the browser shows*, as
+the selection in a column does (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
 but virtualisation bounds only the *widgets*, so the *model* is capped (first 5000 rows, with an
 `N of M` note) — a search is unbounded and the parse/store would otherwise allocate per hit (scale
 is a first-class case here too). The bound runs the whole depth of the pipeline: the upstream

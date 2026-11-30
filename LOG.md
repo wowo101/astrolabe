@@ -5,6 +5,31 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Results list: the arrow keys steer the browser too
+
+With hover-select gone, Wolfgang found the list inconsistent: a clicked row showed its file in the
+browser, an arrowed-to row looked just the same but didn't. He asked for one of two models – keys
+move only a highlight and Enter opens (as a click does), or keys select the file too – chosen on
+the reasons.
+
+**Keys select.** In the columns the arrow keys move the selection and the selection *is* what's
+shown (P2, P6); a results list that worked otherwise would teach two meanings for one highlight.
+Steering is navigation – ephemeral, nothing on disk changes (P3) – so following the highlight live
+costs nothing to undo. Keyboard-highlight-then-Enter suits a launcher whose action is expensive or
+irreversible, which this isn't. **The design gave**, and DESIGN now says the highlight has one
+meaning.
+
+- The list's selection-changed steers the browser. It doesn't move keyboard focus, so ↓↓↓ walks the
+  results while the browser and preview follow.
+- A click on the row already selected, or Enter, steers there again (the browser may have moved on);
+  a selection that lands on the result already shown – the list re-filling around it – doesn't.
+
+**Checked** on Broadway: running `list.select-item` (the action the arrow keys run) on the second
+result opened `dir70/zz-target-hit.txt` in the browser with its preview. Before this change nothing
+steered on selection; only `activate` did.
+
+---
+
 ## 2026-11-30 — Results list: hovering no longer selects
 
 Wolfgang: with the pointer resting over the results list, each ↓ moved the highlight down and then it

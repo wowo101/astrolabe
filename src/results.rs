@@ -11,7 +11,7 @@
 //! match-everything search is capped at `MAX_ROWS` (with the true total reported)
 //! — and the upstream stdout read is byte-capped in `actions.rs` (`MAX_SEARCH_BYTES`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -76,6 +76,8 @@ pub struct Results {
     title: gtk::Label,
     /// "Search all of Home", shown while an indexed search covers a folder below it.
     widen: gtk::Button,
+    /// The result the browser was last steered to (cleared for a new set).
+    shown: Rc<RefCell<Option<ResultRow>>>,
     /// The directory the results are relative to (read by `bind` for display).
     base: Rc<RefCell<PathBuf>>,
 }
@@ -120,18 +122,26 @@ impl Results {
             .can_unselect(true)
             .build();
 
-        let on_select: Rc<dyn Fn(PathBuf, Option<u32>)> = Rc::new(on_select);
-        // Steer the browser to the result `item` shows.
-        let open = {
-            let on_select = on_select.clone();
-            move |obj: Option<glib::Object>| {
-                if let Some(obj) = obj.and_downcast::<ResultObject>() {
-                    let r = obj.row();
-                    on_select(r.path, r.line);
-                }
+        // The selected result is the file the browser shows, however it was
+        // selected – a click or the arrow keys – as in the columns, where moving
+        // the selection is what shows a file. `force` re-steers to the same result
+        // (a click on the selected row, Enter), for when the browser has moved
+        // on since; otherwise a selection that lands on the result already shown
+        // (the list re-filled around it) doesn't steer again.
+        let shown: Rc<RefCell<Option<ResultRow>>> = Rc::default();
+        let shown_field = shown.clone();
+        let open = move |obj: Option<glib::Object>, force: bool| {
+            let Some(obj) = obj.and_downcast::<ResultObject>() else {
+                return;
+            };
+            let r = obj.row();
+            if !force && shown.borrow().as_ref() == Some(&r) {
+                return;
             }
+            *shown.borrow_mut() = Some(r.clone());
+            on_select(r.path, r.line);
         };
-        let open: Rc<dyn Fn(Option<glib::Object>)> = Rc::new(open);
+        let open: Rc<dyn Fn(Option<glib::Object>, bool)> = Rc::new(open);
 
         // A row is a fixed [location, matched-text] pair; build the structure once
         // (setup) and fill it per item (bind), so the view can recycle widgets.
@@ -141,21 +151,29 @@ impl Results {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("results-row");
-            // A single click opens the result. The list's own single-click mode
-            // would do that too, but it also selects whichever row the pointer
-            // *enters* – and GTK re-sends that enter when the rows change under a
-            // still pointer, so arrowing down with the pointer over the list kept
-            // snapping the highlight back to the row beneath it. The list's own
-            // gesture still selects the clicked row (this one claims nothing).
+            // A click on a fresh row selects it (the list's own gesture), which
+            // steers; a click on the row already selected changes nothing, so it
+            // steers here – the browser may have moved on since. (Not the list's
+            // single-click mode: that also selects whichever row the pointer
+            // *enters*, and GTK re-sends that enter when the rows change under a
+            // still pointer, so the arrow keys kept losing to the pointer.)
             let click = gtk::GestureClick::new();
             click.set_button(gtk::gdk::BUTTON_PRIMARY);
             {
+                // Pressed runs before the list selects the row (this gesture is on
+                // the row, inside the list item), so it sees the old state.
+                let was_selected = Rc::new(Cell::new(false));
+                let item_w = item.downgrade();
+                let pressed = was_selected.clone();
+                click.connect_pressed(move |_, _, _, _| {
+                    pressed.set(item_w.upgrade().is_some_and(|i| i.is_selected()));
+                });
                 let item = item.downgrade();
                 let open = row_open.clone();
                 click.connect_released(move |_, n_press, _, _| {
-                    if n_press == 1 {
+                    if n_press == 1 && was_selected.get() {
                         if let Some(item) = item.upgrade() {
-                            open(item.item());
+                            open(item.item(), true);
                         }
                     }
                 });
@@ -219,9 +237,12 @@ impl Results {
 
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("results-list");
-        // Enter (and a double click) open the result too; arrow keys only move
-        // the highlight.
-        list.connect_activate(move |list, pos| open(list.model().and_then(|m| m.item(pos))));
+        {
+            let open = open.clone();
+            selection.connect_selection_changed(move |sel, _, _| open(sel.selected_item(), false));
+        }
+        // Enter (and a double click) steer again to the selected result.
+        list.connect_activate(move |list, pos| open(list.model().and_then(|m| m.item(pos)), true));
 
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
@@ -235,6 +256,7 @@ impl Results {
             store,
             title,
             widen,
+            shown: shown_field,
             base,
         }
     }
@@ -267,6 +289,7 @@ impl Results {
     /// `title`; `widen` shows "Search all of Home".
     pub fn start(&self, base: &Path, title: &str, widen: bool) {
         *self.base.borrow_mut() = base.to_path_buf();
+        self.shown.take();
         self.store.remove_all();
         self.set_title(title);
         self.widen.set_visible(widen);
