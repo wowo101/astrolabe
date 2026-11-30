@@ -1009,7 +1009,7 @@ fn fit_texture(texture: gdk::Texture, px: u32) -> gdk::Texture {
 /// Whether `path` lives on a network or FUSE filesystem (see [`is_remote_fs_magic`]),
 /// decided once per directory: a hung mount then stalls one worker once, not every
 /// worker for every file in it.
-fn on_remote_fs(path: &Path) -> bool {
+pub(crate) fn on_remote_fs(path: &Path) -> bool {
     static BY_DIR: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
     let Some(dir) = path.parent() else {
         return true;

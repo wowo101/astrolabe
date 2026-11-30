@@ -640,7 +640,8 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       `grep`/`rg`/`find`/`fd`, the **index-backed** `locate`/`plocate` (a filename search answered from
       the plocate DB rather than a live walk – but with plocate 1.1.25's default `PRUNE_BIND_MOUNTS`,
       `updatedb` skips a btrfs `@home` subvolume mounted at `/home`, so on such a machine the DB holds
-      nothing under home), or a `glob <pattern>` convenience
+      nothing under home until `/etc/updatedb.conf` sets `PRUNE_BIND_MOUNTS = "no"`, as it does here),
+      or a `glob <pattern>` convenience
       (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
@@ -672,6 +673,11 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       `fd` walk** (`find` without it) for the names the index can't see – it skips hidden files and any
       folder holding a `.git`, so repositories come from the walk. The walk honours `.gitignore`, and
       hidden files count only while they're shown. Without LocalSearch the title says "names only".
+      **Byte-identical copies** fold into one row: listed files of equal size are compared off the
+      main thread (last block first, then the whole file; up to 256 MiB, against at most 8 others of
+      that size; never on network or FUSE mounts; abandoned when the search is), and the higher-ranked row
+      gets "(+N identical)" with every location in its tooltip. Same-named files that differ stay
+      separate rows. The logged count includes the copies.
       A submitted search's stop button stops it and keeps what it found; a console `grep`/`find` that started
       before a newer search and finishes after it logs its count without replacing the list.
 - [x] **Results routed into the browser**: while the results pane is open, the columns show **match

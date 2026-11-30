@@ -419,7 +419,9 @@ below the console felt disconnected, and a second text field split the one surfa
 a navigation gesture, so the live search isn't logged (P3); Enter logs it with its count, adopting
 the live search once the line has settled (no re-run). A search covers the folder you're in, fixed when the line becomes a
 search – following a hit moves *you*, not the search. A result list names each file once, at its
-first match. `locate` stays a recognised
+first match, and **byte-identical copies are one result**: a file kept in several folders is one
+thing found in several places, so it gets one row that says where. Same name with different
+bytes stays separate – yearly versions of a deck are different things. `locate` stays a recognised
 verb, but plocate's DB is only as good as `updatedb.conf`: with plocate 1.1.25's default
 `PRUNE_BIND_MOUNTS`, a btrfs `@home` subvolume at `/home` is pruned as a bind mount and home is
 missing from the DB entirely. The pane is not a Miller column; it's a flat, **virtualised**

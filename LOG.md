@@ -5,6 +5,48 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Identical copies fold into one search result; `locate` fixed
+
+Wolfgang still saw "multiple entries for the same file" searching `michigan`: five rows of
+"01 - Long Waves and Great Surges.pdf" under `Clients/UdK/2020`, `2021`, `2022`, `2024/Folien` and
+`2026/Slides`. Their SHA-256 sums all differ – yearly versions, five files. Asked how to show them,
+he chose to **merge only byte-identical files**, marking the row with the count and/or locations.
+So those five stay five rows, and true copies become one.
+
+- `parse` now records each hit's size (non-empty regular files only). `Merged` keeps the listed
+  files by size and, for each newly listed file, returns pairs to compare with listed files of the
+  same size – at most 8 per size, so a crowd of equal-sized small files can't make pairs by the
+  square.
+- The app compares each pair on a worker thread (`files_identical`): the last 64 KiB first (versions
+  of a document usually differ there), then the whole file in step, stopping at the first
+  difference. Files over 256 MiB and files on network or FUSE mounts aren't compared – a whole-file
+  read over the shared uplink, or a hung mount holding a worker. A search's comparisons share a
+  cancel flag, set when it's stopped or superseded, so typing doesn't pile up stale reads. A file
+  whose size or modification time changes during the read, or that doesn't end where its size said,
+  isn't identical. Identical → `merge_copy` folds the
+  lower row into the higher one, carrying its own copies along, so merges in any order end in one
+  row. A pair whose row has already gone does nothing.
+- The row reads "path  (+N identical)"; its tooltip lists every location. The column badges count
+  the copies too, and the verb's logged count is of files, copies included.
+
+**Review fixes.** An independent review found: a merged content row lost its copies when a name hit
+moved it up to the names (now the whole row moves, and a name hit for one of its copies moves it
+too); a merge dropped the folded row's snippet; comparisons of superseded searches ran on; network
+mounts would have been read in full; a file truncated mid-read could pass as identical. All fixed,
+the first two with regression tests that failed first.
+
+**Checked:** unit tests for the pairing, the merge (including chained merges) and the byte
+comparison (including a first-byte difference and a stopped comparison); breaking the comparison (first byte only) and the merge (keeping the lower row) each
+failed a test. Headless over `/tmp/astro-dupe` (two identical files, one of equal size that
+differs): one row with "(+1 identical)", one separate row, a badge on each folder. One of 18 headless
+runs aborted in the throwaway screenshot hook (`snap.to_node()` was empty – Broadway hadn't drawn
+the window), not in Astrolabe's code.
+
+**`locate` works.** After Wolfgang set `PRUNE_BIND_MOUNTS = "no"` and rebuilt the DB (01:57),
+`plocate -c /home/wowo101/` counts 1 572 773 entries (it was 0).
+
+---
+
 ## 2026-11-30 — Search moves into the console as `s`; one result per file
 
 Wolfgang's first use: results appearing below the console while he typed in the header felt wrong –

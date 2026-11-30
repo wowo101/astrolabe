@@ -25,12 +25,14 @@ use relm4::gtk::{self, gio, glib, pango, prelude::*};
 /// true total; the stdout feeding the parse is byte-capped upstream (`MAX_SEARCH_BYTES`).
 pub(crate) const MAX_ROWS: usize = 5000;
 
-/// One result: a file, an optional line number (grep), and the matched text.
-#[derive(Clone, Debug, PartialEq)]
+/// One result: a file, an optional line number (grep), the matched text, and
+/// byte-identical copies of the file found elsewhere (listed on this row).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResultRow {
     pub path: PathBuf,
     pub line: Option<u32>,
     pub text: String,
+    pub copies: Vec<PathBuf>,
 }
 
 mod imp {
@@ -153,16 +155,28 @@ impl Results {
                 let text = loc.next_sibling().and_downcast::<gtk::Label>().unwrap();
 
                 let r = obj.row();
-                let rel = r
-                    .path
-                    .strip_prefix(&*base.borrow())
-                    .unwrap_or(&r.path)
-                    .display()
-                    .to_string();
-                loc.set_label(&match r.line {
-                    Some(n) => format!("{rel}:{n}"),
-                    None => rel,
-                });
+                let base = base.borrow();
+                let rel = |p: &Path| p.strip_prefix(&*base).unwrap_or(p).display().to_string();
+                let mut label = match r.line {
+                    Some(n) => format!("{}:{n}", rel(&r.path)),
+                    None => rel(&r.path),
+                };
+                // Identical copies fold into this row: say how many, and where.
+                if r.copies.is_empty() {
+                    row.set_tooltip_text(None);
+                } else {
+                    label.push_str(&format!("  (+{} identical)", r.copies.len()));
+                    let places: Vec<String> = std::iter::once(&r.path)
+                        .chain(&r.copies)
+                        .map(|p| rel(p))
+                        .collect();
+                    row.set_tooltip_text(Some(&format!(
+                        "Identical in {} places:\n{}",
+                        places.len(),
+                        places.join("\n")
+                    )));
+                }
+                loc.set_label(&label);
                 let matched = r.text.trim();
                 text.set_label(matched);
                 text.set_visible(!matched.is_empty());
@@ -290,7 +304,7 @@ pub fn parse(output: &str, base: &Path) -> (Vec<ResultRow>, usize) {
 fn parse_line(line: &str, base: &Path) -> ResultRow {
     let whole = resolve(base, line.trim());
     if whole.exists() {
-        return ResultRow { path: whole, line: None, text: String::new() };
+        return ResultRow { path: whole, line: None, text: String::new(), copies: Vec::new() };
     }
     // The first `:` whose prefix is an existing file splits path from the rest.
     for (i, _) in line.match_indices(':') {
@@ -301,9 +315,9 @@ fn parse_line(line: &str, base: &Path) -> ResultRow {
                 Some((num, text)) if num.parse::<u32>().is_ok() => ResultRow {
                     path,
                     line: num.parse().ok(),
-                    text: text.to_string(),
+                    text: text.to_string(), copies: Vec::new(),
                 },
-                _ => ResultRow { path, line: None, text: rest.to_string() },
+                _ => ResultRow { path, line: None, text: rest.to_string(), copies: Vec::new() },
             };
         }
     }
@@ -314,11 +328,11 @@ fn parse_line(line: &str, base: &Path) -> ResultRow {
             return ResultRow {
                 path: resolve(base, p),
                 line: Some(lineno),
-                text: text.to_string(),
+                text: text.to_string(), copies: Vec::new(),
             };
         }
     }
-    ResultRow { path: whole, line: None, text: String::new() }
+    ResultRow { path: whole, line: None, text: String::new(), copies: Vec::new() }
 }
 
 /// Resolve a (possibly `./`-prefixed, possibly relative) path against `base`.

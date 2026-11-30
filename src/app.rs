@@ -258,6 +258,8 @@ struct ActiveSearch {
     query: crate::search::Query,
     /// Started by typing `s <words>` (live, not yet submitted).
     from_typing: bool,
+    /// Set when it's stopped or superseded: its file comparisons give up.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The subprocesses answering it, stopped if it's superseded.
     procs: Vec<gio::Subprocess>,
     /// Sources yet to answer.
@@ -303,7 +305,7 @@ impl ActiveSearch {
 
     /// The `search` verb's one-line summary for the transcript.
     fn summary(&self) -> String {
-        let n = self.merged.len();
+        let n = self.merged.files();
         format!("{n} result{}", crate::results::plural(n))
     }
 }
@@ -665,9 +667,12 @@ pub enum AppMsg {
     SearchPart {
         gen: u64,
         source: crate::search::Source,
-        rows: Vec<crate::results::ResultRow>,
+        rows: Vec<crate::search::Hit>,
         ok: bool,
     },
+    /// Two listed files of indexed search `gen` hold the same bytes.
+    #[cfg(feature = "console")]
+    SearchSame { gen: u64, a: PathBuf, b: PathBuf },
     /// Expand/collapse the map area (the seam-bar toggle) — flips the current state.
     #[cfg(feature = "treemap")]
     ToggleMap,
@@ -1540,6 +1545,7 @@ impl App {
             gen,
             query,
             from_typing,
+            cancel: Default::default(),
             procs,
             pending,
             stopped: false,
@@ -1563,9 +1569,14 @@ impl App {
     /// still running is logged as stopped.
     #[cfg(feature = "console")]
     fn stop_search(&mut self) {
-        let Some(search) = self.search.as_mut().filter(|s| s.pending > 0) else {
+        let Some(search) = self.search.as_mut() else {
             return;
         };
+        // Comparisons may still be running after every source has answered.
+        search.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if search.pending == 0 {
+            return;
+        }
         for proc in search.procs.drain(..) {
             if !proc.has_exited() {
                 stop_process_group(&proc);
@@ -1621,9 +1632,9 @@ impl App {
         let mut hits = self.search_hits.borrow_mut();
         hits.matches.clear();
         hits.subtree.clear();
-        for r in rows {
-            hits.matches.insert(r.path.clone());
-            let mut anc = r.path.parent();
+        for path in rows.iter().flat_map(|r| std::iter::once(&r.path).chain(&r.copies)) {
+            hits.matches.insert(path.clone());
+            let mut anc = path.parent();
             while let Some(dir) = anc {
                 *hits.subtree.entry(dir.to_path_buf()).or_default() += 1;
                 anc = dir.parent();
@@ -4389,8 +4400,25 @@ impl SimpleComponent for App {
                         }
                     }
                 }
-                for splice in search.merged.add(source, rows) {
+                let added = search.merged.add(source, rows);
+                for splice in added.splices {
                     self.results.splice(splice.pos, splice.remove, splice.add);
+                }
+                // Listed files of equal size: compare them off the main thread.
+                for (a, b) in added.compare {
+                    let input = sender.input_sender().clone();
+                    let cancel = search.cancel.clone();
+                    glib::spawn_future_local(async move {
+                        let (pa, pb) = (a.clone(), b.clone());
+                        let same = gio::spawn_blocking(move || {
+                            crate::search::files_identical(&pa, &pb, &cancel)
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if same {
+                            let _ = input.send(AppMsg::SearchSame { gen, a, b });
+                        }
+                    });
                 }
                 self.results.set_title(&search.title());
                 let finished = (search.pending == 0).then(|| {
@@ -4403,6 +4431,17 @@ impl SimpleComponent for App {
                 if let Some((Some(run), summary)) = finished {
                     self.finish_run(run, &summary);
                 }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SearchSame { gen, a, b } => {
+                let Some(search) = self.search.as_mut().filter(|s| s.gen == gen) else {
+                    return; // superseded
+                };
+                for splice in search.merged.merge_copy(&a, &b) {
+                    self.results.splice(splice.pos, splice.remove, splice.add);
+                }
+                self.results.set_title(&search.title());
             }
 
             // Flip the map's expanded/collapsed state from the seam-bar toggle.
