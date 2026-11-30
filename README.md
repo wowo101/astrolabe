@@ -8,7 +8,8 @@ mental model of the machine, and to replace GNOME Files for day-to-day use.
 > `hjkl`) and mouse navigation; a rich file preview (image with pinch-zoom, PDF, rendered Markdown,
 > pretty-printed JSON, broad-language syntax highlighting) below a metadata header; a
 > chat-style **command surface** (the `console` feature) with live autocomplete, history recall, and
-> a search→results pane whose hits also **badge the columns**; a co-visible **treemap** disk-usage
+> a search→results pane whose hits also **badge the columns**; an **indexed search field** in the
+> header (names and contents, from GNOME's LocalSearch index plus a live `fd` walk); a co-visible **treemap** disk-usage
 > view; symlink awareness; and recorded, undoable file actions. **Phase 7 — Files replacement** is in
 > progress (see the roadmap). Open follow-ups are in [`BACKLOG.md`](./BACKLOG.md). This file is the
 > *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and [`LOG.md`](./LOG.md)
@@ -146,7 +147,7 @@ In the columns (GNOME Files' keys where they exist):
 
 Anywhere in the window: Alt+← / Alt+→ back / forward, Alt+↑ parent folder, Alt+Home home,
 Ctrl+L location (focuses the console with `cd ` ready, with path completion; a line you're typing
-is kept), Ctrl+H hidden files, F5 or Ctrl+R reload (re-reads every column from disk). Type-ahead uses `/` because `hjkl` already move.
+is kept), Ctrl+F search (the header's search field; Enter shows the first hit, Esc clears it), Ctrl+H hidden files, F5 or Ctrl+R reload (re-reads every column from disk). Type-ahead uses `/` because `hjkl` already move.
 
 ### Standalone install (desktop app)
 
@@ -236,6 +237,8 @@ desktops); CI sets `ASTROLABE_REQUIRE_TRASH`, which turns that skip into a failu
   reversible-action model (`Reversible`/`OverwriteCheck`/`UndoCommit`), the `pkexec` elevation wrap,
   and the pure helpers that build the shell commands GUI actions run (trash/copy/move/compress) and
   parse a few inputs (`cd`, search). Self-contained and tested.
+- `src/search.rs` — the indexed search (`console` feature): the LocalSearch SPARQL and `fd`
+  command lines for a query, parsing their output, and merging the sources into one list.
 - `src/column.rs` — one Miller column: `GtkListView` over `GtkDirectoryList` (async + live
   file-monitor updates), dirs-first sort, hidden-files filter, selection persistence
   (`desired` + `SelectionCause`; a real pointer press asserts a *user* selection, so a lingering
@@ -634,8 +637,10 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       "photos 2/" if taken), then drops into rename on it. Undo trashes the folder.
 - [~] **Quality-of-life**: **"share via"** — **dropped** (out of scope; Phase 6 is otherwise complete).
 - [x] **Search → results view** (`results.rs`): a recognised search on the command line —
-      `grep`/`rg`/`find`/`fd`, the **index-backed** `locate`/`plocate` (a whole-machine filename search
-      answered from the plocate DB rather than a live walk), or a `glob <pattern>` convenience
+      `grep`/`rg`/`find`/`fd`, the **index-backed** `locate`/`plocate` (a filename search answered from
+      the plocate DB rather than a live walk – but with plocate 1.1.25's default `PRUNE_BIND_MOUNTS`,
+      `updatedb` skips a btrfs `@home` subvolume mounted at `/home`, so on such a machine the DB holds
+      nothing under home), or a `glob <pattern>` convenience
       (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
@@ -652,6 +657,21 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
       command runs. **Selecting a row steers the browser** to that file (directory + selection +
       preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.
+- [x] **Indexed search** (`search.rs`): a **search field in the header**, right of the title beside
+      the window controls (**Ctrl+F**), and the console verb **`search <words>`**, which runs the same
+      search and logs its result count. A query covers the **folder you're in** and everything below
+      it – the field fixes that folder when you start typing, so following a hit doesn't move the
+      search – and **"Search all of Home"** in the results header widens it. Words match in any order,
+      ignoring case. Results land in the results pane: **names first**, then **content hits**, the
+      first 20 with a snippet of the matching text. Two sources answer at once, each a killable
+      subprocess, and a new keystroke (150 ms settle) stops the last query's: **LocalSearch**, GNOME's
+      indexer, via `tinysparql query` (names by substring, ~70–300 ms over 70 000 files; contents
+      ranked by full-text word prefix, ~0.1 s, then snippets for the top 20, ~0.5 s for "the"); and a **live
+      `fd` walk** (`find` without it) for the names the index can't see – it skips hidden files and any
+      folder holding a `.git`, so repositories come from the walk. The walk honours `.gitignore`, and
+      hidden files count only while they're shown. Without LocalSearch the title says "names only".
+      The verb's stop button stops it and keeps what it found; a console `grep`/`find` that started
+      before a newer search and finishes after it logs its count without replacing the list.
 - [x] **Results routed into the browser**: while the results pane is open, the columns show **match
       badges** on directories (an accent pill counting the hits *inside* a directory's subtree) and a
       **faint accent wash on matched files** — so the hits are also navigable spatially, not just as a

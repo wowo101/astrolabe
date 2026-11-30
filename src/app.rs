@@ -68,6 +68,23 @@ pub struct App {
     /// so the pane is resizable; `None` until laid out.
     #[cfg(feature = "console")]
     results_split: Option<gtk::Paned>,
+    /// The header's search field; `None` until the header is built.
+    #[cfg(feature = "console")]
+    search_entry: Option<gtk::SearchEntry>,
+    /// The indexed search in flight or last shown (field or `search` verb).
+    #[cfg(feature = "console")]
+    search: Option<ActiveSearch>,
+    /// Bumped per indexed search, so a superseded one's late answers are dropped.
+    #[cfg(feature = "console")]
+    search_gen: Cell<u64>,
+    /// The folder the search field covers, fixed when its text goes from empty to
+    /// a query (so following a result doesn't move the search) and cleared with it.
+    #[cfg(feature = "console")]
+    field_scope: Option<PathBuf>,
+    /// The run id current when the results pane's list was last claimed: a
+    /// console search with an older id finishing later leaves the list alone.
+    #[cfg(feature = "console")]
+    results_claim: Cell<u64>,
     /// Commands still running, by run id — so a stop button can kill one.
     #[cfg(feature = "console")]
     running: RefCell<std::collections::HashMap<u64, gio::Subprocess>>,
@@ -232,6 +249,106 @@ struct ActionButtons {
     forward: Option<gtk::Button>,
     undo: Option<gtk::Button>,
     redo: Option<gtk::Button>,
+}
+
+/// An indexed search (the header field or the `search` verb): its query, the
+/// sources still answering, and the merged list shown in the results pane. Kept
+/// after it finishes so "Search all of Home" and Enter can reuse it.
+#[cfg(feature = "console")]
+struct ActiveSearch {
+    gen: u64,
+    query: crate::search::Query,
+    /// Started from the header field (else the `search` verb).
+    from_field: bool,
+    /// The subprocesses answering it, stopped if it's superseded.
+    procs: Vec<gio::Subprocess>,
+    /// Sources yet to answer.
+    pending: usize,
+    /// Stopped before every source answered.
+    stopped: bool,
+    merged: crate::search::Merged,
+    /// The `search` verb's transcript entry, which gets the summary.
+    run: Option<u64>,
+    /// Whether the index was asked (`tinysparql` installed), and whether it failed
+    /// to answer (LocalSearch not running).
+    index_asked: bool,
+    index_failed: bool,
+}
+
+#[cfg(feature = "console")]
+impl ActiveSearch {
+    /// The results title: counts, the query and its folder, and what's missing.
+    fn title(&self) -> String {
+        use crate::results::plural;
+        let names = self.merged.names();
+        let mut title = format!("{names} name{}", plural(names));
+        if self.index_asked && !self.index_failed {
+            title.push_str(&format!(" · {} in contents", self.merged.contents()));
+        }
+        title.push_str(&format!(
+            " — “{}” in {}",
+            self.query.text,
+            crate::search::scope_label(&self.query.scope)
+        ));
+        if !self.index_asked {
+            title.push_str(" · names only: LocalSearch isn't installed");
+        } else if self.index_failed {
+            title.push_str(" · names only: LocalSearch didn't answer");
+        }
+        if self.stopped {
+            title.push_str(" · stopped");
+        } else if self.pending > 0 {
+            title.push_str(" · searching…");
+        }
+        title
+    }
+
+    /// The `search` verb's one-line summary for the transcript.
+    fn summary(&self) -> String {
+        let n = self.merged.len();
+        format!("{n} result{}", crate::results::plural(n))
+    }
+}
+
+/// Spawn one source of indexed search `gen`; its answer comes back as a
+/// `SearchPart`. Returns the process so a superseded search can stop it; a
+/// failed spawn reports an empty, failed part at once.
+#[cfg(feature = "console")]
+fn spawn_search_job(
+    gen: u64,
+    job: crate::search::Job,
+    query: &crate::search::Query,
+    sender: &ComponentSender<App>,
+) -> Option<gio::Subprocess> {
+    let source = job.source;
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+    own_process_group(&launcher);
+    let argv: Vec<&std::ffi::OsStr> = job.argv.iter().map(|a| a.as_os_str()).collect();
+    let Ok(proc) = launcher.spawn(&argv) else {
+        sender.input(AppMsg::SearchPart { gen, source, rows: Vec::new(), ok: false });
+        return None;
+    };
+    let input = sender.input_sender().clone();
+    let q = query.clone();
+    let child = proc.clone();
+    glib::spawn_future_local(async move {
+        let (mut out, truncated) = read_stream_capped(child.stdout_pipe(), MAX_SEARCH_BYTES).await;
+        if truncated {
+            if let Some(nl) = out.rfind('\n') {
+                out.truncate(nl + 1);
+            }
+        }
+        // A walk that met unreadable folders exits non-zero with its hits
+        // intact; only the index's exit status says whether it answered.
+        let ok = child.wait_check_future().await.is_ok() || !source.is_index();
+        let rows = gio::spawn_blocking(move || crate::search::parse(source, &out, &q))
+            .await
+            .unwrap_or_default();
+        let _ = input.send(AppMsg::SearchPart { gen, source, rows, ok });
+    });
+    Some(proc)
 }
 
 /// Keyboard navigation directions (arrows or vim hjkl).
@@ -535,6 +652,30 @@ pub enum AppMsg {
     /// Close the results pane.
     #[cfg(feature = "console")]
     CloseResults,
+    /// Ctrl+F: focus the header's search field.
+    #[cfg(feature = "console")]
+    FocusSearch,
+    /// The search field's text settled (after its typing delay).
+    #[cfg(feature = "console")]
+    SearchField(String),
+    /// Esc in the search field: clear it and return to the columns.
+    #[cfg(feature = "console")]
+    SearchStop,
+    /// Enter in the search field: show the first result.
+    #[cfg(feature = "console")]
+    SearchActivate,
+    /// "Search all of Home": run the current search again over the home folder.
+    #[cfg(feature = "console")]
+    SearchWiden,
+    /// One source answered indexed search `gen`; `ok` is false when it failed
+    /// (LocalSearch not running, `fd` missing).
+    #[cfg(feature = "console")]
+    SearchPart {
+        gen: u64,
+        source: crate::search::Source,
+        rows: Vec<crate::results::ResultRow>,
+        ok: bool,
+    },
     /// Expand/collapse the map area (the seam-bar toggle) — flips the current state.
     #[cfg(feature = "treemap")]
     ToggleMap,
@@ -640,7 +781,8 @@ fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<
 }
 
 /// Window-wide shortcuts (keys no text field uses): Alt+←/→ back/forward, Alt+↑
-/// parent, Alt+Home home, Ctrl+L location, Ctrl+H hidden files, F5/Ctrl+R reload.
+/// parent, Alt+Home home, Ctrl+L location, Ctrl+F search, Ctrl+H hidden files,
+/// F5/Ctrl+R reload.
 fn window_shortcut(
     keyval: gtk::gdk::Key,
     state: gtk::gdk::ModifierType,
@@ -658,6 +800,8 @@ fn window_shortcut(
         Key::Home if alt => Some(AppMsg::NavigateTo(glib::home_dir())),
         #[cfg(feature = "console")]
         Key::l | Key::L if ctrl => Some(AppMsg::FocusLocation),
+        #[cfg(feature = "console")]
+        Key::f | Key::F if ctrl => Some(AppMsg::FocusSearch),
         Key::h | Key::H if ctrl => Some(AppMsg::SetShowHidden(!hidden_shown)),
         Key::F5 => Some(AppMsg::Reload),
         Key::r | Key::R if ctrl => Some(AppMsg::Reload),
@@ -1374,6 +1518,106 @@ impl App {
                 split.set_position(220);
             }
         }
+    }
+
+    /// Start an indexed search, superseding any in flight. `run` is the `search`
+    /// verb's transcript entry, if it came from the console. Each source answers
+    /// in its own `SearchPart`; the pane opens at once and fills as they do.
+    #[cfg(feature = "console")]
+    fn start_search(
+        &mut self,
+        query: crate::search::Query,
+        from_field: bool,
+        run: Option<u64>,
+        sender: &ComponentSender<Self>,
+    ) {
+        self.cancel_search();
+        let gen = self.search_gen.get() + 1;
+        self.search_gen.set(gen);
+        self.claim_results();
+        let jobs = crate::search::jobs(&query);
+        let index_asked = jobs.iter().any(|j| j.source.is_index());
+        let pending = jobs.len();
+        let procs = jobs
+            .into_iter()
+            .filter_map(|job| spawn_search_job(gen, job, &query, sender))
+            .collect();
+        let home = glib::home_dir();
+        let widen = query.scope != home && query.scope.starts_with(&home);
+        let search = ActiveSearch {
+            gen,
+            query,
+            from_field,
+            procs,
+            pending,
+            stopped: false,
+            merged: crate::search::Merged::default(),
+            run,
+            index_asked,
+            index_failed: false,
+        };
+        self.results.start(&search.query.scope, &search.title(), widen);
+        self.search = Some(search);
+        self.clear_search_index();
+        self.refresh_search_marks();
+        self.open_results();
+        if run.is_some() {
+            self.command_started();
+        }
+    }
+
+    /// Stop the indexed search's sources still answering (their late answers
+    /// are dropped by generation), keeping what it has listed. A `search` verb
+    /// still running is logged as stopped.
+    #[cfg(feature = "console")]
+    fn stop_search(&mut self) {
+        let Some(search) = self.search.as_mut().filter(|s| s.pending > 0) else {
+            return;
+        };
+        for proc in search.procs.drain(..) {
+            if !proc.has_exited() {
+                stop_process_group(&proc);
+            }
+        }
+        search.pending = 0;
+        search.stopped = true;
+        let run = search.run.take();
+        self.results.set_title(&search.title());
+        if let Some(run) = run {
+            self.finish_run(run, "stopped");
+        }
+    }
+
+    /// Stop the indexed search and forget it (another list replaces it).
+    #[cfg(feature = "console")]
+    fn cancel_search(&mut self) {
+        self.stop_search();
+        self.search = None;
+    }
+
+    /// Log `summary` as the result of console run `run` and end it.
+    #[cfg(feature = "console")]
+    fn finish_run(&self, run: u64, summary: &str) {
+        self.console.stream_output(run, summary);
+        self.console.finish_output(run);
+        self.command_finished();
+    }
+
+    /// Take the results pane for a search starting now: a console search that
+    /// started earlier and finishes later must not replace it (`SearchDone`).
+    #[cfg(feature = "console")]
+    fn claim_results(&self) {
+        self.results_claim.set(self.next_run.get());
+    }
+
+    /// Hide the results pane and the browser's search marks.
+    #[cfg(feature = "console")]
+    fn close_results(&self) {
+        self.results.clear();
+        self.results.widget.set_visible(false);
+        // Badges live with the results pane — clear them when it closes.
+        self.clear_search_index();
+        self.refresh_search_marks();
     }
 
     /// Build the routed-into-the-browser search index from the hits: the matched
@@ -2134,12 +2378,16 @@ impl SimpleComponent for App {
         let results = {
             let select = sender.input_sender().clone();
             let close = sender.input_sender().clone();
+            let widen = sender.input_sender().clone();
             crate::results::Results::new(
                 move |path, line| {
                     let _ = select.send(AppMsg::ResultSelected { path, line });
                 },
                 move || {
                     let _ = close.send(AppMsg::CloseResults);
+                },
+                move || {
+                    let _ = widen.send(AppMsg::SearchWiden);
                 },
             )
         };
@@ -2180,6 +2428,16 @@ impl SimpleComponent for App {
             results,
             #[cfg(feature = "console")]
             results_split: None,
+            #[cfg(feature = "console")]
+            search_entry: None,
+            #[cfg(feature = "console")]
+            search: None,
+            #[cfg(feature = "console")]
+            search_gen: Cell::new(0),
+            #[cfg(feature = "console")]
+            field_scope: None,
+            #[cfg(feature = "console")]
+            results_claim: Cell::new(0),
             #[cfg(feature = "console")]
             running: RefCell::new(std::collections::HashMap::new()),
             #[cfg(feature = "console")]
@@ -2373,6 +2631,35 @@ impl SimpleComponent for App {
             action_bar.append(&show_hidden);
 
             widgets.header_bar.pack_start(&action_bar);
+
+            // The search field, at the right end of the header beside the window
+            // controls (pack_end fills from the right, so it goes in first).
+            let search_entry = gtk::SearchEntry::new();
+            search_entry.set_placeholder_text(Some("Search"));
+            search_entry.set_tooltip_text(Some(
+                "Search names and contents below the current folder (Ctrl+F)",
+            ));
+            search_entry.set_valign(gtk::Align::Center);
+            search_entry.set_width_chars(18);
+            search_entry.set_search_delay(150);
+            {
+                let input = sender.input_sender().clone();
+                search_entry.connect_search_changed(move |e| {
+                    let _ = input.send(AppMsg::SearchField(e.text().to_string()));
+                });
+                let input = sender.input_sender().clone();
+                search_entry.connect_stop_search(move |_| {
+                    let _ = input.send(AppMsg::SearchStop);
+                });
+                let input = sender.input_sender().clone();
+                search_entry.connect_activate(move |_| {
+                    let _ = input.send(AppMsg::SearchActivate);
+                });
+            }
+            widgets.header_bar.remove(&widgets.view_controls);
+            widgets.header_bar.pack_end(&search_entry);
+            widgets.header_bar.pack_end(&widgets.view_controls);
+            model.search_entry = Some(search_entry);
             model.show_hidden_toggle = Some(show_hidden);
             model.buttons = ActionButtons {
                 back: Some(back),
@@ -3635,6 +3922,20 @@ impl SimpleComponent for App {
                     return;
                 }
 
+                // `search <words>` is app-owned too: the header field's indexed
+                // search below this folder, with its result count logged here.
+                if let Some(words) = crate::search::parse_verb(&cmd) {
+                    let run_id = self.next_run.get();
+                    self.next_run.set(run_id + 1);
+                    self.console.append_command(&cmd, Some(run_id), true);
+                    if let Some(query) =
+                        crate::search::Query::new(words, cwd.clone(), self.show_hidden.get())
+                    {
+                        self.start_search(query, false, Some(run_id), &sender);
+                    }
+                    return;
+                }
+
                 // Env mutations fold into the directory's context (each command is
                 // its own `sh -c`, so they wouldn't otherwise persist). Values are
                 // expanded against the effective env, so `export PATH=$PATH:/x`
@@ -3822,6 +4123,9 @@ impl SimpleComponent for App {
                 if let Some(proc) = self.running.borrow().get(&run) {
                     stop_process_group(proc);
                 }
+                if self.search.as_ref().is_some_and(|s| s.run == Some(run)) {
+                    self.stop_search();
+                }
             }
 
             #[cfg(feature = "console")]
@@ -3973,19 +4277,25 @@ impl SimpleComponent for App {
                 if errors.is_empty() || !stdout.trim().is_empty() {
                     // Show the list (even if empty) and record a one-line summary in
                     // the log (a result, not output), so the command + its outcome
-                    // build history without opening it.
+                    // build history without opening it. A search started since owns
+                    // the pane; this one only logs its count.
                     let (rows, total) = crate::results::parse(&stdout, &base);
                     let n = rows.len();
-                    // Route the hits into the browser (directory badges +
-                    // matched-file highlight) before handing rows to the list.
-                    self.build_search_index(&rows);
-                    self.results.set_rows(&query, &base, rows, total, truncated);
-                    self.open_results();
-                    self.refresh_search_marks();
+                    if run >= self.results_claim.get() {
+                        self.results_claim.set(run);
+                        // This list replaces an indexed search's.
+                        self.cancel_search();
+                        // Route the hits into the browser (directory badges +
+                        // matched-file highlight) before handing rows to the list.
+                        self.build_search_index(&rows);
+                        self.results.set_rows(&query, &base, rows, total, truncated);
+                        self.open_results();
+                        self.refresh_search_marks();
+                    }
                     let summary = if truncated {
                         format!("{n}+ results (output truncated)")
                     } else {
-                        format!("{total} result{}", if total == 1 { "" } else { "s" })
+                        format!("{total} result{}", crate::results::plural(total))
                     };
                     self.console.stream_output(run, &summary);
                 }
@@ -4002,11 +4312,123 @@ impl SimpleComponent for App {
 
             #[cfg(feature = "console")]
             AppMsg::CloseResults => {
-                self.results.clear();
-                self.results.widget.set_visible(false);
-                // Badges live with the results pane — clear them when it closes.
-                self.clear_search_index();
+                self.cancel_search();
+                self.close_results();
+                // Closing the pane ends the field's search too.
+                self.field_scope = None;
+                if let Some(entry) = &self.search_entry {
+                    entry.set_text("");
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::FocusSearch => {
+                if let Some(entry) = &self.search_entry {
+                    entry.grab_focus();
+                    entry.select_region(0, -1);
+                }
+            }
+
+            // The field covers the folder you were in when you started typing, until
+            // it's cleared — following a result moves you, not the search.
+            #[cfg(feature = "console")]
+            AppMsg::SearchField(text) => {
+                let scope = self
+                    .field_scope
+                    .clone()
+                    .or_else(|| self.nav.deepest())
+                    .unwrap_or_else(|| self.nav.root().to_path_buf());
+                match crate::search::Query::new(&text, scope.clone(), self.show_hidden.get()) {
+                    Some(query) => {
+                        self.field_scope = Some(scope);
+                        self.start_search(query, true, None, &sender);
+                    }
+                    None => {
+                        // Emptied: end the field's search and close what it showed
+                        // (not a console search that has replaced it since).
+                        self.field_scope = None;
+                        if self.search.as_ref().is_some_and(|s| s.from_field) {
+                            self.cancel_search();
+                            self.close_results();
+                        }
+                    }
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SearchStop => {
+                if let Some(entry) = &self.search_entry {
+                    entry.set_text("");
+                }
+                self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SearchActivate => {
+                let first = self
+                    .search
+                    .as_ref()
+                    .and_then(|s| s.merged.rows().next())
+                    .map(|r| r.path.clone());
+                if let Some(path) = first {
+                    self.reveal_entry(&path, None);
+                    self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SearchWiden => {
+                if let Some(search) = self.search.as_mut() {
+                    let home = glib::home_dir();
+                    let query = search.query.with_scope(home.clone());
+                    let from_field = search.from_field;
+                    if from_field {
+                        self.field_scope = Some(home);
+                    }
+                    // A `search` verb still running carries on over Home: its
+                    // transcript entry moves to the widened search (and its
+                    // spinner count with it, as `start_search` takes one again).
+                    let run = search.run.take();
+                    if run.is_some() {
+                        self.command_finished();
+                    }
+                    self.start_search(query, from_field, run, &sender);
+                }
+            }
+
+            #[cfg(feature = "console")]
+            AppMsg::SearchPart { gen, source, rows, ok } => {
+                let Some(search) = self.search.as_mut().filter(|s| s.gen == gen && s.pending > 0)
+                else {
+                    return; // superseded or stopped
+                };
+                search.pending -= 1;
+                if source.is_index() && !ok {
+                    search.index_failed = true;
+                }
+                // Ranked content hits come bare; ask for the first ones' snippets.
+                if source == crate::search::Source::IndexContents && ok {
+                    if let Some(job) = crate::search::snippets_job(&search.query, &rows) {
+                        search.pending += 1;
+                        if let Some(proc) = spawn_search_job(gen, job, &search.query, &sender) {
+                            search.procs.push(proc);
+                        }
+                    }
+                }
+                for splice in search.merged.add(source, rows) {
+                    self.results.splice(splice.pos, splice.remove, splice.add);
+                }
+                self.results.set_title(&search.title());
+                let finished = (search.pending == 0).then(|| {
+                    search.procs.clear();
+                    (search.run.take(), search.summary())
+                });
+                let all: Vec<crate::results::ResultRow> = search.merged.rows().cloned().collect();
+                self.build_search_index(&all);
                 self.refresh_search_marks();
+                if let Some((Some(run), summary)) = finished {
+                    self.finish_run(run, &summary);
+                }
             }
 
             // Flip the map's expanded/collapsed state from the seam-bar toggle.

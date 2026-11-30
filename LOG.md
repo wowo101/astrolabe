@@ -5,6 +5,71 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Indexed search: a header field over LocalSearch and a live walk
+
+Wolfgang asked for search, ideally indexed, and chose: LocalSearch with an `fd` walk for its gaps; a
+Ctrl+F field in the header, left of the window controls, plus a console verb; the current folder's
+subtree with a way to widen to Home; names first, then contents.
+
+**What the machine offers, measured.** LocalSearch 3.12 is now installed (as a Nautilus dependency)
+and running: 72 566 files indexed under `$HOME`, contents included. That falsifies the 2026-07-04
+survey's "no usable content indexer". It skips hidden files and every folder holding a `.git`, so
+none of `~/Repositories` is in it. plocate's DB, meanwhile, has **no entries under `/home`**:
+`/home` is the btrfs subvolume `@home` from the same device as `/`, `updatedb` reads that as a bind
+mount, and `PRUNE_BIND_MOUNTS = "yes"` prunes it. So the `locate` verb has been finding nothing in
+home here; README and DESIGN now say so. Fixing it is a root edit to `/etc/updatedb.conf`, left to
+Wolfgang.
+
+**Querying LocalSearch.** `localsearch search` has no folder scope and mixes names with contents, so
+we send our own SPARQL through `tinysparql query --dbus-service org.freedesktop.LocalSearch3`.
+Traps found on the way: without a `GRAPH tracker:FileSystem { … }` clause the same name query took
+12–35 s (it walks every graph); with it, ~70–300 ms for a substring scan. Full-text with snippets in
+the ranked query took 8–23 s for a common prefix (`the*`, `a*` – the review measured it): the index
+builds a snippet for every match before it ranks and limits, and a ranked-and-limited subquery
+returns the literal `v_ie:ftsSnippet` in place of the snippet. So contents come in two steps:
+ranked URLs (~0.1 s for `the*`), then snippets for the top 20 by URL (~0.5 s), filled in place.
+`tinysparql query --arg` fails to parse values in 3.12 ("Invalid parameter type"), so literals are
+escaped into the query instead. The CLI prints `None` for an empty answer and joins columns with
+`, `, so each row is projected as one marked string (`astrolabe:<uri>\t<snippet>`). Names use a
+substring scan (`CONTAINS(LCASE(?name), …)`) because full-text matches only word prefixes, and a
+name search should find `strolab` in `astrolabe`. Contents use full-text with each word as a prefix
+term.
+
+**Both sources always run.** Running `fd` only "where the index doesn't reach" would need knowing
+where the `.git` folders are, which is itself a walk. A warm `fd` over `~` takes ~65 ms, so the walk
+runs beside the index on every query and the merge dedupes. Batches append below the names already
+listed and content hits stay last, so nothing on screen jumps when a slower source lands; a content
+hit whose name also matches moves up. Each source is its own process group, killed when a keystroke
+supersedes it; a generation number drops late answers.
+
+**Scope.** The field fixes its folder when its text goes from empty to a query: clicking a hit
+navigates, and a scope that followed the cwd would re-run the search under you. "Search all of Home"
+appears while the scope sits below home.
+
+**Checked:** unit tests for escaping, full-text terms, parsing (index rows, walk lines, hidden paths,
+missing files) and the merge's splices; mutating the hidden filter and the content-to-name move made
+the parse and merge tests fail. A throwaway test ran the generated commands against the live index
+(names, contents and walk all answered; `strolab` in home came only from the walk, inside repos). A
+throwaway hook on Broadway typed "borges" into the field over `~/Documents` and rendered the window:
+field beside the window controls, 1 name and 49 content hits, badges in the columns. After the
+review fixes, "the" over Home had every source answered within 2 s (1918 names, 129 content hits),
+and the generated snippet query returned 20 snippets in 0.5 s.
+
+**Review fixes.** An independent review found, besides the snippet cost: stopping the verb dropped
+the search, leaving "searching…" forever (stop now keeps the list and says "stopped"); emptying the
+field closed a console `search` that had replaced it (searches now record whether the field started
+them); widening a running verb logged it as stopped (its transcript entry moves to the widened
+search); a slow `grep` finishing after a newer search replaced its list (the pane now has a claim, the
+run id current when a search started, and an older console search only logs its count); a scope
+reached through a symlink got no index hits (the scope is resolved first); a content hit promoted to
+the names lost its snippet.
+
+**Seen, not changed.** LocalSearch returns some documents for "borges" whose snippet shows only
+"BORGMANN" (stemming is off; an exact `fts:match "borges"` returns them too). That's the index's
+answer; we show it as given.
+
+---
+
 ## 2026-11-24 — One-pixel dividers, path rule, lighter sort label, square map corner
 
 Four refinements Wolfgang asked for.

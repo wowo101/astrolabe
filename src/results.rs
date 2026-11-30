@@ -1,7 +1,8 @@
-//! The search results pane (the `console` feature): a list of grep/find hits
-//! shown between the console and the browser. A recognised search command
-//! (grep/rg/find/fd/glob/locate) routes its output here instead of the transcript;
-//! selecting a row steers the browser to that file; closing hides the pane.
+//! The search results pane (the `console` feature): a list of hits shown between
+//! the console and the browser. A recognised search command (grep/rg/find/fd/
+//! glob/locate) routes its output here instead of the transcript, and the indexed
+//! search (`search.rs`) fills it in batches as its sources answer; selecting a row
+//! steers the browser to that file; closing hides the pane.
 //!
 //! The list is a **virtualised `GtkListView`** over a `gio::ListStore` of
 //! `ResultObject`s, so only the handful of rows on screen are ever realised as
@@ -22,7 +23,7 @@ use relm4::gtk::{self, gio, glib, pango, prelude::*};
 /// one `ResultRow` per hit — so a match-everything search would still allocate
 /// millions of objects synchronously. We show the first `MAX_ROWS` and report the
 /// true total; the stdout feeding the parse is byte-capped upstream (`MAX_SEARCH_BYTES`).
-const MAX_ROWS: usize = 5000;
+pub(crate) const MAX_ROWS: usize = 5000;
 
 /// One result: a file, an optional line number (grep), and the matched text.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,16 +72,20 @@ pub struct Results {
     pub widget: gtk::Box,
     store: gio::ListStore,
     title: gtk::Label,
+    /// "Search all of Home", shown while an indexed search covers a folder below it.
+    widen: gtk::Button,
     /// The directory the results are relative to (read by `bind` for display).
     base: Rc<RefCell<PathBuf>>,
 }
 
 impl Results {
     /// `on_select` fires with a result's absolute path and optional line (grep
-    /// hit) when a row is activated; `on_close` fires on the close button.
+    /// hit) when a row is activated; `on_close` fires on the close button and
+    /// `on_widen` on "Search all of Home".
     pub fn new(
         on_select: impl Fn(PathBuf, Option<u32>) + 'static,
         on_close: impl Fn() + 'static,
+        on_widen: impl Fn() + 'static,
     ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("results-pane");
@@ -96,7 +101,12 @@ impl Results {
         close.add_css_class("flat");
         close.set_tooltip_text(Some("Close results"));
         close.connect_clicked(move |_| on_close());
+        let widen = gtk::Button::with_label("Search all of Home");
+        widen.add_css_class("flat");
+        widen.set_visible(false);
+        widen.connect_clicked(move |_| on_widen());
         header.append(&title);
+        header.append(&widen);
         header.append(&close);
         widget.append(&header);
 
@@ -188,6 +198,7 @@ impl Results {
             widget,
             store,
             title,
+            widen,
             base,
         }
     }
@@ -204,23 +215,49 @@ impl Results {
         total: usize,
         truncated: bool,
     ) {
-        *self.base.borrow_mut() = base.to_path_buf();
         let shown = rows.len();
         let count = if truncated {
             format!("{shown}+ results (output truncated)")
         } else if total > shown {
             format!("{shown} of {total} results")
         } else {
-            format!("{total} result{}", if total == 1 { "" } else { "s" })
+            format!("{total} result{}", plural(total))
         };
-        self.title.set_text(&format!("{count} — {}", query.trim()));
+        self.start(base, &format!("{count} — {}", query.trim()), false);
+        self.splice(0, 0, rows);
+    }
+
+    /// Empty the list for a new set of results relative to `base`, titled
+    /// `title`; `widen` shows "Search all of Home".
+    pub fn start(&self, base: &Path, title: &str, widen: bool) {
+        *self.base.borrow_mut() = base.to_path_buf();
         self.store.remove_all();
+        self.set_title(title);
+        self.widen.set_visible(widen);
+    }
+
+    pub fn set_title(&self, title: &str) {
+        self.title.set_text(title);
+    }
+
+    /// At `pos`, remove `remove` rows and insert `rows`. Rows elsewhere keep their
+    /// place (and the list its scroll position), so results can arrive in batches.
+    pub fn splice(&self, pos: u32, remove: u32, rows: Vec<ResultRow>) {
         let objects: Vec<ResultObject> = rows.into_iter().map(ResultObject::new).collect();
-        self.store.extend_from_slice(&objects);
+        self.store.splice(pos, remove, &objects);
     }
 
     pub fn clear(&self) {
         self.store.remove_all();
+    }
+}
+
+/// The plural suffix for a count of `n`: `"s"` unless `n` is 1.
+pub(crate) fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
     }
 }
 

@@ -25,6 +25,8 @@ mod favourites;
 mod launch;
 #[cfg(feature = "console")]
 mod results;
+#[cfg(feature = "console")]
+mod search;
 mod powerline;
 mod preview;
 mod properties;

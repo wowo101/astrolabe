@@ -793,8 +793,8 @@ pub(crate) fn stop_process_group(proc: &gio::Subprocess) {
 
 /// If `cmd` is a recognised search, return the shell command to run for it
 /// (grep/rg/ag/find/fd as typed; `locate`/`plocate` as typed — an *index-backed*
-/// filename search over the whole machine, answered from the plocate DB rather than
-/// a live walk; `glob PAT` → `find . -name PAT`). Its output is routed to the results
+/// filename search over whatever `updatedb` indexed, answered from the plocate DB
+/// rather than a live walk; `glob PAT` → `find . -name PAT`). Its output is routed to the results
 /// pane rather than the transcript.
 pub(crate) fn search_command(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();

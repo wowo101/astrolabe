@@ -405,12 +405,20 @@ deferred (it needs per-command knowledge — a future `carapace`-if-present laye
 **Search results are a second, transient view that drives navigation.** A recognised search
 (`grep`/`rg`/`find`/`fd`/`glob`, plus the **index-backed** `locate`/`plocate`) is still just a command
 on the one surface — echoed and recorded — but its *output* is a set of paths, so it routes to a
-**results pane** (between the console and the browser) instead of the transcript. Recognising `locate`
-is the deliberate small step from *searching* (a live walk with `find`/`grep`) to *querying an index*:
-the plocate DB already exists on the machine, so a whole-machine filename search is one recognised verb
-away, answered instantly and routed through the exact same launchpad — the "insight" faculty reusing an
-index the system already maintains, with no indexer of our own to build or keep fresh. (Content
-indexing would need an indexer we don't have, so it stays a live `rg`.) The pane is not a Miller column; it's a flat, **virtualised**
+**results pane** (between the console and the browser) instead of the transcript.
+
+**Search reuses the indexes the desktop already keeps; we build none of our own.** The header's search
+field (and its console twin, `search <words>`) asks **LocalSearch**, the indexer GNOME runs anyway,
+for names and full-text contents, and runs a **live `fd` walk** beside it for what the index can't
+see. Each covers the other's gap: LocalSearch skips hidden files and any
+folder holding a `.git` – all of a developer's repositories – while the walk has no contents. So both
+always run, killable, and merge into one list: names first (each source's batch appended as it lands,
+so rows on screen never jump), content hits after. The field is a navigation gesture, so it isn't
+logged (P3); the typed verb is, with its result count. A search covers the folder you're in, fixed
+when you start typing – following a hit moves *you*, not the search. `locate` stays a recognised
+verb, but plocate's DB is only as good as `updatedb.conf`: with plocate 1.1.25's default
+`PRUNE_BIND_MOUNTS`, a btrfs `@home` subvolume at `/home` is pruned as a bind mount and home is
+missing from the DB entirely. The pane is not a Miller column; it's a flat, **virtualised**
 (`GtkListView`) list whose job is to be a **launchpad**: selecting a hit steers the browser to that
 file (directory + selection + preview). Virtualised so scrolling a large result set stays smooth;
 but virtualisation bounds only the *widgets*, so the *model* is capped (first 5000 rows, with an
