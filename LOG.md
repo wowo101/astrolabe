@@ -5,6 +5,24 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Results list: hovering no longer selects
+
+Wolfgang: with the pointer resting over the results list, each ↓ moved the highlight down and then it
+jumped back to the row under the pointer; the next ↓ jumped down again, the one after had to be
+pressed twice.
+
+**Cause (from GTK 4.24.1's source, `gtklistfactorywidget.c`):** with `single-click-activate` on, each
+row's motion controller runs `list.select-item` on **enter**. GTK re-sends enter when the rows change
+under a pointer that hasn't moved, so the row beneath the pointer kept taking the selection back from
+the keyboard. Nothing else in GTK or our code selects on hover. Not reproduced headless: Broadway has
+no pointer without a browser client, and no headless browser or pointer injector is installed here.
+
+**Fix:** single-click mode is off. Each row carries its own click gesture that opens the result on a
+single click (it claims nothing, so the list's own gesture still selects the clicked row); Enter and
+a double click open it through `activate`. Arrow keys only move the highlight, as before.
+
+---
+
 ## 2026-11-30 — Columns scroll to their first search hit; a stronger match wash
 
 Wolfgang asked that navigating search results scroll the folders with results, and the first

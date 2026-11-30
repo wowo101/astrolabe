@@ -657,7 +657,7 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       **stderr** (errors) goes to the transcript; a search that printed only errors leaves the pane
       closed. Concurrent searches each keep their own query and base directory. The command + a `N results` summary are recorded in the
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
-      command runs. **Selecting a row steers the browser** to that file (directory + selection +
+      command runs. **Clicking a row (or Enter on it) steers the browser** to that file (directory + selection +
       preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.
 - [x] **Indexed search** (`search.rs`): type **`s <words>`** in the console (long form `search`;
       **Ctrl+F** puts `s ` there) and the results pane right below the line fills **as you type**;

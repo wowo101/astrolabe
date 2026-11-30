@@ -120,13 +120,47 @@ impl Results {
             .can_unselect(true)
             .build();
 
+        let on_select: Rc<dyn Fn(PathBuf, Option<u32>)> = Rc::new(on_select);
+        // Steer the browser to the result `item` shows.
+        let open = {
+            let on_select = on_select.clone();
+            move |obj: Option<glib::Object>| {
+                if let Some(obj) = obj.and_downcast::<ResultObject>() {
+                    let r = obj.row();
+                    on_select(r.path, r.line);
+                }
+            }
+        };
+        let open: Rc<dyn Fn(Option<glib::Object>)> = Rc::new(open);
+
         // A row is a fixed [location, matched-text] pair; build the structure once
         // (setup) and fill it per item (bind), so the view can recycle widgets.
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        let row_open = open.clone();
+        factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("results-row");
+            // A single click opens the result. The list's own single-click mode
+            // would do that too, but it also selects whichever row the pointer
+            // *enters* – and GTK re-sends that enter when the rows change under a
+            // still pointer, so arrowing down with the pointer over the list kept
+            // snapping the highlight back to the row beneath it. The list's own
+            // gesture still selects the clicked row (this one claims nothing).
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_PRIMARY);
+            {
+                let item = item.downgrade();
+                let open = row_open.clone();
+                click.connect_released(move |_, n_press, _, _| {
+                    if n_press == 1 {
+                        if let Some(item) = item.upgrade() {
+                            open(item.item());
+                        }
+                    }
+                });
+            }
+            row.add_controller(click);
             let loc = gtk::Label::builder()
                 .xalign(0.0)
                 .css_classes(["monospace", "results-loc"])
@@ -185,21 +219,9 @@ impl Results {
 
         let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("results-list");
-        // Selecting a result steers the browser — a single click is the gesture.
-        list.set_single_click_activate(true);
-        {
-            let on_select = Rc::new(on_select);
-            list.connect_activate(move |list, pos| {
-                if let Some(obj) = list
-                    .model()
-                    .and_then(|m| m.item(pos))
-                    .and_downcast::<ResultObject>()
-                {
-                    let r = obj.row();
-                    on_select(r.path, r.line);
-                }
-            });
-        }
+        // Enter (and a double click) open the result too; arrow keys only move
+        // the highlight.
+        list.connect_activate(move |list, pos| open(list.model().and_then(|m| m.item(pos))));
 
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
