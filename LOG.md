@@ -5,6 +5,43 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-11-30 — Search moves into the console as `s`; one result per file
+
+Wolfgang's first use: results appearing below the console while he typed in the header felt wrong –
+the answer showed up away from the question. He offered two fixes: an `s` shortcut for the search
+command, or a command/search switch on the console. **The design gave.** We chose `s <words>`,
+searched live as you type: a mode switch would add a state to the one surface that you'd have to
+see and remember, and a verb is already how the console says "this line is a search" (`cd` works
+the same way). Ctrl+F puts `s ` in the line, as Ctrl+L puts `cd `. The header field is gone.
+
+- The console reports its line once typing pauses for 150 ms. An `s <words>` line runs the search
+  (not logged – typing is navigation, P3). Enter logs it and *adopts* the live search, so it doesn't
+  run again; its count lands in the transcript when every source has answered. Esc on a search line
+  clears it, and that closes the results.
+- Completion skips a search's words: path suggestions for "borges" were noise, and a dropdown would
+  take the arrow keys.
+- `s` isn't on PATH here, so the short verb shadows nothing.
+
+**One entry per file.** Wolfgang asked for each matching file once, at its first match. The indexed
+search already listed each file once; a console `grep`/`rg` listed one row per matching line.
+`results::parse` now keeps a file's first line only, and the count is of files.
+
+**`locate` stays.** It's the standard command from the plocate package (`/usr/bin/locate`), not
+something Astrolabe added. It found nothing in home because of `/etc/updatedb.conf`'s
+`PRUNE_BIND_MOUNTS`; fixing that needs root, so it's Wolfgang's to run.
+
+**Review fixes.** A second review found edge cases, now handled: ↑ recalling a submitted search
+that was still running stopped and restarted it (a line matching the current search, typed or
+submitted, now leaves it alone); adoption ignored the hidden-files setting (queries now compare
+words, folder and hidden); "Search all of Home" didn't resolve symlinks, so Enter re-ran a widened
+search; skipping completion for a search's words also dropped history suggestions (only path
+completion is skipped now).
+
+**Checked:** parse tests for `s`/`search` and one-row-per-file; on Broadway, Ctrl+F then typing
+"borges" over `~/Documents` filled the pane under the console line (1 name, 49 content hits).
+
+---
+
 ## 2026-11-30 — Indexed search: a header field over LocalSearch and a live walk
 
 Wolfgang asked for search, ideally indexed, and chose: LocalSearch with an `fd` walk for its gaps; a

@@ -266,25 +266,25 @@ pub(crate) fn plural(n: usize) -> &'static str {
 /// glob/locate — even one containing `:`); `path:line:text` or `path:text` whose
 /// `path` is an existing file (grep/rg with or without line numbers — piped rg and
 /// `grep -r` omit them); `path:line:text` by shape (a file since removed); else a
-/// bare path. Returns `(rows, total)` where `rows` is capped at `MAX_ROWS` (so the
+/// bare path. A file appears once, at its first match (grep prints a line per
+/// match). Returns `(rows, total)` where `rows` is capped at `MAX_ROWS` (so the
 /// intermediate `Vec` can't blow up on a match-everything search) and `total`
-/// counts every non-empty line, so the caller can report `shown of total`.
+/// counts every matching file, so the caller can report `shown of total`.
 pub fn parse(output: &str, base: &Path) -> (Vec<ResultRow>, usize) {
     let mut rows = Vec::new();
-    let mut total = 0;
+    let mut files = std::collections::HashSet::new();
     for line in output.lines() {
         if line.trim().is_empty() {
             continue;
         }
-        total += 1;
-        // Count every hit, but stop *storing* past the cap (the title still gets
+        let row = parse_line(line, base);
+        // Count every file, but stop *storing* past the cap (the title still gets
         // the true total; the model only ever holds `MAX_ROWS`).
-        if rows.len() >= MAX_ROWS {
-            continue;
+        if files.insert(row.path.clone()) && rows.len() < MAX_ROWS {
+            rows.push(row);
         }
-        rows.push(parse_line(line, base));
     }
-    (rows, total)
+    (rows, files.len())
 }
 
 fn parse_line(line: &str, base: &Path) -> ResultRow {
@@ -368,7 +368,7 @@ mod tests {
         std::fs::create_dir_all(base.join("src")).unwrap();
         std::fs::write(base.join("src/a.rs"), b"").unwrap();
         std::fs::write(base.join("odd:name"), b"").unwrap();
-        let out = "src/a.rs:    fn x(): u8\nodd:name\nodd:name:12:hit\n";
+        let out = "src/a.rs:    fn x(): u8\nodd:name\n";
         let (rows, _) = parse(out, &base);
         assert_eq!(rows[0].path, base.join("src/a.rs"));
         assert_eq!(rows[0].line, None);
@@ -376,7 +376,8 @@ mod tests {
         // A whole line naming a file with a colon is that file.
         assert_eq!(rows[1].path, base.join("odd:name"));
         assert_eq!(rows[1].text, "");
-        assert_eq!((rows[2].path.clone(), rows[2].line), (base.join("odd:name"), Some(12)));
+        let (rows, _) = parse("odd:name:12:hit\n", &base);
+        assert_eq!((rows[0].path.clone(), rows[0].line), (base.join("odd:name"), Some(12)));
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -384,6 +385,15 @@ mod tests {
     fn absolute_paths_kept() {
         let (rows, _) = parse("/etc/hosts\n", Path::new("/b"));
         assert_eq!(rows[0].path, PathBuf::from("/etc/hosts"));
+    }
+
+    #[test]
+    fn one_row_per_file_at_its_first_match() {
+        let out = "a.rs:3:first\na.rs:9:second\nb.rs:1:x\na.rs:12:third\n";
+        let (rows, total) = parse(out, Path::new("/p"));
+        assert_eq!(total, 2);
+        let got: Vec<_> = rows.iter().map(|r| (r.path.to_str().unwrap(), r.line)).collect();
+        assert_eq!(got, [("/p/a.rs", Some(3)), ("/p/b.rs", Some(1))]);
     }
 
     #[test]

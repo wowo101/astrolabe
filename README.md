@@ -8,8 +8,8 @@ mental model of the machine, and to replace GNOME Files for day-to-day use.
 > `hjkl`) and mouse navigation; a rich file preview (image with pinch-zoom, PDF, rendered Markdown,
 > pretty-printed JSON, broad-language syntax highlighting) below a metadata header; a
 > chat-style **command surface** (the `console` feature) with live autocomplete, history recall, and
-> a search→results pane whose hits also **badge the columns**; an **indexed search field** in the
-> header (names and contents, from GNOME's LocalSearch index plus a live `fd` walk); a co-visible **treemap** disk-usage
+> a search→results pane whose hits also **badge the columns**; a live **indexed search**, `s <words>`
+> in the console (names and contents, from GNOME's LocalSearch index plus a live `fd` walk); a co-visible **treemap** disk-usage
 > view; symlink awareness; and recorded, undoable file actions. **Phase 7 — Files replacement** is in
 > progress (see the roadmap). Open follow-ups are in [`BACKLOG.md`](./BACKLOG.md). This file is the
 > *current state*; see [`DESIGN.md`](./DESIGN.md) for the design principles and [`LOG.md`](./LOG.md)
@@ -147,7 +147,7 @@ In the columns (GNOME Files' keys where they exist):
 
 Anywhere in the window: Alt+← / Alt+→ back / forward, Alt+↑ parent folder, Alt+Home home,
 Ctrl+L location (focuses the console with `cd ` ready, with path completion; a line you're typing
-is kept), Ctrl+F search (the header's search field; Enter shows the first hit, Esc clears it), Ctrl+H hidden files, F5 or Ctrl+R reload (re-reads every column from disk). Type-ahead uses `/` because `hjkl` already move.
+is kept), Ctrl+F search (focuses the console with `s ` ready; a line you're typing is kept), Ctrl+H hidden files, F5 or Ctrl+R reload (re-reads every column from disk). Type-ahead uses `/` because `hjkl` already move.
 
 ### Standalone install (desktop app)
 
@@ -644,7 +644,8 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       (→ `find . -name`) — runs as usual but
       **routes its output to a results pane** instead of the transcript (the command is still echoed +
       recorded). The pane is a **virtualised `GtkListView`** between the console and the browser,
-      **resizable** (a paned handle) and **closeable**; grep hits show `path:line  match`, find/glob/locate
+      **resizable** (a paned handle) and **closeable**; a file is listed **once, at its first match**
+      (grep prints a line per match; the count is of files); grep hits show `path:line  match`, find/glob/locate
       show paths. The `GtkListView` virtualises the *widgets* (only on-screen rows are built); the
       *model* is capped at the first **5000** rows (with an `N of M results` note), the **parse** stops
       storing past that cap, and the **upstream stdout read is byte-capped** (8 MiB → the pipe is
@@ -657,11 +658,12 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       log (building history, without opening it), and a **busy spinner** shows in the seam bar while any
       command runs. **Selecting a row steers the browser** to that file (directory + selection +
       preview) and, for a grep hit, **scrolls the preview to + highlights the matched line**.
-- [x] **Indexed search** (`search.rs`): a **search field in the header**, right of the title beside
-      the window controls (**Ctrl+F**), and the console verb **`search <words>`**, which runs the same
-      search and logs its result count. A query covers the **folder you're in** and everything below
-      it – the field fixes that folder when you start typing, so following a hit doesn't move the
-      search – and **"Search all of Home"** in the results header widens it. Words match in any order,
+- [x] **Indexed search** (`search.rs`): type **`s <words>`** in the console (long form `search`;
+      **Ctrl+F** puts `s ` there) and the results pane right below the line fills **as you type**;
+      **Enter** logs the search with its result count; **Esc** clears the line, closing the results
+      of a search still being typed. A search's words get history suggestions, no path completion. A query covers the **folder you're in** and everything
+      below it – fixed when the line becomes a search, so following a hit doesn't move it – and
+      **"Search all of Home"** in the results header widens it. Words match in any order,
       ignoring case. Results land in the results pane: **names first**, then **content hits**, the
       first 20 with a snippet of the matching text. Two sources answer at once, each a killable
       subprocess, and a new keystroke (150 ms settle) stops the last query's: **LocalSearch**, GNOME's
@@ -670,10 +672,10 @@ are back too (Phase 7), and the 1px dividers shipped (Phase 2); other once-liste
       `fd` walk** (`find` without it) for the names the index can't see – it skips hidden files and any
       folder holding a `.git`, so repositories come from the walk. The walk honours `.gitignore`, and
       hidden files count only while they're shown. Without LocalSearch the title says "names only".
-      The verb's stop button stops it and keeps what it found; a console `grep`/`find` that started
+      A submitted search's stop button stops it and keeps what it found; a console `grep`/`find` that started
       before a newer search and finishes after it logs its count without replacing the list.
 - [x] **Results routed into the browser**: while the results pane is open, the columns show **match
-      badges** on directories (an accent pill counting the hits *inside* a directory's subtree) and a
+      badges** on directories (an accent pill counting the matching files *inside* a directory's subtree) and a
       **faint accent wash on matched files** — so the hits are also navigable spatially, not just as a
       flat list. Computed from a shared index (matched paths + per-ancestor counts) built once per
       search; consulted per *visible* row, so there's no cross-folder concurrency problem. Lives with

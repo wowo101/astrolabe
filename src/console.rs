@@ -34,6 +34,10 @@ const OUTPUT_CAP: usize = 256 * 1024;
 /// tick instead of one per 4 KiB chunk.
 const OUTPUT_REFRESH: std::time::Duration = std::time::Duration::from_millis(80);
 
+/// How long typing pauses before the line goes to `on_line` (the live search):
+/// long enough to skip the keystrokes of a word, short enough to feel live.
+const LINE_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// A running command's output block, owned by the transcript it was started in,
 /// whichever directory is shown when its output arrives.
 struct RunBlock {
@@ -130,11 +134,13 @@ const MAX_TRANSCRIPTS: usize = 128;
 impl Console {
     /// `breadcrumb` is the app's path bar, embedded as the seam bar between the
     /// transcript and the input. `on_submit` fires with the (trimmed, non-empty)
-    /// command on Enter; `on_stop` with a run id when its stop button is clicked.
+    /// command on Enter; `on_stop` with a run id when its stop button is clicked;
+    /// `on_line` with the line as typed, once typing pauses (the live search).
     pub fn new(
         breadcrumb: &gtk::Box,
         on_submit: impl Fn(String) + 'static,
         on_stop: impl Fn(u64) + 'static,
+        on_line: impl Fn(String) + 'static,
     ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("console");
@@ -222,6 +228,25 @@ impl Console {
             let completer = completer.clone();
             input.buffer().connect_changed(move |_| completer.on_changed());
         }
+        // The line once typing pauses (LINE_SETTLE), for the live search.
+        {
+            let settle: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+            let on_line = Rc::new(on_line);
+            input.buffer().connect_changed(move |buffer| {
+                if let Some(id) = settle.take() {
+                    id.remove();
+                }
+                let buffer = buffer.clone();
+                let on_line = on_line.clone();
+                let pending = settle.clone();
+                let id = glib::timeout_add_local_once(LINE_SETTLE, move || {
+                    pending.take(); // fired: nothing left to remove
+                    let (start, end) = buffer.bounds();
+                    on_line(buffer.text(&start, &end, false).to_string());
+                });
+                settle.replace(Some(id));
+            });
+        }
 
         // Key handling (capture phase, before the TextView acts):
         //   Enter   — accept the dropdown selection, else submit the line;
@@ -296,6 +321,14 @@ impl Console {
                 gdk::Key::Up if recall(-1) => glib::Propagation::Stop,
                 gdk::Key::Down if recall(1) => glib::Propagation::Stop,
                 gdk::Key::Escape if completer.dismiss() => glib::Propagation::Stop,
+                // Esc on a search line clears it (and so closes its results).
+                gdk::Key::Escape
+                    if crate::search::parse_verb(&buffer.text(&buffer.start_iter(), &buffer.end_iter(), false))
+                        .is_some() =>
+                {
+                    buffer.set_text("");
+                    glib::Propagation::Stop
+                }
                 _ => {
                     // Any other key is editing → leave the recall chain.
                     recall_idx.set(None);
@@ -582,6 +615,18 @@ impl Console {
         }
         buffer.place_cursor(&buffer.end_iter());
         self.input.grab_focus();
+    }
+
+    /// The line being typed.
+    pub fn line(&self) -> String {
+        let buffer = self.input.buffer();
+        let (start, end) = buffer.bounds();
+        buffer.text(&start, &end, false).to_string()
+    }
+
+    /// Empty the line being typed.
+    pub fn clear_line(&self) {
+        self.input.buffer().set_text("");
     }
 
     /// Show/hide the history transcript (animated). The command line (path bar +

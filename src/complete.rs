@@ -392,7 +392,7 @@ fn scan_commands(dirs: &[PathBuf]) -> Vec<String> {
             }
         }
     }
-    for builtin in ["cd", "export", "search", "unset"] {
+    for builtin in ["cd", "export", "s", "search", "unset"] {
         cmds.insert(builtin.to_string());
     }
     cmds.into_iter().collect()

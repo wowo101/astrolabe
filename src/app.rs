@@ -68,19 +68,17 @@ pub struct App {
     /// so the pane is resizable; `None` until laid out.
     #[cfg(feature = "console")]
     results_split: Option<gtk::Paned>,
-    /// The header's search field; `None` until the header is built.
-    #[cfg(feature = "console")]
-    search_entry: Option<gtk::SearchEntry>,
-    /// The indexed search in flight or last shown (field or `search` verb).
+    /// The indexed search in flight or last shown.
     #[cfg(feature = "console")]
     search: Option<ActiveSearch>,
     /// Bumped per indexed search, so a superseded one's late answers are dropped.
     #[cfg(feature = "console")]
     search_gen: Cell<u64>,
-    /// The folder the search field covers, fixed when its text goes from empty to
-    /// a query (so following a result doesn't move the search) and cleared with it.
+    /// The folder a search being typed covers, fixed when the line becomes an
+    /// `s <words>` (so following a result doesn't move the search) and cleared
+    /// when it stops being one or is submitted.
     #[cfg(feature = "console")]
-    field_scope: Option<PathBuf>,
+    typing_scope: Option<PathBuf>,
     /// The run id current when the results pane's list was last claimed: a
     /// console search with an older id finishing later leaves the list alone.
     #[cfg(feature = "console")]
@@ -251,15 +249,15 @@ struct ActionButtons {
     redo: Option<gtk::Button>,
 }
 
-/// An indexed search (the header field or the `search` verb): its query, the
-/// sources still answering, and the merged list shown in the results pane. Kept
-/// after it finishes so "Search all of Home" and Enter can reuse it.
+/// An indexed search (`s <words>` typed or submitted in the console): its query,
+/// the sources still answering, and the merged list shown in the results pane.
+/// Kept after it finishes so "Search all of Home" and Enter can reuse it.
 #[cfg(feature = "console")]
 struct ActiveSearch {
     gen: u64,
     query: crate::search::Query,
-    /// Started from the header field (else the `search` verb).
-    from_field: bool,
+    /// Started by typing `s <words>` (live, not yet submitted).
+    from_typing: bool,
     /// The subprocesses answering it, stopped if it's superseded.
     procs: Vec<gio::Subprocess>,
     /// Sources yet to answer.
@@ -652,18 +650,12 @@ pub enum AppMsg {
     /// Close the results pane.
     #[cfg(feature = "console")]
     CloseResults,
-    /// Ctrl+F: focus the header's search field.
+    /// Ctrl+F: put `s ` in the console input and focus it.
     #[cfg(feature = "console")]
     FocusSearch,
-    /// The search field's text settled (after its typing delay).
+    /// The console line settled after typing: an `s <words>` line searches live.
     #[cfg(feature = "console")]
-    SearchField(String),
-    /// Esc in the search field: clear it and return to the columns.
-    #[cfg(feature = "console")]
-    SearchStop,
-    /// Enter in the search field: show the first result.
-    #[cfg(feature = "console")]
-    SearchActivate,
+    ConsoleLine(String),
     /// "Search all of Home": run the current search again over the home folder.
     #[cfg(feature = "console")]
     SearchWiden,
@@ -1527,7 +1519,7 @@ impl App {
     fn start_search(
         &mut self,
         query: crate::search::Query,
-        from_field: bool,
+        from_typing: bool,
         run: Option<u64>,
         sender: &ComponentSender<Self>,
     ) {
@@ -1547,7 +1539,7 @@ impl App {
         let search = ActiveSearch {
             gen,
             query,
-            from_field,
+            from_typing,
             procs,
             pending,
             stopped: false,
@@ -2356,6 +2348,7 @@ impl SimpleComponent for App {
         #[cfg(feature = "console")]
         let console = {
             let input = sender.input_sender().clone();
+            let line_input = sender.input_sender().clone();
             crate::console::Console::new(&powerline.widget, move |cmd| {
                 // A typed command isn't auto-undoable (the user drives the shell
                 // directly; they can type the inverse themselves).
@@ -2371,6 +2364,8 @@ impl SimpleComponent for App {
                 move |run| {
                     let _ = input.send(AppMsg::StopCommand(run));
                 }
+            }, move |line| {
+                let _ = line_input.send(AppMsg::ConsoleLine(line));
             })
         };
 
@@ -2429,13 +2424,11 @@ impl SimpleComponent for App {
             #[cfg(feature = "console")]
             results_split: None,
             #[cfg(feature = "console")]
-            search_entry: None,
-            #[cfg(feature = "console")]
             search: None,
             #[cfg(feature = "console")]
             search_gen: Cell::new(0),
             #[cfg(feature = "console")]
-            field_scope: None,
+            typing_scope: None,
             #[cfg(feature = "console")]
             results_claim: Cell::new(0),
             #[cfg(feature = "console")]
@@ -2632,34 +2625,6 @@ impl SimpleComponent for App {
 
             widgets.header_bar.pack_start(&action_bar);
 
-            // The search field, at the right end of the header beside the window
-            // controls (pack_end fills from the right, so it goes in first).
-            let search_entry = gtk::SearchEntry::new();
-            search_entry.set_placeholder_text(Some("Search"));
-            search_entry.set_tooltip_text(Some(
-                "Search names and contents below the current folder (Ctrl+F)",
-            ));
-            search_entry.set_valign(gtk::Align::Center);
-            search_entry.set_width_chars(18);
-            search_entry.set_search_delay(150);
-            {
-                let input = sender.input_sender().clone();
-                search_entry.connect_search_changed(move |e| {
-                    let _ = input.send(AppMsg::SearchField(e.text().to_string()));
-                });
-                let input = sender.input_sender().clone();
-                search_entry.connect_stop_search(move |_| {
-                    let _ = input.send(AppMsg::SearchStop);
-                });
-                let input = sender.input_sender().clone();
-                search_entry.connect_activate(move |_| {
-                    let _ = input.send(AppMsg::SearchActivate);
-                });
-            }
-            widgets.header_bar.remove(&widgets.view_controls);
-            widgets.header_bar.pack_end(&search_entry);
-            widgets.header_bar.pack_end(&widgets.view_controls);
-            model.search_entry = Some(search_entry);
             model.show_hidden_toggle = Some(show_hidden);
             model.buttons = ActionButtons {
                 back: Some(back),
@@ -3922,16 +3887,41 @@ impl SimpleComponent for App {
                     return;
                 }
 
-                // `search <words>` is app-owned too: the header field's indexed
-                // search below this folder, with its result count logged here.
+                // `s <words>` is app-owned too: the indexed search below this
+                // folder, with its result count logged here. Submitting the line
+                // that's been searching live adopts that search (no re-run).
                 if let Some(words) = crate::search::parse_verb(&cmd) {
                     let run_id = self.next_run.get();
                     self.next_run.set(run_id + 1);
                     self.console.append_command(&cmd, Some(run_id), true);
-                    if let Some(query) =
-                        crate::search::Query::new(words, cwd.clone(), self.show_hidden.get())
-                    {
-                        self.start_search(query, false, Some(run_id), &sender);
+                    let scope = self.typing_scope.take().unwrap_or_else(|| cwd.clone());
+                    let Some(query) =
+                        crate::search::Query::new(words, scope, self.show_hidden.get())
+                    else {
+                        return;
+                    };
+                    let live = self
+                        .search
+                        .as_mut()
+                        .filter(|s| s.from_typing && s.query.same_as(&query));
+                    // The adopted search's summary if it has already finished.
+                    let adopted = live.map(|search| {
+                        search.from_typing = false;
+                        if search.pending > 0 {
+                            search.run = Some(run_id);
+                            None
+                        } else {
+                            Some(search.summary())
+                        }
+                    });
+                    match adopted {
+                        Some(done) => {
+                            self.command_started();
+                            if let Some(summary) = done {
+                                self.finish_run(run_id, &summary);
+                            }
+                        }
+                        None => self.start_search(query, false, Some(run_id), &sender),
                     }
                     return;
                 }
@@ -4314,40 +4304,45 @@ impl SimpleComponent for App {
             AppMsg::CloseResults => {
                 self.cancel_search();
                 self.close_results();
-                // Closing the pane ends the field's search too.
-                self.field_scope = None;
-                if let Some(entry) = &self.search_entry {
-                    entry.set_text("");
+                // Closing the pane ends a search being typed too.
+                self.typing_scope = None;
+                if crate::search::parse_verb(&self.console.line()).is_some() {
+                    self.console.clear_line();
                 }
             }
 
             #[cfg(feature = "console")]
-            AppMsg::FocusSearch => {
-                if let Some(entry) = &self.search_entry {
-                    entry.grab_focus();
-                    entry.select_region(0, -1);
-                }
-            }
+            AppMsg::FocusSearch => self.console.prefill("s "),
 
-            // The field covers the folder you were in when you started typing, until
-            // it's cleared — following a result moves you, not the search.
+            // A line typed as `s <words>` searches live, below the folder you were in
+            // when it became one – following a result moves you, not the search.
             #[cfg(feature = "console")]
-            AppMsg::SearchField(text) => {
+            AppMsg::ConsoleLine(line) => {
                 let scope = self
-                    .field_scope
+                    .typing_scope
                     .clone()
                     .or_else(|| self.nav.deepest())
                     .unwrap_or_else(|| self.nav.root().to_path_buf());
-                match crate::search::Query::new(&text, scope.clone(), self.show_hidden.get()) {
+                let query = crate::search::parse_verb(&line).and_then(|words| {
+                    crate::search::Query::new(words, scope.clone(), self.show_hidden.get())
+                });
+                match query {
                     Some(query) => {
-                        self.field_scope = Some(scope);
-                        self.start_search(query, true, None, &sender);
+                        self.typing_scope = Some(scope);
+                        // Already showing (typed, or submitted and recalled with ↑).
+                        let same = self
+                            .search
+                            .as_ref()
+                            .is_some_and(|s| !s.stopped && s.query.same_as(&query));
+                        if !same {
+                            self.start_search(query, true, None, &sender);
+                        }
                     }
                     None => {
-                        // Emptied: end the field's search and close what it showed
-                        // (not a console search that has replaced it since).
-                        self.field_scope = None;
-                        if self.search.as_ref().is_some_and(|s| s.from_field) {
+                        // No longer a search: end the typed one and close what it
+                        // showed (not a submitted or console search).
+                        self.typing_scope = None;
+                        if self.search.as_ref().is_some_and(|s| s.from_typing) {
                             self.cancel_search();
                             self.close_results();
                         }
@@ -4356,34 +4351,13 @@ impl SimpleComponent for App {
             }
 
             #[cfg(feature = "console")]
-            AppMsg::SearchStop => {
-                if let Some(entry) = &self.search_entry {
-                    entry.set_text("");
-                }
-                self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
-            }
-
-            #[cfg(feature = "console")]
-            AppMsg::SearchActivate => {
-                let first = self
-                    .search
-                    .as_ref()
-                    .and_then(|s| s.merged.rows().next())
-                    .map(|r| r.path.clone());
-                if let Some(path) = first {
-                    self.reveal_entry(&path, None);
-                    self.columns.send(self.nav.focused, ColumnInput::GrabFocus);
-                }
-            }
-
-            #[cfg(feature = "console")]
             AppMsg::SearchWiden => {
                 if let Some(search) = self.search.as_mut() {
                     let home = glib::home_dir();
                     let query = search.query.with_scope(home.clone());
-                    let from_field = search.from_field;
-                    if from_field {
-                        self.field_scope = Some(home);
+                    let from_typing = search.from_typing;
+                    if from_typing {
+                        self.typing_scope = Some(home);
                     }
                     // A `search` verb still running carries on over Home: its
                     // transcript entry moves to the widened search (and its
@@ -4392,7 +4366,7 @@ impl SimpleComponent for App {
                     if run.is_some() {
                         self.command_finished();
                     }
-                    self.start_search(query, from_field, run, &sender);
+                    self.start_search(query, from_typing, run, &sender);
                 }
             }
 

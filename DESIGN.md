@@ -407,15 +407,19 @@ deferred (it needs per-command knowledge — a future `carapace`-if-present laye
 on the one surface — echoed and recorded — but its *output* is a set of paths, so it routes to a
 **results pane** (between the console and the browser) instead of the transcript.
 
-**Search reuses the indexes the desktop already keeps; we build none of our own.** The header's search
-field (and its console twin, `search <words>`) asks **LocalSearch**, the indexer GNOME runs anyway,
+**Search reuses the indexes the desktop already keeps; we build none of our own.** `s <words>` in the
+console (long form `search`) asks **LocalSearch**, the indexer GNOME runs anyway,
 for names and full-text contents, and runs a **live `fd` walk** beside it for what the index can't
 see. Each covers the other's gap: LocalSearch skips hidden files and any
 folder holding a `.git` – all of a developer's repositories – while the walk has no contents. So both
 always run, killable, and merge into one list: names first (each source's batch appended as it lands,
-so rows on screen never jump), content hits after. The field is a navigation gesture, so it isn't
-logged (P3); the typed verb is, with its result count. A search covers the folder you're in, fixed
-when you start typing – following a hit moves *you*, not the search. `locate` stays a recognised
+so rows on screen never jump), content hits after. **Results appear where you type**: the search runs
+live from the console line, and the pane sits right below it. A header field showing its results
+below the console felt disconnected, and a second text field split the one surface (P4). Typing is
+a navigation gesture, so the live search isn't logged (P3); Enter logs it with its count, adopting
+the live search once the line has settled (no re-run). A search covers the folder you're in, fixed when the line becomes a
+search – following a hit moves *you*, not the search. A result list names each file once, at its
+first match. `locate` stays a recognised
 verb, but plocate's DB is only as good as `updatedb.conf`: with plocate 1.1.25's default
 `PRUNE_BIND_MOUNTS`, a btrfs `@home` subvolume at `/home` is pruned as a bind mount and home is
 missing from the DB entirely. The pane is not a Miller column; it's a flat, **virtualised**

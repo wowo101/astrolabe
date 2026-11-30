@@ -229,6 +229,10 @@ impl Completer {
 
         // Then token completion: command names (command position) or paths. A
         // directory-only command (cd, …) restricts path matches to directories.
+        // A search's words aren't paths (its live results are the suggestions),
+        // so a search line gets only history.
+        let search_words =
+            !token.command_position && token.command.as_deref().is_some_and(crate::search::is_verb);
         let cmds = if token.command_position {
             let mut dirs = complete::path_dirs();
             if let Some(bins) = self.mise_bins.borrow().get(&cwd) {
@@ -240,8 +244,11 @@ impl Completer {
         };
         let dirs_only = !token.command_position
             && complete::wants_directory(token.command.as_deref().unwrap_or(""));
-        let found =
-            complete::candidates(&token, &cwd, &cmds, dirs_only, &mut self.dirs.borrow_mut());
+        let found = if search_words {
+            Vec::new()
+        } else {
+            complete::candidates(&token, &cwd, &cmds, dirs_only, &mut self.dirs.borrow_mut())
+        };
         for c in found.into_iter().take(TOKEN_MAX) {
             cands.push(Candidate {
                 display: c.display,

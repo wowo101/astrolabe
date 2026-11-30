@@ -1,6 +1,6 @@
-//! Indexed search (the `console` feature): the header's search field and the
-//! console's `search` verb. A query looks for names and contents below one folder
-//! (its *scope*) through two sources at once:
+//! Indexed search (the `console` feature): the console's `s <words>` (long form
+//! `search <words>`), live as you type. A query looks for names and contents
+//! below one folder (its *scope*) through two sources at once:
 //!
 //! - **LocalSearch**, GNOME's indexer (already running on a GNOME desktop),
 //!   answers names and full-text contents from its index in ~20–150 ms. It sees
@@ -85,12 +85,17 @@ impl Query {
         })
     }
 
-    /// The same query over another folder.
+    /// The same query over another folder (resolved like [`Query::new`]'s).
     pub fn with_scope(&self, scope: PathBuf) -> Self {
         Query {
-            scope,
+            scope: scope.canonicalize().unwrap_or(scope),
             ..self.clone()
         }
+    }
+
+    /// Whether `other` asks the same thing: words, folder and hidden files.
+    pub fn same_as(&self, other: &Query) -> bool {
+        self.text == other.text && self.scope == other.scope && self.hidden == other.hidden
     }
 
     /// Whether a file name holds every word, in any order, ignoring case.
@@ -495,15 +500,18 @@ impl Merged {
     }
 }
 
-/// `search <words>`: the console verb for the same search, below the current
-/// folder. Returns the words; `None` for anything else (`searchd`, bare `search`).
+/// The console verbs that search: `s` and its long form `search`.
+pub fn is_verb(word: &str) -> bool {
+    matches!(word, "s" | "search")
+}
+
+/// `s <words>` or `search <words>`: the words to search for, below the current
+/// folder. `None` for anything else (`searchd x`, a bare `s`).
 pub fn parse_verb(cmd: &str) -> Option<&str> {
-    let rest = cmd.trim().strip_prefix("search")?;
-    if !rest.starts_with([' ', '\t']) {
-        return None;
-    }
+    let cmd = cmd.trim_start();
+    let (verb, rest) = cmd.split_once([' ', '\t'])?;
     let words = rest.trim();
-    (!words.is_empty()).then_some(words)
+    (is_verb(verb) && !words.is_empty()).then_some(words)
 }
 
 /// The scope as a short label: `~/Documents`, `~`, or the full path.
@@ -720,8 +728,12 @@ mod tests {
     #[test]
     fn verb_takes_words() {
         assert_eq!(parse_verb("search  foo bar "), Some("foo bar"));
+        assert_eq!(parse_verb("s foo"), Some("foo"));
+        assert_eq!(parse_verb("s\tfoo"), Some("foo"));
         assert_eq!(parse_verb("search"), None);
+        assert_eq!(parse_verb("s "), None);
         assert_eq!(parse_verb("searchd x"), None);
+        assert_eq!(parse_verb("ls foo"), None);
     }
 
     #[test]
