@@ -69,7 +69,9 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(sizes: Vec<(i32, i32)>) -> Self {
+    /// Pages of `sizes` stacked with `GAP` above and between them, and `bottom`
+    /// px below the last (room for the page bar to clear it).
+    fn new(sizes: Vec<(i32, i32)>, bottom: f64) -> Self {
         let gap = GAP as f64;
         let mut tops = Vec::with_capacity(sizes.len());
         let mut y = gap;
@@ -78,7 +80,7 @@ impl Layout {
             y += h as f64 + gap;
         }
         let widest = sizes.iter().map(|&(w, _)| w as f64).fold(0.0, f64::max);
-        Layout { tops, sizes, height: y, widest }
+        Layout { tops, sizes, height: y - gap + bottom, widest }
     }
 
     fn top(&self, page: usize) -> f64 {
@@ -94,10 +96,34 @@ impl Layout {
         vw.max(self.widest + 2.0 * GAP as f64)
     }
 
+    /// Page `i`'s left edge in content `cw` wide: the column is centred in the
+    /// content and each page in the column.
+    fn left(&self, i: usize, cw: f64) -> f64 {
+        (cw - self.sizes[i].0 as f64) / 2.0
+    }
+
     /// The page at content height `y`; a gap belongs half to each neighbour.
     fn page_at(&self, y: f64) -> usize {
         let half = GAP as f64 / 2.0;
         self.tops.partition_point(|&t| t - half <= y).saturating_sub(1)
+    }
+
+    /// The page the counter names for a view of `[top, top + panel]`: the first
+    /// page at the top of the scroll, the last at its end, else the page showing
+    /// the most of itself (the earlier on a tie), so pages smaller than the panel
+    /// still count from the first to the last.
+    fn current(&self, top: f64, panel: f64) -> usize {
+        let last = self.tops.len().saturating_sub(1);
+        let end = (self.height - panel).max(0.0);
+        if top <= 0.5 {
+            return 0;
+        }
+        if top >= end - 0.5 {
+            return last;
+        }
+        let bottom = top + panel;
+        let shown = |i: usize| (self.tops[i] + self.page_height(i)).min(bottom) - self.tops[i].max(top);
+        (0..=last).fold(0, |best, i| if shown(i) > shown(best) + 0.5 { i } else { best })
     }
 
     /// The pages that meet `[top, bottom]`, nearest its middle first.
@@ -123,13 +149,13 @@ impl Layout {
         let page = anchor.page.min(self.tops.len().saturating_sub(1));
         let y = self.top(page) + anchor.fy * self.page_height(page) - anchor.vy;
         let cw = self.content_width(vw);
-        let x = anchor.fx * cw - anchor.vx;
+        let x = self.left(page, cw) + anchor.fx * self.sizes[page].0 as f64 - anchor.vx;
         (x.clamp(0.0, (cw - vw).max(0.0)), y.clamp(0.0, (self.height - vh).max(0.0)))
     }
 }
 
 /// A spot in the document held under a point of the viewport while the layout
-/// changes: a fraction down a page, and a fraction across the content.
+/// changes: fractions down and across a page.
 #[derive(Clone, Copy, Debug)]
 struct Anchor {
     page: usize,
@@ -178,7 +204,9 @@ impl Drop for DocHandle {
 enum Event {
     /// The document opened: each page's size in points.
     Opened(Vec<(f64, f64)>),
-    Rendered { page: usize, px: u32, texture: gdk::Texture },
+    /// A render of `page`, `px` wide; `None` if poppler or cairo failed, so the
+    /// page can be asked for again.
+    Rendered { page: usize, px: u32, texture: Option<gdk::Texture> },
 }
 
 /// Read and open the PDF at `path`, and run `f` on it.
@@ -265,10 +293,9 @@ fn worker(path: PathBuf, queue: Arc<Queue>, tx: relm4::Sender<Event>, superseded
                     jobs = queue.wake.wait(jobs).unwrap();
                 }
             };
-            if let Some(texture) = render_page(doc, page, px) {
-                if tx.send(Event::Rendered { page, px, texture }).is_err() {
-                    return;
-                }
+            let texture = render_page(doc, page, px);
+            if tx.send(Event::Rendered { page, px, texture }).is_err() {
+                return;
             }
         }
     });
@@ -311,7 +338,8 @@ glib::wrapper! {
 
 impl PageWidget {
     fn new() -> Self {
-        glib::Object::new()
+        // Centred: a vertical box stretches a `Fill` child to its widest sibling.
+        glib::Object::builder().property("halign", gtk::Align::Center).build()
     }
 
     fn set_size(&self, (w, h): (i32, i32)) {
@@ -467,6 +495,18 @@ impl PdfView {
         &self.0.root
     }
 
+    /// Drop the document whenever `stack` shows another page than this view's.
+    pub fn close_when_left(&self, stack: &gtk::Stack) {
+        let (weak, root) = (self.weak(), self.0.root.clone());
+        stack.connect_visible_child_notify(move |stack| {
+            if stack.visible_child().as_ref() != Some(root.upcast_ref()) {
+                if let Some(inner) = weak.upgrade() {
+                    PdfView(inner).close();
+                }
+            }
+        });
+    }
+
     fn weak(&self) -> std::rc::Weak<Inner> {
         Rc::downgrade(&self.0)
     }
@@ -495,11 +535,17 @@ impl PdfView {
                 }
             });
             // The content grew: a scroll position it couldn't hold may fit now.
+            // `changed` fires inside the viewport's allocation, where a new value's
+            // re-allocation is dropped (the adjustment moves, the pages don't), so
+            // the value is set from an idle once the allocation is done.
             let weak = self.weak();
             adj.connect_changed(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    PdfView(inner).apply_pending();
-                }
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        PdfView(inner).apply_pending();
+                    }
+                });
             });
         }
 
@@ -588,6 +634,9 @@ impl PdfView {
             layout: Layout::default(),
         }));
         i.bar.set_visible(n > 1);
+        i.counter.set_text(&format!("1 / {n}"));
+        i.prev.set_sensitive(false);
+        i.next.set_sensitive(n > 1);
         self.relayout(None);
         i.scroll.hadjustment().set_value(0.0);
         i.scroll.vadjustment().set_value(0.0);
@@ -619,7 +668,7 @@ impl PdfView {
         }
     }
 
-    /// Jump `delta` pages from the one across the panel's middle, to its top.
+    /// Jump `delta` pages from the one the counter names, to its top.
     pub fn step(&self, delta: i32) {
         let i = &self.0;
         let target = {
@@ -634,17 +683,34 @@ impl PdfView {
         i.scroll.vadjustment().set_value(target.max(0.0));
     }
 
-    fn viewport_middle(&self) -> (f64, f64) {
-        (self.0.scroll.width() as f64 / 2.0, self.0.scroll.height() as f64 / 2.0)
+    /// The visible part of the content, px: the scroller less any scrollbar that
+    /// takes room (with "always show scrollbars").
+    fn viewport(&self) -> (f64, f64) {
+        let s = &self.0.scroll;
+        (s.hadjustment().page_size(), s.vadjustment().page_size())
     }
 
-    /// The page across the panel's middle.
+    fn viewport_middle(&self) -> (f64, f64) {
+        let (w, h) = self.viewport();
+        (w / 2.0, h / 2.0)
+    }
+
+    /// The room the page bar takes at the panel's foot, so a fitted page clears it.
+    fn bar_room(&self) -> f64 {
+        let bar = &self.0.bar;
+        if !bar.is_visible() {
+            return 0.0;
+        }
+        (bar.measure(gtk::Orientation::Vertical, -1).1 + bar.margin_bottom()) as f64
+    }
+
+    /// The page the counter names (see `Layout::current`).
     fn current_page(&self, doc: &Doc) -> Option<usize> {
         if doc.layout.tops.is_empty() {
             return None;
         }
         let vadj = self.0.scroll.vadjustment();
-        Some(doc.layout.page_at(vadj.value() + vadj.page_size() / 2.0))
+        Some(doc.layout.current(vadj.value(), vadj.page_size()))
     }
 
     /// The spot under viewport point (`vx`, `vy`) in the current layout.
@@ -658,8 +724,9 @@ impl PdfView {
         let y = i.scroll.vadjustment().value() + vy;
         let page = layout.page_at(y);
         let fy = (y - layout.top(page)) / layout.page_height(page);
-        let cw = layout.content_width(i.scroll.width() as f64);
-        let fx = (i.scroll.hadjustment().value() + vx) / cw;
+        let cw = layout.content_width(self.viewport().0);
+        let x = i.scroll.hadjustment().value() + vx;
+        let fx = (x - layout.left(page, cw)) / layout.sizes[page].0 as f64;
         Some(Anchor { page, fy, vy, fx, vx })
     }
 
@@ -667,11 +734,14 @@ impl PdfView {
     /// so its spot stays under its point. Nothing happens before the panel has a size.
     fn relayout(&self, anchor: Option<Anchor>) {
         let i = &self.0;
-        let (vw, vh) = (i.scroll.width() as f64, i.scroll.height() as f64);
-        let avail = (vw - 2.0 * GAP as f64, vh - 2.0 * GAP as f64);
+        let (vw, vh) = self.viewport();
+        let room = self.bar_room();
+        let avail = (vw - 2.0 * GAP as f64, vh - 2.0 * GAP as f64 - room);
         if avail.0 < 1.0 || avail.1 < 1.0 {
             return;
         }
+        let bottom = GAP as f64 + room;
+        i.column.set_margin_bottom(bottom as i32);
         let target = {
             let mut doc = i.doc.borrow_mut();
             let Some(doc) = doc.as_mut() else { return };
@@ -680,7 +750,7 @@ impl PdfView {
             for (page, &size) in doc.pages.iter().zip(&sizes) {
                 page.set_size(size);
             }
-            doc.layout = Layout::new(sizes);
+            doc.layout = Layout::new(sizes, bottom);
             anchor.map(|a| doc.layout.scroll_for(&a, vw, vh))
         };
         if let Some(target) = target {
@@ -787,7 +857,9 @@ impl PdfView {
         let mut jobs = VecDeque::new();
         for page in doc.layout.pages_in(top - panel / 2.0, bottom + panel / 2.0) {
             let need = render_width(doc.layout.sizes[page], scale);
-            if too_coarse(doc.rendered[page].max(doc.requested[page]), need) {
+            let have = if doc.requested[page] > 0 { doc.requested[page] } else { doc.rendered[page] };
+            // Too coarse, or far finer than shown (after a zoom out): memory back.
+            if too_coarse(have, need) || have > 2 * need {
                 doc.requested[page] = need;
                 jobs.push_back((page, need));
             }
@@ -804,12 +876,13 @@ impl PdfView {
     }
 
     /// A render landed: show it, unless it belongs to a document no longer shown.
-    fn rendered(&self, id: u64, page: usize, px: u32, texture: gdk::Texture) {
+    fn rendered(&self, id: u64, page: usize, px: u32, texture: Option<gdk::Texture>) {
         let mut doc = self.0.doc.borrow_mut();
         let Some(doc) = doc.as_mut().filter(|d| d.id == id) else { return };
         if doc.requested[page] == px {
             doc.requested[page] = 0;
         }
+        let Some(texture) = texture else { return };
         doc.pages[page].set_texture(Some(texture));
         doc.rendered[page] = px;
     }
@@ -843,7 +916,7 @@ mod tests {
     }
 
     fn three_pages() -> Layout {
-        Layout::new(vec![(100, 200), (100, 200), (300, 100)])
+        Layout::new(vec![(100, 200), (100, 200), (300, 100)], GAP as f64)
     }
 
     #[test]
@@ -853,6 +926,25 @@ mod tests {
         assert_eq!(l.height, 548.0);
         assert_eq!(l.content_width(200.0), 324.0);
         assert_eq!(l.content_width(500.0), 500.0);
+        assert_eq!(l.left(0, 324.0), 112.0);
+        // Room below the last page for the bar.
+        assert_eq!(Layout::new(vec![(100, 200)], 60.0).height, 272.0);
+    }
+
+    #[test]
+    fn the_counter_reaches_every_page_however_small() {
+        // Ten slides, two and a half to a panel.
+        let l = Layout::new(vec![(300, 150); 10], GAP as f64);
+        let end = l.height - 400.0;
+        assert_eq!(l.current(0.0, 400.0), 0);
+        assert_eq!(l.current(end, 400.0), 9);
+        // A page's top at the panel's top: that page, the first of two shown whole.
+        assert_eq!(l.current(l.top(3) - GAP as f64, 400.0), 3);
+        // Mostly page 4 in view.
+        assert_eq!(l.current(l.top(4) - 20.0, 400.0), 4);
+        // A page taller than the panel: the one filling it.
+        let tall = Layout::new(vec![(300, 1000); 3], GAP as f64);
+        assert_eq!(tall.current(tall.top(1) + 300.0, 400.0), 1);
     }
 
     #[test]
@@ -876,22 +968,26 @@ mod tests {
 
     #[test]
     fn an_anchor_keeps_its_spot_across_a_zoom() {
-        let before = Layout::new(vec![(100, 200); 4]);
+        let before = Layout::new(vec![(100, 200); 4], GAP as f64);
         // The spot 50 px into page 2, at viewport y 80.
         let anchor = Anchor { page: 2, fy: 0.25, vy: 80.0, fx: 0.5, vx: 60.0 };
         let (_, y) = before.scroll_for(&anchor, 124.0, 224.0);
         assert_eq!(y, before.top(2) + 50.0 - 80.0);
         // Doubled: the spot is now 100 px into the page, still under y 80.
-        let after = Layout::new(vec![(200, 400); 4]);
-        let (x, y) = after.scroll_for(&anchor, 124.0, 224.0);
+        let after = Layout::new(vec![(200, 400); 4], GAP as f64);
+        let (_, y) = after.scroll_for(&anchor, 124.0, 224.0);
         assert_eq!(y, after.top(2) + 100.0 - 80.0);
-        assert_eq!(x, 0.5 * 224.0 - 60.0);
+        // Across, the spot is a fraction of the page: a quarter in, at viewport x
+        // 60. Zoomed past a 300 px panel, the page's left edge is at 12.
+        let quarter = Anchor { fx: 0.25, ..anchor };
+        let wide = Layout::new(vec![(400, 800); 4], GAP as f64);
+        assert_eq!(wide.scroll_for(&quarter, 300.0, 224.0).0, 12.0 + 100.0 - 60.0);
         // Near the end the scroll clamps to the content.
         let last = Anchor { page: 3, fy: 1.0, vy: 0.0, fx: 0.0, vx: 0.0 };
         assert_eq!(after.scroll_for(&last, 124.0, 224.0).1, after.height - 224.0);
     }
 
-    /// A PDF of `n` blank A4 pages.
+    /// A PDF of `n` blank A4 pages, page 2 landscape.
     fn a4_pages(n: usize) -> Vec<u8> {
         let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 3)).collect();
         let mut pdf = format!(
@@ -899,7 +995,8 @@ mod tests {
             kids.join(" ")
         );
         for i in 0..n {
-            pdf += &format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj\n", i + 3);
+            let size = if i == 1 { "842 595" } else { "595 842" };
+            pdf += &format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] >> endobj\n", i + 3);
         }
         pdf += "trailer << /Root 1 0 R >>\n%%EOF\n";
         pdf.into_bytes()
@@ -945,7 +1042,10 @@ mod tests {
         });
         {
             let d = doc();
-            assert_eq!(d.layout.sizes[0].1, i.scroll.height() - 2 * GAP, "page 1 fills the panel's height");
+            let room = view.bar_room();
+            assert!(room > 20.0, "the bar takes room: {room}");
+            assert_eq!(d.layout.sizes[0].1 as f64, view.viewport().1 - 2.0 * GAP as f64 - room, "page 1 fills the panel above the bar");
+            assert!(d.layout.sizes[1].0 > d.layout.sizes[0].0, "page 2 is landscape");
             // Bounds are relative to the column's box, which starts inside its margin.
             let column_w = i.column.width() as f64;
             assert_eq!(column_w, d.layout.widest, "the column is as wide as its widest page");
@@ -986,11 +1086,32 @@ mod tests {
         }
         view.step(-20);
         assert_eq!(i.counter.text(), "1 / 12");
+        // The bar clears page 1 at the top of the scroll.
+        let bar = i.bar.compute_bounds(&i.root).unwrap();
+        let page = doc().pages[0].compute_bounds(&i.root).unwrap();
+        assert!(bar.y() >= page.y() + page.height(), "bar at {} over page 1 ending at {}", bar.y(), page.y() + page.height());
         view.step(4);
 
-        // Zoom: the spot under a point stays under it as the pages double.
+        // Zoom: the spot under a point stays under it as the pages double. The spot
+        // is measured from GTK's allocation and scroll, as a fraction of its page.
         let (vx, vy) = (200.0, 300.0);
+        // The allocation follows the scroll at the next frame; measure after two.
+        let frames = || {
+            let clock = i.scroll.frame_clock().unwrap();
+            let start = clock.frame_counter();
+            pump_until("two frames", || {
+                i.scroll.queue_allocate();
+                clock.frame_counter() >= start + 2
+            });
+        };
+        let spot = |page: usize| {
+            frames();
+            let widget = doc().pages[page].clone();
+            let p = i.scroll.compute_point(&widget, &graphene::Point::new(vx as f32, vy as f32)).unwrap();
+            (p.x() as f64 / widget.width() as f64, p.y() as f64 / widget.height() as f64)
+        };
         let before = view.anchor_at(vx, vy).unwrap();
+        let (fx0, fy0) = spot(before.page);
         i.zoom.set(2.0);
         view.relayout(Some(before));
         pump_until("the zoomed allocation", || {
@@ -998,12 +1119,22 @@ mod tests {
             d.pages[11].compute_bounds(&i.column).is_some_and(|b| b.y() as f64 + GAP as f64 == d.layout.top(11))
         });
         pump_until("the pending scroll to settle", || i.pending.get().is_none());
-        let after = view.anchor_at(vx, vy).unwrap();
-        let h = doc().layout.page_height(after.page);
-        assert_eq!(after.page, before.page, "zoom moved to another page");
-        assert!(((after.fy - before.fy) * h).abs() < 1.0, "spot drifted {} px down", (after.fy - before.fy) * h);
-        let cw = doc().layout.content_width(i.scroll.width() as f64);
-        assert!(((after.fx - before.fx) * cw).abs() < 1.0, "spot drifted {} px across", (after.fx - before.fx) * cw);
+        let (fx1, fy1) = spot(before.page);
+        let (w, h) = doc().layout.sizes[before.page];
+        assert!(((fx1 - fx0) * w as f64).abs() < 1.0, "spot drifted {} px across the page", (fx1 - fx0) * w as f64);
+        assert!(((fy1 - fy0) * h as f64).abs() < 1.0, "spot drifted {} px down the page", (fy1 - fy0) * h as f64);
+
+        // `]` reaches the last page.
+        view.step(20);
+        assert_eq!(i.counter.text(), "12 / 12");
+
+        // Scrollbars that take room ("always show"): fitted pages fit what's left.
+        i.zoom.set(1.0);
+        i.scroll.set_overlay_scrolling(false);
+        pump_until("a refit to the narrower view", || {
+            let h = i.scroll.hadjustment();
+            h.page_size() < i.scroll.width() as f64 && h.upper() <= h.page_size() + 0.5
+        });
 
         view.close();
         assert_eq!(i.column.first_child(), None);

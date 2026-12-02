@@ -37,14 +37,37 @@ content's last allocated size, which lags a relayout by a frame or more. The fir
 unapplied and the spot drifted 140 px. The position now waits until it lands, the user scrolls, or
 another relayout replaces it.
 
+**Review.** An independent review found five layout defects, each now fixed and checked:
+
+- In a mixed-size document, every page was stretched to the widest, because a vertical box
+  stretches a `Fill` child. Pages are now centred.
+- With pages smaller than the panel (slide decks), the counter could never name the first or last
+  page, because "the page across the panel's middle" can't be either. The counter now names the page
+  showing the most of itself, and the first or last at the scroll's ends.
+- The floating bar covered each page's foot. Fitted pages now leave room for it, and so does the
+  column's end.
+- A pinch drifted sideways (30 px in the reviewer's probe) when the page was narrower than the panel,
+  because the spot was held as a fraction of the content's width. It is now held as a fraction of
+  the page's width.
+- With "always show scrollbars", pages were fitted to the scroller instead of the view inside it,
+  and overflowed by the scrollbar's width.
+
+Measuring the pinch from GTK's own coordinates exposed one more bug. The horizontal scroll was set
+inside the viewport's allocation, where GTK drops the re-allocation it asks for: the adjustment
+moved, but the pages stayed put, 188 px off, until the next scroll. The value is now set from an
+idle. A page whose render fails can be asked for again. Textures more than twice as fine as shown,
+left over from a zoom-out, are re-rendered smaller.
+
 **Checks.** Unit tests cover the fit, render widths and caps, the layout model, page lookup, the
 nearest-first order and the anchor arithmetic, and poppler opening and rendering both pages of a
 two-page PDF under five awkward file names. `pdf_view_in_a_window` (Broadway) runs the real view: each
-page's allocation matches the model, page 1 fills the panel's height, pages 1–2 render at their
-device width and nothing farther does, `[`/`]` land on page tops with the counter following, far pages
-drop their renders, and a 2× zoom keeps the anchored spot within 1 px. It fails on each of four
-broken variants: a 1 px gap mismatch, no eviction, no half-panel margin, and no re-application of
-the pending scroll.
+page's allocation matches the model, page 1 fills the panel above the bar (in a document with a landscape page 2), pages 1–2 render at their
+device width and nothing farther does, `[`/`]` land on page tops with the counter following to the last page, far
+pages drop their renders, the bar clears page 1, a 2× zoom keeps the spot under the fingers within
+1 px of its page (measured from GTK's allocation after two frames), and with room-taking scrollbars
+the fitted pages fit the view. It fails on each of eight broken variants: a 1 px gap mismatch, no
+eviction, no half-panel margin, no re-application of the pending scroll, stretched pages, no room
+for the bar, the content-width anchor, and fitting to the scroller's size.
 
 ---
 

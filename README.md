@@ -95,8 +95,9 @@ of the scrolling stack, opens at **one and a half times a column's width**, resi
 handle as the columns (drag; double-click returns it to its opening width) and keeps that width for the
 window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
 `GdkTexture`/thumbnails. Images pinch-zoom in from their fit. A PDF shows **every page** in one
-scrolling column, each page fitted whole into the panel; a page counter with ‹ › buttons floats at
-the bottom, `[` `]` jump a page from the columns, and a pinch zooms the pages from fit to 4×, holding
+scrolling column, each page fitted whole into the panel above a floating page counter with ‹ ›
+buttons; the counter names the page showing most of itself (the first at the top of the scroll, the
+last at its end), `[` `]` jump a page from the columns, and a pinch zooms the pages from fit to 4×, holding
 the spot under the fingers. Pages render only near the view, sharp at the size shown (see
 `src/pdf.rs`). A **metadata header** (type, dates, link target) sits at the top
 with the content below it.

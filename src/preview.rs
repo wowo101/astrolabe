@@ -153,7 +153,7 @@ impl SimpleComponent for Preview {
                 let picture = picture.clone();
                 let scroll = image_scroll.clone();
                 gesture.connect_scale_changed(move |g, scale| {
-                    let z = (base.get() * scale).clamp(1.0, ZOOM_MAX);
+                    let z = (base.get() * scale).clamp(1.0, IMAGE_ZOOM_MAX);
                     zoom.set(z);
                     // An image fitted at z≈1 needs no pan-anchoring (it just fits).
                     if z <= 1.001 {
@@ -273,12 +273,7 @@ impl SimpleComponent for Preview {
         let pdf = {
             let pdf = crate::pdf::PdfView::new();
             stack.add_named(pdf.widget(), Some("pdf"));
-            let view = pdf.clone();
-            stack.connect_visible_child_name_notify(move |stack| {
-                if stack.visible_child_name().as_deref() != Some("pdf") {
-                    view.close();
-                }
-            });
+            pdf.close_when_left(&stack);
             pdf
         };
 
@@ -407,7 +402,6 @@ impl Render {
                 return;
             }
             if let Some(texture) = texture {
-                // A photo fits the viewport (`None` aspect).
                 show_texture(&panes.image_page, &panes.stack, &texture);
                 return;
             }
@@ -624,7 +618,7 @@ impl Panes {
 
 /// The image pinch's ceiling; its floor is the fit (an image's base already fits
 /// the viewport; shrinking further is useless letterboxing).
-const ZOOM_MAX: f64 = 8.0;
+const IMAGE_ZOOM_MAX: f64 = 8.0;
 
 /// Size `picture` within its `scroll` for `zoom`: it fits the viewport via
 /// content-fit at zoom 1, and overflows (panning) above 1.
