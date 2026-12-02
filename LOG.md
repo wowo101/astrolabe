@@ -1,7 +1,7 @@
 # Project Log — thinking traces
 
-The *why* behind the project's current state. Newest entries first. `README.md` holds the
-current state; this file holds the reasoning, alternatives, and research that produced it.
+The *why* behind the project's current state. Newest entries first. `README.md` and
+`FEATURES.md` hold the current state; this file holds the reasoning, alternatives, and research that produced it.
 
 ---
 
@@ -35,6 +35,16 @@ document. All tests, including the PDF window test, pass on it.
 file contents and nothing about other people. The author's name stays (it is on the licence and
 the commits); machine specifics went from LOG (a home path, a username in examples, the names of
 his own scripts and tools) and from a test fixture.
+
+**Review.** An independent review of the release found no wrong licence statement, and these,
+now fixed: `sudo` resets the environment, so the documented `PREFIX=… sudo dist/install.sh` installed
+to root's home, after building as root; the install now refuses to build as root and the docs say
+`sudo env PREFIX=…`. The README lacked rustup, base-devel and the runtime libraries a prebuilt
+tarball needs; DESIGN's drag-and-drop rule was stale; one GTK test could run on the real desktop.
+The tarball now also carries `THIRD-PARTY-LICENSES.txt`, the licence texts of the 128 crates
+compiled in (MIT and Apache-2.0 ask for their notices in copies), written by
+`dist/third-party-licenses.py` in the release workflow. I had also described `ö` `ä` as the keys
+right of `P` on a German keyboard; they sit right of `L`.
 
 **Docs.** README is now the user's overview: features, requirements, install, essential keys,
 licence. The roadmap's 470 lines described current behaviour in phase order; they moved, rewritten
@@ -77,8 +87,8 @@ test, since Broadway runs at 1×.
 height. The room kept for it below each page is gone; the bar covers the page's foot again, by
 choice.
 
-**Keys.** `[` `]` became `ö` `ä`, the keys after `P` on a German layout, as his Niri config does for
-DMS's bracket bindings. Neither key had a binding in astrolabe, and the browser's key handler
+**Keys.** `[` `]` became `ö` `ä`, the German-layout keys his Niri config uses in place of DMS's
+bracket bindings. Neither key had a binding in astrolabe, and the browser's key handler
 already leaves typing in the rename and find fields alone.
 
 ---
@@ -1195,7 +1205,7 @@ app). They are being fixed as Phase 7's first step.
 
 ## 2026-07-07 — Columns didn't live-update for synced files (Syncthing's atomic writes)
 
-**Experience.** Files syncing from a Mac into `~/Downloads/DT-Migration` (a Syncthing folder) didn't
+**Experience.** Files syncing into a Syncthing folder didn't
 appear in the open column until you switched away and back. Not "sometimes" — *reliably* invisible.
 
 **Diagnosis (empirical).** Ruled out the usual suspects first: the directory is local btrfs (not a
@@ -1527,7 +1537,7 @@ that yields messy paths that fall apart at 16 px. Symbolic icons are drawn on a 
 exactly that reason, so we drew one — using the AI glyphs (and the colour hero) only as muse.
 
 **The loop, in the small.** This was `experience → abstraction → experiment` at high frequency,
-and the previews drove it: a self-contained HTML page (`~/Downloads/astro-icon-preview.html`)
+and the previews drove it: a self-contained HTML page
 rendering each candidate as inline `currentColor` SVG across a 128→16 px ladder on light and
 dark. (The user can't see images in the terminal, and native-Wayland windows won't screenshot
 under Niri, so a browser page was the shared canvas.) Several passes: minimal → +cardinal ticks

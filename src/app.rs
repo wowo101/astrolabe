@@ -763,8 +763,8 @@ fn browser_shortcut(keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Opt
 }
 
 /// The browser shortcuts that exist in every build: movement, select-all, find,
-/// and `ö` `ä` to page through a previewed PDF (the keys after `P` on a German
-/// layout, where a US layout has `[` `]`).
+/// and `ö` `ä` to page through a previewed PDF (German-layout keys, which German
+/// keymaps commonly use in place of `[` `]`).
 fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<(AppMsg, bool)> {
     use gtk::gdk::Key;
     if alt {

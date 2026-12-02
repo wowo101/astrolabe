@@ -2,11 +2,10 @@
 # rustc call made inside the repo, so local builds match CI without a second version
 # manager on PATH.
 #
-# Deliberately NOT pinned in mise.toml: rustup owns Rust on this machine
-# (/usr/bin/cargo is rustup's, and ~/.rustup/toolchains holds the pinned toolchains).
-# A mise `rust` pin puts a second copy of the toolchain ahead of rustup's shims, and
-# when it isn't installed mise stays silent while builds quietly use rustup's default
-# instead — which is how local drifted to 1.97.1 against CI's 1.96.0.
+# Deliberately not pinned in mise.toml: with rustup installed, a mise `rust` pin puts a
+# second copy of the toolchain ahead of rustup's shims, and when that copy isn't
+# installed mise stays silent while builds use rustup's default instead (a local build
+# once drifted to 1.97.1 against CI's 1.96.0 that way).
 #
 # Keep `channel` in step with .github/workflows/ci.yml (dtolnay/rust-toolchain@<ver>).
 [toolchain]

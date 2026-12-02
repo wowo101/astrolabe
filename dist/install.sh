@@ -9,8 +9,11 @@
 #   • from a release tarball — uses the prebuilt `astrolabe` next to this script;
 #   • from the repo — builds the release binary first.
 #
-# User-level by default (no sudo). Override the location with PREFIX, e.g.
-#   PREFIX=/usr/local sudo dist/install.sh
+# User-level by default (no sudo). For a system-wide install from the repo, build as
+# yourself first, then install as root (sudo resets the environment, so pass PREFIX
+# through `env`):
+#   cargo build --release --features console,syntax,treemap,pdf
+#   sudo env PREFIX=/usr/local dist/install.sh
 set -euo pipefail
 
 APP_ID="dev.wopperer.Astrolabe"
@@ -31,9 +34,19 @@ if [ -x "$here/astrolabe" ]; then
 else
     # Repo layout: build the release binary; assets live in dist/.
     repo_root="$(cd "$here/.." && pwd)"
-    echo "Building release binary (features: $FEATURES)…"
-    ( cd "$repo_root" && cargo build --release --features "$FEATURES" )
     bin="$repo_root/target/release/astrolabe"
+    if [ "$(id -u)" -eq 0 ]; then
+        # Root doesn't build: it would need root's toolchain and leave a root-owned target/.
+        if [ ! -x "$bin" ]; then
+            echo "No release build at $bin. Build it as yourself first:" >&2
+            echo "  cargo build --release --features $FEATURES" >&2
+            exit 1
+        fi
+        echo "Installing the existing release build ($bin)."
+    else
+        echo "Building release binary (features: $FEATURES)…"
+        ( cd "$repo_root" && cargo build --release --features "$FEATURES" )
+    fi
     assets="$repo_root/dist"
 fi
 

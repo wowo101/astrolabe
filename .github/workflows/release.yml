@@ -19,7 +19,7 @@ jobs:
       - name: Install toolchain & libraries
         run: |
           pacman -Syu --noconfirm --needed \
-            rust gtk4 libadwaita gtksourceview5 poppler-glib base-devel git
+            rust gtk4 libadwaita gtksourceview5 poppler-glib base-devel git python
       - uses: actions/checkout@v5
       - name: Build release
         run: cargo build --release --features console,syntax,treemap,pdf
@@ -37,7 +37,9 @@ jobs:
           # ships under GPL-3.0 as a whole, with that licence's text beside it.
           cp dist/install.sh dist/uninstall.sh dist/set-default.sh dist/unset-default.sh \
              dist/dev.wopperer.Astrolabe* dist/GPL-3.0.txt \
-             README.md LICENSE NOTICE "$pkg/"
+             README.md FEATURES.md LICENSE NOTICE "$pkg/"
+          # The crates compiled into the binary, with their licence texts.
+          python dist/third-party-licenses.py "$pkg/THIRD-PARTY-LICENSES.txt"
           tar -czf "$pkg.tar.gz" "$pkg"
           sha256sum "$pkg.tar.gz" | tee "$pkg.tar.gz.sha256"
       - name: Publish GitHub Release

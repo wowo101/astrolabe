@@ -18,6 +18,9 @@ https://github.com/wowo101/astrolabe.
 
 Third-party notices
 -------------------
+Release tarballs include THIRD-PARTY-LICENSES.txt, the licence texts of the
+Rust crates compiled into the binary (dist/third-party-licenses.py writes it).
+
 Parts of Astrolabe's column navigation are adapted from euclio/fm
 (https://github.com/euclio/fm), which carries this licence:
 

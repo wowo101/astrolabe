@@ -363,8 +363,9 @@ undo) ends it once that action succeeds, so a cut left behind can't turn a later
 nobody meant. While a paste of the cut is still moving, nothing else ends it, so a failed move keeps
 the set. Navigating and selecting keep it, since that is how you reach the destination; typed
 commands and scripts keep it too. **Drag & drop is the direct-manipulation twin** – drop onto a
-folder row or a column's empty space to move (`mv`), hold **Ctrl** to copy (`cp -r`; GDK's native
-copy modifier, so the cursor shows it; Alt isn't a DnD modifier and the compositor often grabs it).
+folder row or a column's empty space. It follows GNOME's convention: a drop within one filesystem
+moves (`mv`) and one across filesystems copies (`cp -r`); **Ctrl** forces a copy and **Shift** a
+move, GDK's native modifiers, so the cursor shows the result.
 **A drag reaches a deep target by navigating, not by a special mode:** dwelling on a folder mid-drag
 **springs it open** as the next column, which is literally a click *synthesised by dwell* – it drives
 the same selection that a real click does, so there is **one** open-a-column path, not a parallel

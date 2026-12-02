@@ -74,7 +74,7 @@ sits above the content.
 - **PDFs** (`pdf`) show every page in one scrolling column, each page filling the panel's height (or
   its width, if narrower). A page counter with ‹ › buttons floats over the page's foot; it names the
   page showing the most of itself (the first at the top of the scroll, the last at its end). `ö` and
-  `ä` – the keys after `P` on a German layout – jump a page from the columns. A pinch zooms the pages
+  `ä` (German-keyboard keys) jump a page from the columns. A pinch zooms the pages
   from fit to 4× and keeps the spot under the fingers in place. Pages render near the view only, once
   the scroll rests, at one render pixel per screen pixel on the screen's pixel grid, and again at the
   new size after a pinch; far pages drop their renders. A spinner shows while a PDF opens, and a
@@ -150,7 +150,7 @@ A chat-style command region sits above the browser in place of a terminal pane (
   results header widens it. Words match in any order, ignoring case. Names come first, then content
   hits, the first 20 with a snippet. Two sources answer at once: GNOME's LocalSearch index, via
   `tinysparql` (names and full-text contents), and a live `fd` walk (`find` without it) for names the
-  index can't see, such as files inside git repositories. The walk honours `.gitignore`; hidden files
+  index can't see, such as files inside git repositories. With `fd`, the walk honours `.gitignore`; hidden files
   count only while they're shown. Without LocalSearch the header says “names only”. Byte-identical
   copies fold into one row marked “(+N identical)”, with every location in its tooltip. Enter logs the
   search with its count; Esc clears it.
@@ -333,16 +333,18 @@ Find uses `/` because `hjkl` already move.
 GTK 4 and libadwaita are always needed; a build with `pdf` links `poppler-glib`, and one with
 `syntax` links `gtksourceview5`. The rest is optional; without it, the feature it serves is missing.
 
-| Package | Needed for |
+| Package (Arch) | Needed for |
 |---|---|
 | `glycin` | image previews and image thumbnails (GTK 4.20+ decodes images through it) |
 | `sushi` | Quick Look (Space) |
-| `bsdtar` (libarchive) | Compress and Extract |
-| `pkexec` + a polkit agent | acting on locations you can't write |
+| `libarchive` (`bsdtar`) | Compress and Extract |
+| `polkit` (`pkexec`) and an authentication agent | acting on locations you can't write |
 | `bubblewrap` | generating missing thumbnails |
-| `localsearch` / `tinysparql` | indexed name and content search |
+| `localsearch`, `tinysparql` | indexed name and content search |
 | `fd` | the live name walk in search (`find` is the fallback) |
 | `gvfs-mtp`, `gvfs-smb` | phones and SMB shares in the device section |
+| `git` | branch and changes in the path bar |
+| `ttf-jetbrains-mono-nerd` or `ttf-nerd-fonts-symbols` | the path bar's glyphs |
+| `xdg-terminal-exec`, or `$TERMINAL` set | Open in Terminal (else the first known terminal found) |
 | `papirus-icon-theme` | specific file-type icons |
 | `mise` | per-directory environments for console commands |
-| a Nerd Font (JetBrainsMono Nerd Font) | powerline glyphs |

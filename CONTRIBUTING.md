@@ -123,4 +123,6 @@ git push && git push origin vX.Y.Z
 The tag starts `.github/workflows/release.yml`. It builds with all features inside an Arch
 container, so the binary links against the library versions of a rolling Arch system, packages
 `astrolabe-X.Y.Z-x86_64-linux.tar.gz` with its `.sha256`, and publishes both as a GitHub release.
+The tarball carries `LICENSE`, `NOTICE`, the GPL-3.0 text (the binary links GPL Poppler) and
+`THIRD-PARTY-LICENSES.txt`, which `dist/third-party-licenses.py` writes from the compiled crates.
 Pushing to `main` alone runs CI only.

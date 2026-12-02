@@ -4,7 +4,7 @@ Install Astrolabe as a real desktop app (launcher entry + icon + binary on
 `PATH`), so it runs without `mise run`:
 
 ```sh
-mise run install     # → ~/.local  (override with PREFIX=/usr/local sudo …)
+mise run install     # → ~/.local  (system-wide: see the README)
 mise run uninstall
 ```
 
@@ -72,15 +72,7 @@ magick "$IN" -crop 720x720+155+158 +repage -alpha set -fuzz 18% \
   -resize 512x512 dev.wopperer.Astrolabe.png
 ```
 
-For a different icon, any square PNG with transparent corners works. Freely-licensed
-sources if you want a drawn glyph instead — prefer a **no-attribution** license:
-
-- **Microsoft Fluent Emoji** — MIT, colorful: <https://github.com/microsoft/fluentui-emoji>
-- **Google Noto Emoji** — Apache-2.0, clean/flat: <https://github.com/googlefonts/noto-emoji>
-- **openclipart** / **SVG Repo (CC0 section)** — public domain, quality varies:
-  <https://openclipart.org> · <https://www.svgrepo.com>
-- Attribution-required (credit in About/README): **Twemoji** (CC-BY 4.0),
-  **OpenMoji** (CC-BY-SA 4.0 — also share-alike on edits).
+For a different icon, any square PNG with transparent corners works.
 
 ## Symbolic mark
 

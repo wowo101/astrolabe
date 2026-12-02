@@ -541,11 +541,13 @@ mod tests {
     use super::*;
 
     /// Text typed at the cursor while ghost text shows must survive the ghost being
-    /// cleared. Needs a display (GTK init), so it's opt-in:
-    /// `cargo test --features console -- --ignored ghost`.
+    /// cleared. Needs a display (GTK init), so it's opt-in, on Broadway:
+    /// `gtk4-broadwayd :9 &` then `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9
+    /// cargo test --features console -- --ignored typing_before_ghost`.
     #[test]
-    #[ignore]
+    #[ignore = "needs a Broadway display"]
     fn typing_before_ghost_survives_clearing_it() {
+        assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("broadway"), "stay off the desktop");
         gtk::init().expect("display");
         let buffer = gtk::TextBuffer::new(None);
         buffer.set_text("ls sr");

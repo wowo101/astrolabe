@@ -2,9 +2,10 @@
 
 A Miller-column file manager for Linux, in the spirit of the macOS Finder's column view. It shows
 several levels of the folder tree side by side, previews the selected file next to them, and
-draws a disk-usage map below. A command line replaces the terminal pane, and every file action
-runs as a recorded command you can undo. Astrolabe is written in Rust with GTK4 and libadwaita,
-and is meant to replace GNOME Files for daily use.
+draws a disk-usage map below. Above the columns sits a command line that runs commands in the
+folder you're looking at. Every file action runs as a shell command you can see and undo.
+Astrolabe is written in Rust with GTK4 and libadwaita, and can stand in for GNOME Files day to
+day.
 
 ## Features
 
@@ -15,16 +16,18 @@ and is meant to replace GNOME Files for daily use.
 - **A preview column.** Images (pinch to zoom), every page of a PDF (scroll, page, zoom),
   rendered Markdown, pretty-printed JSON and syntax-highlighted text, under a header with the
   file's type, dates and link target.
-- **A disk-usage map** below the columns, synced with them. It zooms one folder level at a time,
-  counts real disk usage, stays on the framed folder's filesystem and says what it left out.
-- **A command line instead of a terminal pane.** Commands run in the folder you're in, with that
-  folder's history and environment (and its `mise` toolchain, if mise is installed). `cd` moves the columns. `grep`, `find`,
-  `fd` and `locate` send their hits to a results list and mark them in the columns.
-- **Search as you type.** `s <words>` (or Ctrl+F) finds names and contents below the current
-  folder, from GNOME's LocalSearch index and a live `fd` walk.
+- **A disk-usage map** below the columns, showing the current folder's contents as areas sized
+  by the space they take. It follows the columns, zooms one folder level at a time, stays on one
+  disk and says what it didn't count.
+- **A built-in command line.** Commands run in the folder you're in, with that folder's own
+  history and environment variables (and its `mise` toolchain, if mise is installed); their output
+  goes to a log above the columns. `cd` moves the columns. `grep`, `find`, `fd` and `locate` send
+  their hits to a results list and mark them in the columns.
+- **Search as you type.** `s <words>` (or Ctrl+F) finds file names and contents below the current
+  folder, using GNOME's LocalSearch index and a live scan of the folder.
 - **Undoable file actions.** Copy, cut and paste (interoperable with other file managers), drag
   and drop, rename, trash and restore, new folders and documents from templates, compress and
-  extract, permissions. Each runs as a shell command shown in the log; Ctrl+Z undoes it, and
+  extract, permissions. Each runs as a shell command recorded in the log; Ctrl+Z undoes it, and
   overwriting always asks first. Actions on folders you can't write ask for a password through
   polkit.
 - **Desktop integration.** A rail of favourites and removable or network devices; Open With,
@@ -35,17 +38,17 @@ and is meant to replace GNOME Files for daily use.
 
 ## Requirements
 
-Astrolabe is developed and tested on Arch Linux (CachyOS) under Wayland.
-
-To build, you need Rust (the toolchain is pinned in `rust-toolchain.toml`; rustup installs it)
-and these libraries with their development files: GTK ≥ 4.12, libadwaita ≥ 1.5, GtkSourceView 5
-and poppler-glib. On Arch:
+Astrolabe is developed and tested on Arch Linux (CachyOS) under Wayland. It needs GTK ≥ 4.12,
+libadwaita ≥ 1.5, GtkSourceView 5 and poppler-glib, to run and to build:
 
 ```sh
 sudo pacman -S gtk4 libadwaita gtksourceview5 poppler-glib
 ```
 
-Optional at runtime:
+Building also needs [rustup](https://rustup.rs) (it installs the Rust version pinned in
+`rust-toolchain.toml`) and a C toolchain with pkg-config (`sudo pacman -S rustup base-devel`).
+
+Optional:
 
 | Package (Arch) | For |
 |---|---|
@@ -57,14 +60,18 @@ Optional at runtime:
 | `polkit` and an authentication agent | actions on folders you can't write |
 | `libarchive` (`bsdtar`) | Compress and Extract |
 | `gvfs-mtp`, `gvfs-smb` | phones and SMB shares in the device rail |
+| `git` | branch and changes in the path bar |
+| `ttf-jetbrains-mono-nerd` or `ttf-nerd-fonts-symbols` | the path bar's symbols |
+| `xdg-terminal-exec`, or `$TERMINAL` set | Open in Terminal (else the first known terminal found) |
 | `papirus-icon-theme` | specific icons per file type |
 | `mise` | per-folder toolchains and environment for console commands |
 
 ## Install
 
 **Prebuilt:** each release on the [Releases](https://github.com/wowo101/astrolabe/releases) page
-has an `x86_64` tarball, built on Arch so it links against a rolling Arch system's libraries.
-Extract it and run `./install.sh`.
+has an `x86_64` tarball. It is built on current Arch Linux and links against that system's library
+versions, so it suits Arch and its derivatives; elsewhere, build from source. Extract it and run
+`./install.sh`.
 
 **From source:**
 
@@ -75,10 +82,17 @@ dist/set-default.sh      # optional: make Astrolabe the folder handler and "Show
 ```
 
 `dist/unset-default.sh` hands both roles back to the previous file manager, and
-`dist/uninstall.sh` removes everything. Set `PREFIX` to install elsewhere
-(`env PREFIX=/usr/local sudo dist/install.sh`). With [mise](https://mise.jdx.dev), the same
-scripts run as `mise run install`, `set-default`, `unset-default` and `uninstall`.
-[`dist/README.md`](./dist/README.md) explains what each script changes.
+`dist/uninstall.sh` removes the installed files (your favourites stay in
+`~/.config/astrolabe`). For a system-wide install, build as yourself, then install as root:
+
+```sh
+cargo build --release --features console,syntax,treemap,pdf
+sudo env PREFIX=/usr/local dist/install.sh
+```
+
+With [mise](https://mise.jdx.dev), the scripts also run as `mise run install`, `set-default`,
+`unset-default` and `uninstall`. [`dist/README.md`](./dist/README.md) explains what each script
+changes.
 
 Astrolabe runs as a single instance. After reinstalling, quit it (Ctrl+Q) so the next launch
 starts the new build.
@@ -104,7 +118,7 @@ The essential keys:
 | Alt+← / Alt+→ / Alt+↑ | back / forward / parent folder |
 | Ctrl+L / Ctrl+F | type a location / search, in the command line |
 | Ctrl+H | show hidden files |
-| `ö` `ä` | previous / next page of a previewed PDF |
+| `ö` `ä` | previous / next page of a previewed PDF (keys of a German keyboard; on other layouts, use the ‹ › buttons on the page) |
 | Ctrl+N / Ctrl+W / Ctrl+Q | new window / close window / quit |
 
 The full list is in [`FEATURES.md`](./FEATURES.md#keyboard).
