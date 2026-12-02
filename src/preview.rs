@@ -1,5 +1,5 @@
 //! File preview: a relm4 component showing a selected file's contents (image /
-//! rendered PDF page / Markdown / pretty JSON / syntax-highlighted text / a
+//! every page of a PDF / Markdown / pretty JSON / syntax-highlighted text / a
 //! generic icon) below a metadata header. Rendering is
 //! asynchronous: file queries, decoding and reading run off the main thread.
 //! The app shows it as the preview column, right of the selection's column, and
@@ -37,21 +37,14 @@ const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(100)
 const PAD: i32 = 8;
 
 /// The zoomable image page's widgets + state, bundled so the layout helpers and
-/// an asynchronous render handle one clonable unit instead of five parallel
-/// clones.
+/// an asynchronous render handle one clonable unit.
 #[derive(Clone)]
 struct ImagePage {
     picture: gtk::Picture,
-    /// The page's scroller (holds `picture`); re-laid-out on resize.
+    /// The page's scroller (holds `picture`).
     scroll: gtk::ScrolledWindow,
-    /// Current image zoom (1.0 = fit / a doc's 75%-width base). Reset on each new image.
+    /// Current image zoom (1.0 = fit). Reset on each new image.
     zoom: Rc<Cell<f64>>,
-    /// `Some(height/width)` while a *rendered document* (PDF) is shown: it lays out
-    /// at 75% of the pane width and scrolls, rather than fitting the viewport like a
-    /// photo. `None` for images. Drives `layout_picture` (render, resize, zoom).
-    doc_aspect: Rc<Cell<Option<f64>>>,
-    /// Coalesces deferred doc relayouts (see `defer_doc_layout`).
-    layout_pending: Rc<Cell<bool>>,
 }
 
 /// The widgets a render writes into, bundled so a render's asynchronous
@@ -60,6 +53,9 @@ struct ImagePage {
 struct Panes {
     stack: gtk::Stack,
     image_page: ImagePage,
+    /// Every page of a PDF, scrolling.
+    #[cfg(feature = "pdf")]
+    pdf: crate::pdf::PdfView,
     icon: gtk::Image,
     #[cfg(feature = "syntax")]
     source_buffer: sourceview5::Buffer,
@@ -94,6 +90,9 @@ pub enum PreviewMsg {
     /// A multi-selection: its size of `count` items as `du::total_text` writes it,
     /// and what that total leaves out.
     Summary { count: usize, total: String, note: Option<String> },
+    /// Jump this many pages through the PDF on show (`[` `]`); nothing otherwise.
+    #[cfg(feature = "pdf")]
+    Page(i32),
     /// Stop showing a file: drop any in-flight render (a directory is selected).
     /// The app hides the preview's column.
     Hide,
@@ -137,34 +136,10 @@ impl SimpleComponent for Preview {
             .build();
         stack.add_named(&image_scroll, Some("image"));
 
-        // `Some(aspect)` while a rendered document is shown (see `doc_aspect`).
         let zoom: Rc<Cell<f64>> = Rc::new(Cell::new(1.0));
-        let doc_aspect: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
-        let doc_layout_pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));
 
-        // Re-lay-out the image page when the pane width changes (the doc width is a
-        // fraction of it). Only docs need it
-        // (an image fits the viewport via content-fit and tracks resize for free).
-        {
-            let page = ImagePage {
-                picture: picture.clone(),
-                scroll: image_scroll.clone(),
-                zoom: zoom.clone(),
-                doc_aspect: doc_aspect.clone(),
-                layout_pending: doc_layout_pending.clone(),
-            };
-            image_scroll
-                .hadjustment()
-                .connect_notify_local(Some("page-size"), move |_, _| {
-                    if page.doc_aspect.get().is_some() {
-                        defer_doc_layout(&page);
-                    }
-                });
-        }
-
-        // Pinch-to-zoom (touchpad): scale the picture relative to its base (the fit
-        // for an image, the 75% width for a doc). The base zoom is captured at
-        // gesture start so the live scale multiplies it.
+        // Pinch-to-zoom (touchpad): scale the picture relative to its fit. The base
+        // zoom is captured at gesture start so the live scale multiplies it.
         {
             let gesture = gtk::GestureZoom::new();
             let base = Rc::new(Cell::new(1.0f64));
@@ -177,15 +152,12 @@ impl SimpleComponent for Preview {
                 let zoom = zoom.clone();
                 let picture = picture.clone();
                 let scroll = image_scroll.clone();
-                let doc_aspect = doc_aspect.clone();
                 gesture.connect_scale_changed(move |g, scale| {
-                    let min = if doc_aspect.get().is_some() { DOC_ZOOM_MIN } else { 1.0 };
-                    let z = (base.get() * scale).clamp(min, ZOOM_MAX);
+                    let z = (base.get() * scale).clamp(1.0, ZOOM_MAX);
                     zoom.set(z);
-                    let aspect = doc_aspect.get();
                     // An image fitted at z≈1 needs no pan-anchoring (it just fits).
-                    if aspect.is_none() && z <= 1.001 {
-                        layout_picture(&scroll, &picture, z, aspect);
+                    if z <= 1.001 {
+                        layout_picture(&scroll, &picture, z);
                         return;
                     }
                     // Keep the pinch's focal point pinned to the same spot as it
@@ -207,7 +179,7 @@ impl SimpleComponent for Preview {
                         }
                     };
                     let (frac_x, frac_y) = (frac(&hadj, fx), frac(&vadj, fy));
-                    layout_picture(&scroll, &picture, z, aspect);
+                    layout_picture(&scroll, &picture, z);
                     gtk::glib::idle_add_local_once(move || {
                         hadj.set_value(frac_x * hadj.upper() - fx);
                         vadj.set_value(frac_y * vadj.upper() - fy);
@@ -270,8 +242,8 @@ impl SimpleComponent for Preview {
             .build();
         stack.add_named(&icon_scroll, Some("none"));
 
-        // Loading page: a centred spinner + label, shown while a PDF render is in
-        // flight or any render runs past `LOADING_DELAY`. The spinner animates only
+        // Loading page: a centred spinner + label, shown while a PDF opens or
+        // any render runs past `LOADING_DELAY`. The spinner animates only
         // while this page is mapped.
         let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
         loading.set_halign(gtk::Align::Center);
@@ -295,6 +267,21 @@ impl SimpleComponent for Preview {
             .build();
         meta.add_css_class("preview-meta");
 
+        // Every page of a PDF. Leaving its page drops the document: its renders and
+        // its worker go as soon as something else shows.
+        #[cfg(feature = "pdf")]
+        let pdf = {
+            let pdf = crate::pdf::PdfView::new();
+            stack.add_named(pdf.widget(), Some("pdf"));
+            let view = pdf.clone();
+            stack.connect_visible_child_name_notify(move |stack| {
+                if stack.visible_child_name().as_deref() != Some("pdf") {
+                    view.close();
+                }
+            });
+            pdf
+        };
+
         // The metadata header, then the content below it.
         root.append(&meta);
         root.append(&stack);
@@ -306,9 +293,9 @@ impl SimpleComponent for Preview {
                     picture,
                     scroll: image_scroll,
                     zoom,
-                    doc_aspect,
-                    layout_pending: doc_layout_pending,
                 },
+                #[cfg(feature = "pdf")]
+                pdf,
                 icon,
                 #[cfg(feature = "syntax")]
                 source_buffer,
@@ -327,6 +314,8 @@ impl SimpleComponent for Preview {
         match msg {
             PreviewMsg::Hide => {
                 self.supersede();
+                #[cfg(feature = "pdf")]
+                self.panes.pdf.close();
             }
             PreviewMsg::Show(file) => {
                 self.render(file, None);
@@ -339,6 +328,8 @@ impl SimpleComponent for Preview {
                 self.supersede();
                 self.panes.show_summary(count, &total, note.as_deref());
             }
+            #[cfg(feature = "pdf")]
+            PreviewMsg::Page(delta) => self.panes.pdf.step(delta),
         }
     }
 }
@@ -417,7 +408,7 @@ impl Render {
             }
             if let Some(texture) = texture {
                 // A photo fits the viewport (`None` aspect).
-                show_texture(&panes.image_page, &panes.stack, &texture, None);
+                show_texture(&panes.image_page, &panes.stack, &texture);
                 return;
             }
         }
@@ -456,26 +447,21 @@ impl Render {
         #[cfg(feature = "pdf")]
         if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
             if let Some(path) = file.path() {
-                // poppler renders synchronously on the CPU, so it runs on a worker;
-                // the spinner shows meanwhile.
+                // poppler opens and renders on the document's own worker thread;
+                // the spinner shows until the page sizes are in.
                 panes.stack.set_visible_child_name("loading");
-                let current = self.current.clone();
-                let gen = self.gen;
-                let rendered = self
-                    .off_thread(path, move |path| {
-                        render_pdf(&path, || current.load(Ordering::Relaxed) != gen)
-                    })
-                    .await;
+                let (current, gen) = (self.current.clone(), self.gen);
+                let loaded = crate::pdf::load(path, move || current.load(Ordering::Relaxed) != gen).await;
                 if self.stale() {
-                    tracing::debug!(gen = self.gen, "pdf render discarded (stale)");
+                    tracing::debug!(gen = self.gen, "pdf load discarded (stale)");
                     return;
                 }
-                if let Some((texture, aspect)) = rendered {
-                    // A PDF is a rendered document → 75%-width, scrolling.
-                    show_texture(&panes.image_page, &panes.stack, &texture, Some(aspect));
+                if let Some(loaded) = loaded {
+                    panes.stack.set_visible_child_name("pdf");
+                    panes.pdf.show(loaded);
                     return;
                 }
-                // Not a renderable PDF (encrypted, broken) → icon, below.
+                // Not an openable PDF (encrypted, broken) → icon, below.
             }
         }
 
@@ -636,142 +622,28 @@ impl Panes {
     }
 }
 
-/// Render a PDF's first page to a texture (poppler + cairo, then a
-/// `MemoryTexture`, which is thread-safe) — CPU work for a worker thread. The
-/// render scale targets ~1600px on the long edge: crisp without an outsized
-/// surface. `superseded` is polled between the document load and the page render,
-/// so a selection that moved on skips the expensive step. Returns the texture and
-/// the page's aspect (height/width); `None` on any failure (not a PDF, encrypted,
-/// broken) or when superseded → icon fallback.
-///
-/// The bytes are read here and handed over with `new_from_data`. The crate's
-/// `new_from_file` pastes the path into a `file://` URI unescaped, so a name with
-/// `#`, `?` or `%` names another file and the preview falls back to the icon.
-#[cfg(feature = "pdf")]
-fn render_pdf(path: &std::path::Path, superseded: impl Fn() -> bool) -> Option<(gtk::gdk::Texture, f64)> {
-    use gtk::cairo;
-    // poppler borrows `data` without copying it, and the crate's types don't say so:
-    // `data` is declared first so it is dropped after `doc` and `page`.
-    let mut data = std::fs::read(path).ok()?;
-    let doc = poppler::PopplerDocument::new_from_data(&mut data, None).ok()?;
-    let page = doc.get_page(0)?;
-    let (w, h) = page.get_size();
-    if w <= 0.0 || h <= 0.0 || superseded() {
-        return None;
-    }
-    let scale = (1600.0_f64 / w.max(h)).clamp(0.5, 3.0);
-    let (sw, sh) = ((w * scale) as i32, (h * scale) as i32);
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, sw, sh).ok()?;
-    {
-        let cr = cairo::Context::new(&surface).ok()?;
-        cr.set_source_rgb(1.0, 1.0, 1.0); // PDFs assume a white page
-        cr.paint().ok()?;
-        cr.scale(scale, scale);
-        page.render(&cr);
-    }
-    surface.flush();
-    let stride = surface.stride() as usize;
-    // One copy, out of the surface; the `Vec` then moves into the texture's bytes.
-    let pixels = surface.data().ok()?.to_vec();
-    // cairo ARGB32 is BGRA-premultiplied on little-endian (our target).
-    let texture = gtk::gdk::MemoryTexture::new(
-        sw,
-        sh,
-        gtk::gdk::MemoryFormat::B8g8r8a8Premultiplied,
-        &gtk::glib::Bytes::from_owned(pixels),
-        stride,
-    );
-    Some((texture.upcast(), sh as f64 / sw.max(1) as f64))
-}
-
-/// Fraction of the pane width a rendered document occupies at zoom 1.
-const DOC_WIDTH_FRAC: f64 = 0.75;
-/// The pinch-zoom envelope. An image's floor is 1.0 (its base already fits the
-/// viewport; shrinking further is useless letterboxing); a doc's base is the
-/// `DOC_WIDTH_FRAC` column, which usefully shrinks further to an overview.
-const DOC_ZOOM_MIN: f64 = 0.25;
+/// The image pinch's ceiling; its floor is the fit (an image's base already fits
+/// the viewport; shrinking further is useless letterboxing).
 const ZOOM_MAX: f64 = 8.0;
 
-/// Size `picture` within its `scroll` for the current `zoom` and mode:
-/// - a **rendered document** (`Some(aspect)` = height/width) takes
-///   `DOC_WIDTH_FRAC` of the viewport width (× zoom), aspect-correct height, and
-///   scrolls — `show_texture` centres it horizontally and top-aligns it;
-/// - an **image** (`None`) fits the viewport via content-fit at zoom 1, and only
-///   overflows (panning) above 1.
-fn layout_picture(
-    scroll: &gtk::ScrolledWindow,
-    picture: &gtk::Picture,
-    zoom: f64,
-    doc_aspect: Option<f64>,
-) {
-    match doc_aspect {
-        Some(aspect) => {
-            let w = (DOC_WIDTH_FRAC * scroll.width() as f64 * zoom).max(1.0);
-            let h = (w * aspect).max(1.0);
-            picture.set_size_request(w as i32, h as i32);
-        }
-        None if zoom <= 1.001 => picture.set_size_request(-1, -1), // fit
-        None => {
-            let w = (scroll.width() as f64 * zoom) as i32;
-            let h = (scroll.height() as f64 * zoom) as i32;
-            picture.set_size_request(w.max(1), h.max(1));
-        }
-    }
-}
-
-/// Re-run the doc layout from an idle, coalescing bursts via `pending` (a
-/// pane-resize drag fires a page-size notify per allocation — one relayout per
-/// frame is enough). The deferral itself is load-bearing twice over: the notify
-/// fires *inside* the allocation pass, where a `set_size_request` is a
-/// `queue_resize` GTK can drop; and a doc shown before its scroller is allocated
-/// (the session's first preview being a PDF) can only lay out correctly after
-/// that allocation. `doc_aspect` is re-read at fire time, so a selection change
-/// mid-flight (doc → image) makes the idle a no-op.
-fn defer_doc_layout(page: &ImagePage) {
-    if page.layout_pending.replace(true) {
-        return;
-    }
-    let page = page.clone();
-    gtk::glib::idle_add_local_once(move || {
-        page.layout_pending.set(false);
-        if page.doc_aspect.get().is_some() {
-            layout_picture(&page.scroll, &page.picture, page.zoom.get(), page.doc_aspect.get());
-        }
-    });
-}
-
-/// Show `texture` on the zoomable image page. `aspect` is `Some(height/width)` for
-/// a rendered document (75%-width, scrolling) or `None` for an image (fit). Shared
-/// by the image and PDF paths of a render.
-fn show_texture(
-    page: &ImagePage,
-    stack: &gtk::Stack,
-    texture: &gtk::gdk::Texture,
-    aspect: Option<f64>,
-) {
-    page.picture.set_paintable(Some(texture));
-    page.zoom.set(1.0); // a new texture starts at its base (fit / 75%-width)
-    page.doc_aspect.set(aspect);
-    // A doc is a centred, top-anchored column; an image fills the viewport so
-    // content-fit can letterbox it. (The alignment difference is why a doc must not
-    // share the image's fill behaviour.)
-    if aspect.is_some() {
-        page.picture.set_halign(gtk::Align::Center);
-        page.picture.set_valign(gtk::Align::Start);
+/// Size `picture` within its `scroll` for `zoom`: it fits the viewport via
+/// content-fit at zoom 1, and overflows (panning) above 1.
+fn layout_picture(scroll: &gtk::ScrolledWindow, picture: &gtk::Picture, zoom: f64) {
+    if zoom <= 1.001 {
+        picture.set_size_request(-1, -1); // fit
     } else {
-        page.picture.set_halign(gtk::Align::Fill);
-        page.picture.set_valign(gtk::Align::Fill);
+        let w = (scroll.width() as f64 * zoom) as i32;
+        let h = (scroll.height() as f64 * zoom) as i32;
+        picture.set_size_request(w.max(1), h.max(1));
     }
-    layout_picture(&page.scroll, &page.picture, 1.0, aspect);
+}
+
+/// Show `texture` on the zoomable image page, fitted.
+fn show_texture(page: &ImagePage, stack: &gtk::Stack, texture: &gtk::gdk::Texture) {
+    page.picture.set_paintable(Some(texture));
+    page.zoom.set(1.0); // a new texture starts at its fit
+    layout_picture(&page.scroll, &page.picture, 1.0);
     stack.set_visible_child_name("image");
-    // A doc laid out against a not-yet-allocated scroller (the session's first
-    // preview is a PDF) came out 1px wide above — self-correct by re-laying-out
-    // from an idle, which runs after the allocation the stack switch just queued.
-    // Idempotent when the width was already right; not left to the scroller's
-    // page-size notify alone, so correctness doesn't hinge on one signal.
-    if aspect.is_some() {
-        defer_doc_layout(page);
-    }
 }
 
 /// A file's lowercased extension, if any (`README.MD` → `md`).
@@ -1136,34 +1008,5 @@ mod tests {
         assert!(is_textual("application/x-yaml"));
         assert!(!is_textual("image/png"));
         assert!(!is_textual("application/octet-stream"));
-    }
-
-    /// A one-page, 200×100pt PDF, small enough to inline.
-    #[cfg(feature = "pdf")]
-    const TINY_PDF: &[u8] = b"%PDF-1.4
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj
-trailer << /Root 1 0 R >>
-%%EOF
-";
-
-    /// File names carry URI-reserved characters (`#`, `%`, `?`) and non-ASCII;
-    /// each must still reach poppler as the same file.
-    #[cfg(feature = "pdf")]
-    #[test]
-    fn pdf_renders_whatever_its_name() {
-        let dir = std::env::temp_dir().join(format!("astrolabe-pdf-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let failed: Vec<_> = ["plain.pdf", "issue #2.pdf", "100%25 sure.pdf", "what?.pdf", "Anna’s （x）.pdf"]
-            .into_iter()
-            .filter(|name| {
-                let path = dir.join(name);
-                std::fs::write(&path, TINY_PDF).unwrap();
-                !super::render_pdf(&path, || false).is_some_and(|(_, aspect)| (aspect - 0.5).abs() < 0.01)
-            })
-            .collect();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(failed.is_empty(), "did not render: {failed:?}");
     }
 }

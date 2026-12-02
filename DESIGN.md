@@ -369,8 +369,11 @@ holds where the act is reversible; an overwrite isn't.
 its default handler — the OS owns "what opens this." Renaming a selected file is a *delayed* single
 click that a double-click cancels (the Finder model), so the two don't collide.
 
-**Quick Look (Space) is a fuller look, delegated — not a second previewer we build.** The bottom-pane
-preview (P7) is the always-there *glance* at the selection; **Space** is the deliberate "show me
+**Quick Look (Space) is a fuller look, delegated — not a second previewer we build.** The preview
+column is the always-there *glance* at the selection. A glance at a document reaches all of it: a PDF
+shows every page and pages with a scroll, a pinch or `[` `]`, because what is *in* a document is
+rarely on its first page. Reading tools – text selection, search, an outline, annotations – are the
+line the glance doesn't cross. **Space** is the deliberate "show me
 properly" gesture, and rather than grow our own full previewer we defer to the platform's
 (GNOME **Sushi**, via `org.gnome.NautilusPreviewer2`) as a floating window — the same delegation as
 Open ("the OS owns viewing this"), just a look rather than an edit. It's a **leaf launch**: no

@@ -464,6 +464,9 @@ pub enum AppMsg {
     SelectAllIn(PathBuf),
     /// '/': open the find entry for the focused column.
     FindOpen,
+    /// Jump this many pages through the previewed PDF (`[` `]`).
+    #[cfg(feature = "pdf")]
+    PreviewPage(i32),
     /// The find entry's text changed (`next` = step to the following match).
     FindText { text: String, next: bool },
     /// Ctrl+L: put `cd ` in the console input and focus it (the location entry).
@@ -758,7 +761,8 @@ fn browser_shortcut(keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Opt
     }
 }
 
-/// The browser shortcuts that exist in every build: movement, select-all, find.
+/// The browser shortcuts that exist in every build: movement, select-all, find,
+/// and `[` `]` to page through a previewed PDF.
 fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<(AppMsg, bool)> {
     use gtk::gdk::Key;
     if alt {
@@ -768,6 +772,10 @@ fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<
         Key::a | Key::A if ctrl => AppMsg::SelectAll,
         _ if ctrl => return None,
         Key::slash | Key::KP_Divide => AppMsg::FindOpen,
+        #[cfg(feature = "pdf")]
+        Key::bracketleft => AppMsg::PreviewPage(-1),
+        #[cfg(feature = "pdf")]
+        Key::bracketright => AppMsg::PreviewPage(1),
         Key::Down | Key::j => AppMsg::Nav(Nav::Down),
         Key::Up | Key::k => AppMsg::Nav(Nav::Up),
         Key::Right | Key::l => AppMsg::Nav(Nav::Right),
@@ -3083,6 +3091,8 @@ impl SimpleComponent for App {
             }
 
             AppMsg::FindOpen => self.open_find(&sender),
+            #[cfg(feature = "pdf")]
+            AppMsg::PreviewPage(delta) => self.preview.emit(PreviewMsg::Page(delta)),
 
             AppMsg::FindText { text, next } => {
                 self.columns

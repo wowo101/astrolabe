@@ -94,8 +94,11 @@ counted in the background). It is the rightmost column
 of the scrolling stack, opens at **one and a half times a column's width**, resizes with the same
 handle as the columns (drag; double-click returns it to its opening width) and keeps that width for the
 window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
-`GdkTexture`/thumbnails. Images pinch-zoom in from their fit; PDFs render as a 75%-width page column
-that zooms both ways (0.25×–8×). A **metadata header** (type, dates, link target) sits at the top
+`GdkTexture`/thumbnails. Images pinch-zoom in from their fit. A PDF shows **every page** in one
+scrolling column, each page fitted whole into the panel; a page counter with ‹ › buttons floats at
+the bottom, `[` `]` jump a page from the columns, and a pinch zooms the pages from fit to 4×, holding
+the spot under the fingers. Pages render only near the view, sharp at the size shown (see
+`src/pdf.rs`). A **metadata header** (type, dates, link target) sits at the top
 with the content below it.
 
 **Out of scope (delegated):** scripted and bulk work beyond the GUI gestures — done in the
@@ -250,9 +253,14 @@ instead of looking it up, and covers each branch.
   column scrolls to top). Row highlights (selection / hover / drop /
   search) are **full-width bars** edge-to-edge between the column borders: the horizontal inset lives on
   each row's body, not on the list, so the highlight reaches the edges while the text stays inset.
-- `src/preview.rs` — file preview (relm4 `Component`): image / syntax-highlighted text / icon /
+- `src/preview.rs` — file preview (relm4 `Component`): image / PDF / syntax-highlighted text / icon /
   multi-selection summary, with a metadata header above the scrolling content. The
   app wraps it in the preview column (`preview_column` in `app.rs`) and owns its visibility.
+- `src/pdf.rs` — the PDF page of the preview (`pdf` feature): one poppler worker thread per open
+  document renders the pages within half a panel of the view once the scroll rests (150 ms),
+  nearest first, at their shown width in device pixels (≤ 3,200 px), again after a pinch; pages
+  more than two panels away drop their renders. A 456-page, 49 MB PDF opens and sizes its pages in
+  0.1 s; a heavy page renders in 0.2–0.6 s.
 - `src/thumbnails.rs` — row thumbnails: freedesktop cache lookup, sandboxed generation, worker
   queue and texture LRU.
 - `src/properties.rs` — the properties dialog and its reversible `chmod`.
@@ -270,12 +278,13 @@ instead of looking it up, and covers each branch.
 - `src/main.rs` — boot.
 
 Tests: `mise exec -- cargo test --features console,syntax,treemap,pdf` — pure
-logic only (path chains, config parsing, formatting), no display server needed. Three ignored tests
+logic only (path chains, config parsing, formatting), no display server needed. Four ignored tests
 need GTK on a display, kept off the desktop with Broadway (`gtk4-broadwayd :9` running): the clipboard
-round trip, the console's ghost text and the sort orders. GTK initialises on one thread per process,
+round trip, the console's ghost text, the sort orders and the PDF view in a window (layout against
+GTK's allocation, renders near the view, eviction, paging, the zoom anchor). GTK initialises on one thread per process,
 so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise exec -- cargo test
 --features console,syntax,treemap,pdf -- --ignored sort_orders` (likewise `clipboard_round_trip`,
-`typing_before_ghost`).
+`typing_before_ghost`, `pdf_view_in_a_window`).
 
 ## Roadmap
 
@@ -321,11 +330,11 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
       by the app controller, so it needs explicit wiring.)
 - [x] File preview as the rightmost column *in* the scrolling stack (one and a half times a
       column's width — a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
-      to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (first page rendered via poppler from the file's bytes, so any file name works, **on a worker
-      thread** — a spinner shows while it renders, and a stale render is discarded if the selection
-      moves on, so arrow-keying through PDFs never janks or shows the wrong page — `pdf` feature,
-      reusing the zoomable image page, but shown as a **rendered document**: 75% of the pane width,
-      centred, scrolling vertically rather than fit-whole-page), **Markdown rendered as styled text** (`pulldown-cmark`
+      to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (every page, each fitted to the panel, in one scrolling column with a page counter, ‹ ›
+      and `[` `]`, pinch zoom to 4×; poppler opens the file's bytes, so any file name works, and renders
+      **on the document's own worker thread**, only the pages near the view — a spinner shows while it
+      opens, and a stale open is discarded if the selection moves on, so arrow-keying through PDFs never
+      janks or shows the wrong page — `pdf` feature), **Markdown rendered as styled text** (`pulldown-cmark`
       → tags: headings, emphasis, code blocks, lists, quotes, links), **JSON pretty-printed +
       highlighted** (`serde_json`; minified blobs become readable), other text (UTF-8, capped), else a generic
       icon — with a metadata header on top. Width is robustly capped (scroller with hscroll Never +

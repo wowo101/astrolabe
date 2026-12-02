@@ -453,3 +453,18 @@ overshoot.top, overshoot.bottom, overshoot.left, overshoot.right {
     background-color: alpha(@accent_bg_color, 0.22);
     color: @accent_color;
 }
+
+/* PDF preview: white pages with a soft edge (white until each page's render
+   lands), and the page bar floating over the bottom of the panel. */
+pdfpage {
+    background-color: white;
+    box-shadow: 0 1px 3px alpha(black, 0.25);
+}
+.pdf-bar {
+    margin-bottom: 10px;
+    padding: 2px;
+    border-radius: 999px;
+}
+.pdf-bar label {
+    margin: 0 4px;
+}

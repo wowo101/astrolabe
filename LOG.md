@@ -5,6 +5,49 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-12-02 — PDF preview: every page, paged and zoomable
+
+Wolfgang asked for the PDF preview to page and scroll as the library window in hatch does (its
+`browse` tool). The preview had shown only page 1, at 75% of the pane width, zooming 0.25×–8×. He
+chose, when asked: each page fitted whole into the panel, as in hatch; a page counter, ‹ › buttons
+and `[` `]`; and re-rendering at the shown size after a pinch.
+
+**Which layer gave.** DESIGN called the embedded preview a *glance* and left the fuller look to
+Sushi. Paging a whole document stretched that word. The principle gave: a glance at a document
+reaches all of it, and the line now sits at reading tools (selection, search, outline,
+annotations), which stay with the platform's viewer.
+
+**How it renders.** One worker thread per open document owns the bytes and the poppler document
+(the crate's document isn't `Send`, and reopening per page would re-parse). The main thread hands it
+a queue of (page, width) jobs, replaced whenever the scroll rests: the pages within half a panel of
+the view, nearest the middle first, as hatch does. Each job renders at the page's shown width in
+device pixels, capped at 3,200 px and ~15 M pixels. Pages more than two panels away drop their
+textures, since a long document scrolled end to end would otherwise hold every page. Dropping the
+document closes the queue, and the worker exits after its current page. Measured on a 456-page,
+49 MB magazine PDF: open 43 ms, every page's size 54 ms more, a page render 0.2–0.6 s.
+
+**Pages are a small custom widget.** A `GtkPicture` reports its texture's pixel size as its natural
+size, so a 1,400 px render would widen the column; the page widget measures exactly the size the
+layout gives it and draws the texture scaled into it with trilinear filtering.
+
+**The zoom anchor.** As in hatch, the spot under the fingers is taken once when the pinch begins
+and held as a fraction down its page. The scroll position that keeps it there often lies beyond the
+content's last allocated size, which lags a relayout by a frame or more. The first version waited
+500 ms for the content to grow; under Broadway's slow frame clock the horizontal position expired
+unapplied and the spot drifted 140 px. The position now waits until it lands, the user scrolls, or
+another relayout replaces it.
+
+**Checks.** Unit tests cover the fit, render widths and caps, the layout model, page lookup, the
+nearest-first order and the anchor arithmetic, and poppler opening and rendering both pages of a
+two-page PDF under five awkward file names. `pdf_view_in_a_window` (Broadway) runs the real view: each
+page's allocation matches the model, page 1 fills the panel's height, pages 1–2 render at their
+device width and nothing farther does, `[`/`]` land on page tops with the counter following, far pages
+drop their renders, and a 2× zoom keeps the anchored spot within 1 px. It fails on each of four
+broken variants: a 1 px gap mismatch, no eviction, no half-panel margin, and no re-application of
+the pending scroll.
+
+---
+
 ## 2026-11-30 — CI: the walk test no longer depends on `fd` being installed
 
 CI had failed on every push since the search field landed, always on one test. It checked the `fd`

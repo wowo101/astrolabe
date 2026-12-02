@@ -27,6 +27,8 @@ mod launch;
 mod results;
 #[cfg(feature = "console")]
 mod search;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod powerline;
 mod preview;
 mod properties;
