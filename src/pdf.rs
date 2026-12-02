@@ -1,10 +1,11 @@
 //! The PDF preview: every page of the document in one scrolling column, each page
-//! fitted whole into the panel, with a page counter, ‹ › buttons and `[` `]` (sent
+//! fitted whole into the panel, with a page counter, ‹ › buttons and `ö` `ä` (sent
 //! by the app), and a pinch that zooms the pages from fit to 4×.
 //!
 //! poppler renders on one worker thread per open document. Only pages within half a
 //! panel of the view render, once the scroll has rested, nearest the panel's middle
-//! first, at the width they are shown in device pixels (up to `MAX_RENDER_PX`). A
+//! first, at the width they are shown in device pixels (up to `MAX_RENDER_PX`), and draw
+//! one texel per device pixel on the device grid (see `imp::PageWidget::snapshot`). A
 //! pinch re-renders the pages in view when it ends. Pages more than `KEEP_PANELS`
 //! panels from the view drop their renders, so memory stays bounded however long
 //! the document. Dropping the document (another file, a directory) stops its worker
@@ -17,7 +18,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use relm4::gtk::{self, gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
+use relm4::gtk::{self, gdk, glib, graphene, prelude::*, subclass::prelude::*};
 
 /// Space around and between pages, in px.
 const GAP: i32 = 12;
@@ -50,6 +51,13 @@ fn render_width(shown: (i32, i32), scale: f64) -> u32 {
     (w * scale).ceil().min(MAX_RENDER_PX as f64).min(by_area).max(1.0) as u32
 }
 
+/// The shift, in px, that puts a point at `px` on a surface of `scale` onto the
+/// nearest device pixel boundary.
+fn to_grid(px: f64, scale: f64) -> f64 {
+    let device = px * scale;
+    (device.round() - device) / scale
+}
+
 /// Whether a page rendered `have` px wide (0 = not rendered) is too coarse for `need`.
 fn too_coarse(have: u32, need: u32) -> bool {
     (have as f64) < need as f64 * 0.95
@@ -69,9 +77,8 @@ struct Layout {
 }
 
 impl Layout {
-    /// Pages of `sizes` stacked with `GAP` above and between them, and `bottom`
-    /// px below the last (room for the page bar to clear it).
-    fn new(sizes: Vec<(i32, i32)>, bottom: f64) -> Self {
+    /// Pages of `sizes` stacked with `GAP` around and between them.
+    fn new(sizes: Vec<(i32, i32)>) -> Self {
         let gap = GAP as f64;
         let mut tops = Vec::with_capacity(sizes.len());
         let mut y = gap;
@@ -80,7 +87,7 @@ impl Layout {
             y += h as f64 + gap;
         }
         let widest = sizes.iter().map(|&(w, _)| w as f64).fold(0.0, f64::max);
-        Layout { tops, sizes, height: y - gap + bottom, widest }
+        Layout { tops, sizes, height: y, widest }
     }
 
     fn top(&self, page: usize) -> f64 {
@@ -384,12 +391,29 @@ mod imp {
             (v, v, -1, -1)
         }
 
+        /// A render made for this size is drawn one texel per device pixel, on the
+        /// device pixel grid; any other (mid-pinch, before its re-render) is
+        /// stretched to the page. Both as a plain texture node: GTK's scaled-texture
+        /// node (any filter) measured at a fifth of the texture's sharpness at 1:1
+        /// on GTK 4.24's GL renderer, and a half-pixel offset at two thirds.
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            if let Some(texture) = &*self.texture.borrow() {
-                let obj = self.obj();
-                let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
-                snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, &bounds);
-            }
+            let Some(texture) = &*self.texture.borrow() else { return };
+            let obj = self.obj();
+            let (w, h) = (obj.width() as f64, obj.height() as f64);
+            let native = obj.native();
+            let scale = native.as_ref().and_then(|n| n.surface()).map(|s| s.scale()).unwrap_or(1.0);
+            let (tw, th) = (texture.width() as f64, texture.height() as f64);
+            let bounds = if (tw - w * scale).abs() <= 2.0 {
+                let origin = native.and_then(|n| {
+                    let (tx, ty) = n.surface_transform();
+                    obj.compute_point(&n, &graphene::Point::zero()).map(|p| (p.x() as f64 + tx, p.y() as f64 + ty))
+                });
+                let (dx, dy) = origin.map(|(x, y)| (to_grid(x, scale), to_grid(y, scale))).unwrap_or((0.0, 0.0));
+                graphene::Rect::new(dx as f32, dy as f32, (tw / scale) as f32, (th / scale) as f32)
+            } else {
+                graphene::Rect::new(0.0, 0.0, w as f32, h as f32)
+            };
+            snapshot.append_texture(texture, &bounds);
         }
     }
 }
@@ -449,9 +473,9 @@ impl PdfView {
         let scroll = gtk::ScrolledWindow::builder().child(&column).vexpand(true).hexpand(true).build();
 
         let prev = gtk::Button::from_icon_name("go-previous-symbolic");
-        prev.set_tooltip_text(Some("Previous page  ["));
+        prev.set_tooltip_text(Some("Previous page  ö"));
         let next = gtk::Button::from_icon_name("go-next-symbolic");
-        next.set_tooltip_text(Some("Next page  ]"));
+        next.set_tooltip_text(Some("Next page  ä"));
         let counter = gtk::Label::new(None);
         counter.add_css_class("numeric");
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -695,15 +719,6 @@ impl PdfView {
         (w / 2.0, h / 2.0)
     }
 
-    /// The room the page bar takes at the panel's foot, so a fitted page clears it.
-    fn bar_room(&self) -> f64 {
-        let bar = &self.0.bar;
-        if !bar.is_visible() {
-            return 0.0;
-        }
-        (bar.measure(gtk::Orientation::Vertical, -1).1 + bar.margin_bottom()) as f64
-    }
-
     /// The page the counter names (see `Layout::current`).
     fn current_page(&self, doc: &Doc) -> Option<usize> {
         if doc.layout.tops.is_empty() {
@@ -735,13 +750,10 @@ impl PdfView {
     fn relayout(&self, anchor: Option<Anchor>) {
         let i = &self.0;
         let (vw, vh) = self.viewport();
-        let room = self.bar_room();
-        let avail = (vw - 2.0 * GAP as f64, vh - 2.0 * GAP as f64 - room);
+        let avail = (vw - 2.0 * GAP as f64, vh - 2.0 * GAP as f64);
         if avail.0 < 1.0 || avail.1 < 1.0 {
             return;
         }
-        let bottom = GAP as f64 + room;
-        i.column.set_margin_bottom(bottom as i32);
         let target = {
             let mut doc = i.doc.borrow_mut();
             let Some(doc) = doc.as_mut() else { return };
@@ -750,7 +762,7 @@ impl PdfView {
             for (page, &size) in doc.pages.iter().zip(&sizes) {
                 page.set_size(size);
             }
-            doc.layout = Layout::new(sizes, bottom);
+            doc.layout = Layout::new(sizes);
             anchor.map(|a| doc.layout.scroll_for(&a, vw, vh))
         };
         if let Some(target) = target {
@@ -891,6 +903,7 @@ impl PdfView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relm4::gtk::gsk;
     use std::time::Instant;
 
     #[test]
@@ -900,6 +913,16 @@ mod tests {
         // In a wide panel: height limits.
         assert_eq!(fit((595.0, 842.0), (1000.0, 842.0), 1.0), (595, 842));
         assert_eq!(fit((595.0, 842.0), (1000.0, 842.0), 2.0), (1190, 1684));
+    }
+
+    #[test]
+    fn the_grid_shift_lands_on_a_device_pixel() {
+        for (px, scale) in [(51.0, 1.5), (12.0, 1.5), (7.3, 1.25), (100.0, 1.0), (33.0, 2.0)] {
+            let device = (px + to_grid(px, scale)) * scale;
+            assert!((device - device.round()).abs() < 1e-9, "{px} at {scale} lands on {device}");
+            assert!(to_grid(px, scale).abs() * scale <= 0.5);
+        }
+        assert_eq!(to_grid(51.0, 1.5), 0.5 / 1.5);
     }
 
     #[test]
@@ -916,7 +939,7 @@ mod tests {
     }
 
     fn three_pages() -> Layout {
-        Layout::new(vec![(100, 200), (100, 200), (300, 100)], GAP as f64)
+        Layout::new(vec![(100, 200), (100, 200), (300, 100)])
     }
 
     #[test]
@@ -927,14 +950,12 @@ mod tests {
         assert_eq!(l.content_width(200.0), 324.0);
         assert_eq!(l.content_width(500.0), 500.0);
         assert_eq!(l.left(0, 324.0), 112.0);
-        // Room below the last page for the bar.
-        assert_eq!(Layout::new(vec![(100, 200)], 60.0).height, 272.0);
     }
 
     #[test]
     fn the_counter_reaches_every_page_however_small() {
         // Ten slides, two and a half to a panel.
-        let l = Layout::new(vec![(300, 150); 10], GAP as f64);
+        let l = Layout::new(vec![(300, 150); 10]);
         let end = l.height - 400.0;
         assert_eq!(l.current(0.0, 400.0), 0);
         assert_eq!(l.current(end, 400.0), 9);
@@ -943,7 +964,7 @@ mod tests {
         // Mostly page 4 in view.
         assert_eq!(l.current(l.top(4) - 20.0, 400.0), 4);
         // A page taller than the panel: the one filling it.
-        let tall = Layout::new(vec![(300, 1000); 3], GAP as f64);
+        let tall = Layout::new(vec![(300, 1000); 3]);
         assert_eq!(tall.current(tall.top(1) + 300.0, 400.0), 1);
     }
 
@@ -968,19 +989,19 @@ mod tests {
 
     #[test]
     fn an_anchor_keeps_its_spot_across_a_zoom() {
-        let before = Layout::new(vec![(100, 200); 4], GAP as f64);
+        let before = Layout::new(vec![(100, 200); 4]);
         // The spot 50 px into page 2, at viewport y 80.
         let anchor = Anchor { page: 2, fy: 0.25, vy: 80.0, fx: 0.5, vx: 60.0 };
         let (_, y) = before.scroll_for(&anchor, 124.0, 224.0);
         assert_eq!(y, before.top(2) + 50.0 - 80.0);
         // Doubled: the spot is now 100 px into the page, still under y 80.
-        let after = Layout::new(vec![(200, 400); 4], GAP as f64);
+        let after = Layout::new(vec![(200, 400); 4]);
         let (_, y) = after.scroll_for(&anchor, 124.0, 224.0);
         assert_eq!(y, after.top(2) + 100.0 - 80.0);
         // Across, the spot is a fraction of the page: a quarter in, at viewport x
         // 60. Zoomed past a 300 px panel, the page's left edge is at 12.
         let quarter = Anchor { fx: 0.25, ..anchor };
-        let wide = Layout::new(vec![(400, 800); 4], GAP as f64);
+        let wide = Layout::new(vec![(400, 800); 4]);
         assert_eq!(wide.scroll_for(&quarter, 300.0, 224.0).0, 12.0 + 100.0 - 60.0);
         // Near the end the scroll clamps to the content.
         let last = Anchor { page: 3, fy: 1.0, vy: 0.0, fx: 0.0, vx: 0.0 };
@@ -1042,9 +1063,7 @@ mod tests {
         });
         {
             let d = doc();
-            let room = view.bar_room();
-            assert!(room > 20.0, "the bar takes room: {room}");
-            assert_eq!(d.layout.sizes[0].1 as f64, view.viewport().1 - 2.0 * GAP as f64 - room, "page 1 fills the panel above the bar");
+            assert_eq!(d.layout.sizes[0].1 as f64, view.viewport().1 - 2.0 * GAP as f64, "page 1 fills the panel's height");
             assert!(d.layout.sizes[1].0 > d.layout.sizes[0].0, "page 2 is landscape");
             // Bounds are relative to the column's box, which starts inside its margin.
             let column_w = i.column.width() as f64;
@@ -1069,6 +1088,13 @@ mod tests {
                 assert_eq!(t, Some(d.rendered[n]), "page {n}'s texture");
             }
             assert!(d.rendered[3..].iter().all(|&r| r == 0), "far pages rendered: {:?}", d.rendered);
+            // Page 1 draws as a plain texture node, one texel per device pixel.
+            let snap = gtk::Snapshot::new();
+            d.pages[0].imp().snapshot(&snap);
+            let node = snap.to_node().expect("page 1 draws");
+            assert_eq!(node.node_type(), gsk::RenderNodeType::TextureNode, "page 1 draws as {:?}", node.node_type());
+            let shown = node.bounds().width() as f64 * scale;
+            assert!((shown - d.rendered[0] as f64).abs() < 0.01, "{} texels over {shown} device px", d.rendered[0]);
         }
 
         // Paging: `]` lands on page 2's top; eight more reach page 10, whose
@@ -1086,10 +1112,6 @@ mod tests {
         }
         view.step(-20);
         assert_eq!(i.counter.text(), "1 / 12");
-        // The bar clears page 1 at the top of the scroll.
-        let bar = i.bar.compute_bounds(&i.root).unwrap();
-        let page = doc().pages[0].compute_bounds(&i.root).unwrap();
-        assert!(bar.y() >= page.y() + page.height(), "bar at {} over page 1 ending at {}", bar.y(), page.y() + page.height());
         view.step(4);
 
         // Zoom: the spot under a point stays under it as the pages double. The spot

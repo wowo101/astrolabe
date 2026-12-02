@@ -5,6 +5,41 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-12-02 — PDF pages: sharp on a 1.5× screen, the bar over the page, ö ä
+
+Wolfgang's first use raised three things.
+
+**Blur.** He found the pages blurrier than in hatch's library window. On his 1.5× screen, the
+renders came out at the right size: a page shown 580 px wide was rendered 870 px wide. The loss was
+in drawing. Probes through GTK 4.24's GL renderer, on a real text page, scored sharpness as the
+spread of a Laplacian filter over the same crop (texture alone 11.1):
+
+| Drawn as | Score |
+|---|---|
+| scaled-texture node, trilinear (what we drew) | 2.2 |
+| scaled-texture node, linear / nearest | 3.5 / 5.0 |
+| plain texture node, on the pixel grid | 11.0 |
+| plain texture node, half a device pixel off | 7.0 |
+| plain texture node, 1,200 px render shown at 870 | 9.5 |
+
+Two other suspects scored lower. poppler's cairo output scored 3.09 against pdftoppm's 3.30 at the
+same width, on a different crop. Hatch's oversampling (rendering wider, then scaling down) lowered
+the score. The page widget now draws a plain texture node, one texel per device pixel, shifted onto
+the device pixel grid. At 1.5× a page at an odd position would otherwise sit half a pixel off. A
+render made for another size (mid-pinch) is stretched, still as a plain node. The window test
+asserts the node type and the 1:1 size, and fails on the old drawing; the grid shift has a unit
+test, since Broadway runs at 1×.
+
+**The bar.** He wants the page bar to float over the page, with each page filling the panel's
+height. The room kept for it below each page is gone; the bar covers the page's foot again, by
+choice.
+
+**Keys.** `[` `]` became `ö` `ä`, the keys after `P` on a German layout, as his Niri config does for
+DMS's bracket bindings. Neither key had a binding in astrolabe, and the browser's key handler
+already leaves typing in the rename and find fields alone.
+
+---
+
 ## 2026-12-02 — PDF preview: every page, paged and zoomable
 
 Wolfgang asked for the PDF preview to page and scroll as the library window in hatch does (its

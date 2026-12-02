@@ -464,7 +464,7 @@ pub enum AppMsg {
     SelectAllIn(PathBuf),
     /// '/': open the find entry for the focused column.
     FindOpen,
-    /// Jump this many pages through the previewed PDF (`[` `]`).
+    /// Jump this many pages through the previewed PDF (`ö` `ä`).
     #[cfg(feature = "pdf")]
     PreviewPage(i32),
     /// The find entry's text changed (`next` = step to the following match).
@@ -762,7 +762,8 @@ fn browser_shortcut(keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> Opt
 }
 
 /// The browser shortcuts that exist in every build: movement, select-all, find,
-/// and `[` `]` to page through a previewed PDF.
+/// and `ö` `ä` to page through a previewed PDF (the keys after `P` on a German
+/// layout, where a US layout has `[` `]`).
 fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<(AppMsg, bool)> {
     use gtk::gdk::Key;
     if alt {
@@ -773,9 +774,9 @@ fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<
         _ if ctrl => return None,
         Key::slash | Key::KP_Divide => AppMsg::FindOpen,
         #[cfg(feature = "pdf")]
-        Key::bracketleft => AppMsg::PreviewPage(-1),
+        Key::odiaeresis => AppMsg::PreviewPage(-1),
         #[cfg(feature = "pdf")]
-        Key::bracketright => AppMsg::PreviewPage(1),
+        Key::adiaeresis => AppMsg::PreviewPage(1),
         Key::Down | Key::j => AppMsg::Nav(Nav::Down),
         Key::Up | Key::k => AppMsg::Nav(Nav::Up),
         Key::Right | Key::l => AppMsg::Nav(Nav::Right),

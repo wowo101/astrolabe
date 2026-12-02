@@ -95,10 +95,11 @@ of the scrolling stack, opens at **one and a half times a column's width**, resi
 handle as the columns (drag; double-click returns it to its opening width) and keeps that width for the
 window. Selecting it scrolls it into view. Text shows via `GtkSourceView`, images via
 `GdkTexture`/thumbnails. Images pinch-zoom in from their fit. A PDF shows **every page** in one
-scrolling column, each page fitted whole into the panel above a floating page counter with ‹ ›
-buttons; the counter names the page showing most of itself (the first at the top of the scroll, the
-last at its end), `[` `]` jump a page from the columns, and a pinch zooms the pages from fit to 4×, holding
-the spot under the fingers. Pages render only near the view, sharp at the size shown (see
+scrolling column, each page filling the panel's height (or width, if narrower), with a page counter
+and ‹ › buttons floating over the page's foot; the counter names the page showing most of itself
+(the first at the top of the scroll, the last at its end), `ö` `ä` (the keys after `P` on a German
+layout) jump a page from the columns, and a pinch zooms the pages from fit to 4×, holding
+the spot under the fingers. Pages render only near the view, one render pixel per screen pixel, aligned to the screen's pixel grid (see
 `src/pdf.rs`). A **metadata header** (type, dates, link target) sits at the top
 with the content below it.
 
@@ -332,7 +333,7 @@ so run them one at a time: `env GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 mise ex
 - [x] File preview as the rightmost column *in* the scrolling stack (one and a half times a
       column's width — a preview wants more room to read): image (`GdkTexture`, size-capped — huge files fall back
       to the icon; **pinch-to-zoom** (centred on the pinch point) + pan), **PDF** (every page, each fitted to the panel, in one scrolling column with a page counter, ‹ ›
-      and `[` `]`, pinch zoom to 4×; poppler opens the file's bytes, so any file name works, and renders
+      and `ö` `ä`, pinch zoom to 4×; poppler opens the file's bytes, so any file name works, and renders
       **on the document's own worker thread**, only the pages near the view — a spinner shows while it
       opens, and a stale open is discarded if the selection moves on, so arrow-keying through PDFs never
       janks or shows the wrong page — `pdf` feature), **Markdown rendered as styled text** (`pulldown-cmark`

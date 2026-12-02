@@ -90,7 +90,7 @@ pub enum PreviewMsg {
     /// A multi-selection: its size of `count` items as `du::total_text` writes it,
     /// and what that total leaves out.
     Summary { count: usize, total: String, note: Option<String> },
-    /// Jump this many pages through the PDF on show (`[` `]`); nothing otherwise.
+    /// Jump this many pages through the PDF on show (`ö` `ä`); nothing otherwise.
     #[cfg(feature = "pdf")]
     Page(i32),
     /// Stop showing a file: drop any in-flight render (a directory is selected).

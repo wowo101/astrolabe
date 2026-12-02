@@ -371,7 +371,7 @@ click that a double-click cancels (the Finder model), so the two don't collide.
 
 **Quick Look (Space) is a fuller look, delegated — not a second previewer we build.** The preview
 column is the always-there *glance* at the selection. A glance at a document reaches all of it: a PDF
-shows every page and pages with a scroll, a pinch or `[` `]`, because what is *in* a document is
+shows every page and pages with a scroll, a pinch or `ö` `ä`, because what is *in* a document is
 rarely on its first page. Reading tools – text selection, search, an outline, annotations – are the
 line the glance doesn't cross. **Space** is the deliberate "show me
 properly" gesture, and rather than grow our own full previewer we defer to the platform's
