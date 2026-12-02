@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Undo set-default.sh: hand folders back to the previous handler and remove
 # Astrolabe's org.freedesktop.FileManager1 D-Bus service ("Show in folder").
 #

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The PDF preview: every page of the document in one scrolling column, each page
 //! fitted whole into the panel, with a page counter, ‹ › buttons and `ö` `ä` (sent
 //! by the app), and a pinch that zooms the pages from fit to 4×.
@@ -218,23 +219,21 @@ enum Event {
 
 /// Read and open the PDF at `path`, and run `f` on it.
 ///
-/// The bytes are read here and handed over with `new_from_data`. The crate's
-/// `new_from_file` pastes the path into a `file://` URI unescaped, so a name with
-/// `#`, `?` or `%` would name another file.
-fn with_document<R>(path: &std::path::Path, f: impl FnOnce(&poppler::PopplerDocument) -> R) -> Option<R> {
-    // poppler borrows `data` without copying it, and the crate's types don't say so:
-    // `data` is declared first so it is dropped after `doc`.
-    let mut data = std::fs::read(path).ok()?;
-    let doc = poppler::PopplerDocument::new_from_data(&mut data, None).ok()?;
+/// The bytes are read here and handed over as reference-counted `GBytes`, which
+/// poppler keeps alive for as long as it needs them (so no path is turned into a
+/// URI, where a name with `#`, `?` or `%` would name another file).
+fn with_document<R>(path: &std::path::Path, f: impl FnOnce(&poppler::Document) -> R) -> Option<R> {
+    let bytes = glib::Bytes::from_owned(std::fs::read(path).ok()?);
+    let doc = poppler::Document::from_bytes(&bytes, None).ok()?;
     Some(f(&doc))
 }
 
 /// Each page's size in points; a page poppler can't size gets US Letter's.
-fn page_sizes(doc: &poppler::PopplerDocument) -> Vec<(f64, f64)> {
-    (0..doc.get_n_pages())
+fn page_sizes(doc: &poppler::Document) -> Vec<(f64, f64)> {
+    (0..doc.n_pages())
         .map(|i| {
-            doc.get_page(i)
-                .map(|p| p.get_size())
+            doc.page(i)
+                .map(|p| p.size())
                 .filter(|&(w, h)| w > 0.0 && h > 0.0)
                 .unwrap_or((612.0, 792.0))
         })
@@ -243,10 +242,10 @@ fn page_sizes(doc: &poppler::PopplerDocument) -> Vec<(f64, f64)> {
 
 /// Render page `index` `px` wide (poppler + cairo, then a thread-safe
 /// `MemoryTexture`), on a white ground: PDFs assume a white page.
-fn render_page(doc: &poppler::PopplerDocument, index: usize, px: u32) -> Option<gdk::Texture> {
+fn render_page(doc: &poppler::Document, index: usize, px: u32) -> Option<gdk::Texture> {
     use gtk::cairo;
-    let page = doc.get_page(index)?;
-    let (w, h) = page.get_size();
+    let page = doc.page(i32::try_from(index).ok()?)?;
+    let (w, h) = page.size();
     if w <= 0.0 || h <= 0.0 {
         return None;
     }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Live autocompletion UI for the console input (the `console` feature).
 //!
 //! As you type, suggestions appear: this directory's **history** lines that extend

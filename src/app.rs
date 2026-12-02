@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Root component: the horizontal stack of Miller columns plus the command
 //! surface, preview and treemap panes around it.
 //!
@@ -2550,7 +2551,7 @@ impl SimpleComponent for App {
         // The preview is the rightmost element of the scrolling stack, so it
         // appears as a column just after the selected file's column (or a
         // multi-selection's) and scrolls with it; hidden while a directory is the
-        // selection. It opens at twice a column's width and resizes like one.
+        // selection. It opens at one and a half times a column's width and resizes like one.
         let column = preview_column(model.preview.widget(), model.default_col_width);
         widgets.stack_box.append(&column);
         model.preview_column = Some(column);
@@ -4708,9 +4709,9 @@ mod tests {
     fn scripts_get_what_files_passes() {
         let dir = Path::new("/home/u/My Docs");
         let selection = [dir.join("a b.pdf"), dir.join("-x"), Path::new("/elsewhere/c#1").to_path_buf()];
-        let (cmd, run) = super::script_invocation(Path::new("/s/Keep in Paperless…"), dir, &selection).unwrap();
+        let (cmd, run) = super::script_invocation(Path::new("/s/Archive this…"), dir, &selection).unwrap();
         // Names go as Files passes them, a leading `-` included.
-        assert_eq!(cmd, "'/s/Keep in Paperless…' 'a b.pdf' '-x' '/elsewhere/c#1'");
+        assert_eq!(cmd, "'/s/Archive this…' 'a b.pdf' '-x' '/elsewhere/c#1'");
         assert_eq!(run.cwd, dir);
         let get = |k: &str| run.env.iter().find(|(key, _)| *key == k).map(|(_, v)| v.as_str()).unwrap();
         assert_eq!(

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Small shared helpers (pure where possible, so they're unit-testable).
 
 use relm4::gtk::{self, gio, prelude::*};

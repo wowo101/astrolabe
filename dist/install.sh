@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Install Astrolabe for standalone use: drop the binary + a .desktop entry +
 # icon into the XDG user dirs, so it launches from your app menu without `mise run`.
 # It becomes *offerable* as a folder handler (the .desktop lists inode/directory) but

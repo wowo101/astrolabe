@@ -5,11 +5,54 @@ current state; this file holds the reasoning, alternatives, and research that pr
 
 ---
 
+## 2026-12-02 — Open-source release: MPL-2.0, docs for users, a GPL-clean PDF crate
+
+Wolfgang wants to publish Astrolabe. He asked for the docs to match the app, a README trimmed to
+what a prospective user needs, a check for secrets and personal information, and a licence that
+is quite permissive but encourages work built on Astrolabe to stay open.
+
+**Licence: MPL-2.0.** A licence survey compared MIT/Apache, MPL-2.0, LGPL-3.0, EUPL-1.2 and
+GPL-3.0. MPL-2.0 fits the brief. Anyone may combine Astrolabe with other code, closed code
+included, but changes to Astrolabe's own files stay open (file-level copyleft). LGPL's relinking
+terms fit Cargo's static linking badly. EUPL lets derivatives move to weaker licences. GPL-3.0
+would require everything built on Astrolabe to be open, more than he asked for. Each source file
+carries an SPDX line; `NOTICE` holds the copyright, euclio/fm's MIT notice (its column patterns are
+adapted in `column.rs`) and the binary's terms. The app icon, whose note had allowed use only
+"as part of Astrolabe", is now under the same licence.
+
+**The binary is GPL-3.0.** Release builds link Poppler, which is GPL version 2 or 3. That makes
+the shipped binary a GPL work as a whole whatever the source licence; MPL-2.0 §3.3 allows that
+combination. The tarball now carries `LICENSE`, `NOTICE` and the GPL-3.0 text.
+
+**The PDF crate was swapped.** The `poppler` 0.6 crate declares `GPL-2.0` (only), and relm4 pulls
+in `fragile`, which is Apache-2.0 only; Apache-2.0 is not compatible with GPL version 2, so no
+licence could cover a binary holding both. The gtk-rs `poppler-rs` 0.24.1 is MIT and matches our
+glib 0.20. `src/pdf.rs` now opens documents with `Document::from_bytes`, whose reference-counted
+bytes poppler keeps alive itself; the old crate's `new_from_data` needed the caller to outlive the
+document. All tests, including the PDF window test, pass on it.
+
+**Personal information.** A scan of every revision found no credentials, no email addresses in
+file contents and nothing about other people. The author's name stays (it is on the licence and
+the commits); machine specifics went from LOG (a home path, a username in examples, the names of
+his own scripts and tools) and from a test fixture.
+
+**Docs.** README is now the user's overview: features, requirements, install, essential keys,
+licence. The roadmap's 470 lines described current behaviour in phase order; they moved, rewritten
+by area and without history, to the new `FEATURES.md`. Build, tests, code layout and releases moved
+to the new `CONTRIBUTING.md`. DESIGN.md was audited against the code. Six claims were false and are fixed: columns hold
+their width (they no longer auto-fit the window), more acts than Replace ask first, the undo stack
+is per window, the console grows, the map can't select by rubber band, and the env lives behind
+`Contexts`. Its history and phase numbers went too.
+BACKLOG.md lists open work, unverified behaviour and what is out of scope. CLAUDE.md's document
+model names the new split.
+
+---
+
 ## 2026-12-02 — PDF pages: sharp on a 1.5× screen, the bar over the page, ö ä
 
 Wolfgang's first use raised three things.
 
-**Blur.** He found the pages blurrier than in hatch's library window. On his 1.5× screen, the
+**Blur.** He found the pages blurrier than in his document-library viewer. On his 1.5× screen, the
 renders came out at the right size: a page shown 580 px wide was rendered 870 px wide. The loss was
 in drawing. Probes through GTK 4.24's GL renderer, on a real text page, scored sharpness as the
 spread of a Laplacian filter over the same crop (texture alone 11.1):
@@ -23,7 +66,7 @@ spread of a Laplacian filter over the same crop (texture alone 11.1):
 | plain texture node, 1,200 px render shown at 870 | 9.5 |
 
 Two other suspects scored lower. poppler's cairo output scored 3.09 against pdftoppm's 3.30 at the
-same width, on a different crop. Hatch's oversampling (rendering wider, then scaling down) lowered
+same width, on a different crop. That viewer's oversampling (rendering wider, then scaling down) lowered
 the score. The page widget now draws a plain texture node, one texel per device pixel, shifted onto
 the device pixel grid. At 1.5× a page at an odd position would otherwise sit half a pixel off. A
 render made for another size (mid-pinch) is stretched, still as a plain node. The window test
@@ -42,9 +85,9 @@ already leaves typing in the rename and find fields alone.
 
 ## 2026-12-02 — PDF preview: every page, paged and zoomable
 
-Wolfgang asked for the PDF preview to page and scroll as the library window in hatch does (its
-`browse` tool). The preview had shown only page 1, at 75% of the pane width, zooming 0.25×–8×. He
-chose, when asked: each page fitted whole into the panel, as in hatch; a page counter, ‹ › buttons
+Wolfgang asked for the PDF preview to page and scroll as his document-library
+viewer does. The preview had shown only page 1, at 75% of the pane width, zooming 0.25×–8×. He
+chose, when asked: each page fitted whole into the panel, as in that viewer; a page counter, ‹ › buttons
 and `[` `]`; and re-rendering at the shown size after a pinch.
 
 **Which layer gave.** DESIGN called the embedded preview a *glance* and left the fuller look to
@@ -55,7 +98,7 @@ annotations), which stay with the platform's viewer.
 **How it renders.** One worker thread per open document owns the bytes and the poppler document
 (the crate's document isn't `Send`, and reopening per page would re-parse). The main thread hands it
 a queue of (page, width) jobs, replaced whenever the scroll rests: the pages within half a panel of
-the view, nearest the middle first, as hatch does. Each job renders at the page's shown width in
+the view, nearest the middle first, as that viewer does. Each job renders at the page's shown width in
 device pixels, capped at 3,200 px and ~15 M pixels. Pages more than two panels away drop their
 textures, since a long document scrolled end to end would otherwise hold every page. Dropping the
 document closes the queue, and the worker exits after its current page. Measured on a 456-page,
@@ -65,7 +108,7 @@ document closes the queue, and the worker exits after its current page. Measured
 size, so a 1,400 px render would widen the column; the page widget measures exactly the size the
 layout gives it and draws the texture scaled into it with trilinear filtering.
 
-**The zoom anchor.** As in hatch, the spot under the fingers is taken once when the pinch begins
+**The zoom anchor.** As in that viewer, the spot under the fingers is taken once when the pinch begins
 and held as a fraction down its page. The scroll position that keeps it there often lies beyond the
 content's last allocated size, which lags a relayout by a frame or more. The first version waited
 500 ms for the content to grow; under Broadway's slow frame clock the horizontal position expired
@@ -220,7 +263,7 @@ runs aborted in the throwaway screenshot hook (`snap.to_node()` was empty – Br
 the window), not in Astrolabe's code.
 
 **`locate` works.** After Wolfgang set `PRUNE_BIND_MOUNTS = "no"` and rebuilt the DB (01:57),
-`plocate -c /home/wowo101/` counts 1 572 773 entries (it was 0).
+`plocate -c /home/<user>/` counts 1 572 773 entries (it was 0).
 
 ---
 
@@ -543,9 +586,9 @@ bytes). A seven-item selection with a folder reads 216 KB, as `du` does. Tests:
 
 ## 2026-11-22 — Scripts ▸ in the context menu
 
-Wolfgang runs scripts from Files' context menu (Keep in Paperless…, Transcribe meeting) and wanted
+Wolfgang runs scripts from Files' context menu and wanted
 the same here before Astrolabe becomes his main file manager. He chose to share Files' folder,
-`~/.local/share/nautilus/scripts`, so hatch's links serve both apps, and to send output to the log.
+`~/.local/share/nautilus/scripts`, so links placed there serve both apps, and to send output to the log.
 *Which layer gave:* the principle, a little. P3 said scripted work stays in the console. Running a
 finished script on a selection is a Files gesture like Compress, so P3 now lists it among the
 recorded actions. Writing scripts and bulk work stay in the console.
@@ -785,7 +828,7 @@ protocol (a throwaway Python client) and logging in a throwaway build:
   1 px move was ignored and 3 px and 5 px moves resized.
 - **The fit had a floor of ~246 px.** Each row's name slot is a `GtkStack` of the label and the
   rename entry; a homogeneous stack counts the hidden entry's natural width, so a column holding
-  only "wowo101" fitted to 246 px. With `hhomogeneous` off it fits to 150 px.
+  only a short name fitted to 246 px. With `hhomogeneous` off it fits to 150 px.
 - **Test limit:** injected events don't keep the implicit grab once the pointer leaves the 5 px
   handle (no release reaches the gesture, in the old code too), so a long drag couldn't be
   exercised headless; it runs the same code as before once past the threshold.
@@ -2553,7 +2596,7 @@ bottom-pane restructure to do deliberately, not a button move.
 Three browser-display fixes from feedback:
 - **Jumps reveal the destination, not the trail.** The trail-reveal (scroll to start) left the
   *target* off-screen — clicking "Trash" (`~/.local/share/Trash/files`, 7 deep) showed `/ home
-  wowo101 .local` but not Trash. Reverted to reveal-**deepest** for every navigation (and removed the
+  <user> .local` but not Trash. Reverted to reveal-**deepest** for every navigation (and removed the
   `Reveal`/`jump_to`/`reveal_trail`/`scroll_to_start` machinery — simpler): you land seeing the
   place you went, with `.local/share/Trash` trailing left. (The focus-steal that made the scroll
   unreliable is still removed, so it's deterministic now.)
@@ -2639,7 +2682,7 @@ At `/` the map was slow and `/proc` swamped it with ~128 TB. Two causes, both fi
 Clicking a favourite (or breadcrumb segment) to a deep location scrolled the columns hard right —
 verified by instrumenting the reveal: opening a 6-deep path, `upper=1440`, viewport `page=922`, so
 `scroll_to_end` landed at `value=518`, showing the *deepest* three columns and pushing the leading
-directories (`/`, `home`, `wowo101`) off the left. So you teleported somewhere and couldn't see how
+directories (`/`, `home`, `<user>`) off the left. So you teleported somewhere and couldn't see how
 you got there.
 
 Split the reveal by *intent*. `go_to` now delegates to `navigate(target, Reveal, …)`: a **descent**

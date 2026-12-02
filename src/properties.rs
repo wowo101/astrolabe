@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The properties dialog: what an item is (name, type, size, location, link target,
 //! times, owner and group) and its **permissions**, editable as owner / group /
 //! others × read / write / execute toggles. For a multi-selection it shows the

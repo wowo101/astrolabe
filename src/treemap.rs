@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Treemap view (the `treemap` feature) — the "insight" faculty (DESIGN.md P7).
 //!
 //! A zoomable, single-level map: it shows **one directory's children** (area ∝

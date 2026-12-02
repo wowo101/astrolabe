@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Chat-style command surface (the `console` feature).
 //!
 //! Top to bottom: the current directory's history transcript (one per directory,

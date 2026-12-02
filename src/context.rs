@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Per-directory **contexts** (the `console` feature). A context is the state a
 //! location carries: its **env overrides** (its command history lives with the
 //! console). Navigating between directories is navigating between contexts.

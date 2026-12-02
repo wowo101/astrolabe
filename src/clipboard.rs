@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! File interchange with other apps (the `console` feature): the system clipboard
 //! formats Copy/Cut publish and Paste reads, and the drag-and-drop action rule.
 //!

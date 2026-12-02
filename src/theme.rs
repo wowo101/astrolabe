@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Light and dark: Astrolabe follows the desktop's colour-scheme preference, which
 //! libadwaita's `StyleManager` reads from the settings portal and tracks live. The
 //! stylesheet uses named colours (`@view_bg_color`, `@accent_bg_color`) and

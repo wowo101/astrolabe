@@ -23,18 +23,21 @@ he restarts it; say so.
 
 ## Project documentation model
 
-Three living documents with distinct jobs:
+Living documents with distinct jobs (CONTRIBUTING.md lists them for contributors too):
 
-- **`README.md` = current state.** What the project *is* right now: vision, constraints,
-  the chosen architecture, and the current roadmap. No history, no rejected paths — just
-  where things stand. If a decision is reversed, the README simply reflects the new state.
+- **`README.md` = the overview for users.** What Astrolabe is, its features in brief,
+  requirements, install, essential usage. No history, no internals beyond a pointer.
+- **`FEATURES.md` = current behaviour, in detail.** How every feature behaves now, by area.
+  No history, no rejected paths — if a decision is reversed, it simply reflects the new state.
 - **`DESIGN.md` = principles & the architecture they shape.** The durable abstractions
   arrived at through the loop above — the *why it's shaped this way* at the principle level.
   Revisable, but not chronological. This is the "abstraction" artifact of the process.
 - **`LOG.md` = thinking traces.** The dated *why* behind each change: exploration,
   alternatives considered and rejected, research, and rationale (newest first). The
   project's memory of how it got here — including *which layer gave* when a principle moved.
+- **`CONTRIBUTING.md`** (build, tests, code layout, releases) and **`BACKLOG.md`** (open work).
 
-**README and LOG must be updated with every commit.** Update `DESIGN.md` whenever a commit
-changes or adds a principle (and note in `LOG.md` what moved and why). A commit that touches
-the project without keeping these in sync is incomplete.
+**LOG must be updated with every commit, and FEATURES with every change in behaviour**;
+README when the overview, requirements, install or essential keys change. Update `DESIGN.md`
+whenever a commit changes or adds a principle (and note in `LOG.md` what moved and why). A
+commit that touches the project without keeping these in sync is incomplete.

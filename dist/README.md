@@ -53,7 +53,7 @@ first, so nothing is left pointing at a removed binary. `install.sh` never chang
 
 Ships with **`dev.wopperer.Astrolabe.png`** — a gold astrolabe on a blue squircle,
 original artwork generated with Google Gemini's image model and extracted for the icon
-(see `dev.wopperer.Astrolabe.png.LICENSE` for provenance). It's a **512 px square master**
+(see `dev.wopperer.Astrolabe.png.LICENSE` for provenance and licence). It's a **512 px square master**
 with transparent corners; the `.desktop` references the icon *name*
 `dev.wopperer.Astrolabe`, and `install.sh` downscales the master into the hicolor size
 buckets (`512/256/128/64/48 → hicolor/<size>/apps/`) when ImageMagick is present, or drops

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! astrolabe — a Miller-column file navigator for Linux/Wayland.
 //!
 //! GTK4 + relm4 + libadwaita. The shipping build enables `console,syntax,treemap,pdf`:

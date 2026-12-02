@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* The thin drag handle on each column's right edge carries the inter-column
    separator (1px) and a small grab strip; it brightens on hover to invite a drag.
    Double-click it to fit the column to its content. The preview column has one too. */

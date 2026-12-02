@@ -33,9 +33,11 @@ jobs:
           # .desktop.in, the .png master (+ .LICENSE), and the two symbolic SVGs. Glob
           # the branded set so an icon rename can't silently break the release again.
           # set-default.sh / unset-default.sh make Astrolabe the folder handler and back.
+          # LICENSE and NOTICE cover the source; the binary links GPL Poppler, so it
+          # ships under GPL-3.0 as a whole, with that licence's text beside it.
           cp dist/install.sh dist/uninstall.sh dist/set-default.sh dist/unset-default.sh \
-             dist/dev.wopperer.Astrolabe* \
-             README.md "$pkg/"
+             dist/dev.wopperer.Astrolabe* dist/GPL-3.0.txt \
+             README.md LICENSE NOTICE "$pkg/"
           tar -czf "$pkg.tar.gz" "$pkg"
           sha256sum "$pkg.tar.gz" | tee "$pkg.tar.gz.sha256"
       - name: Publish GitHub Release

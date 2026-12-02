@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Action plumbing for the command surface (the `console` feature): the
 //! reversible-action model (undo/redo), the overwrite guard, the `pkexec`
 //! elevation wrap, and the small pure helpers that build the shell commands GUI

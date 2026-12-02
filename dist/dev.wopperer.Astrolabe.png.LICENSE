@@ -6,7 +6,8 @@ cropped to the squircle and cut to transparent corners — for use as the icon.
 It replaces the earlier placeholder (Microsoft's MIT-licensed Fluent Emoji
 telescope), which is no longer shipped.
 
-Copyright (c) 2026 Wolfgang Wopperer. You may use, copy, and modify it as part
-of Astrolabe. Note that the copyright status of AI-generated images is unsettled
-in some jurisdictions; treat this as the project's own asset, provided as-is
-without warranty.
+Copyright (c) 2026 Wolfgang Wopperer. Licensed, like the rest of Astrolabe,
+under the Mozilla Public License, version 2.0 (see LICENSE at the repository
+root); the symbolic marks (dev.wopperer.Astrolabe-symbolic*.svg) are too. The
+copyright status of AI-generated images is unsettled in some jurisdictions;
+the icon is provided as-is, without warranty.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The search results pane (the `console` feature): a list of hits shown between
 //! the console and the browser. A recognised search command (grep/rg/find/fd/
 //! glob/locate) routes its output here instead of the transcript, and the indexed

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Devices for the favourites rail: removable drives, phones and network mounts,
 //! from GIO's volume monitor (the same source GNOME Files uses). A mounted device
 //! is a place to jump to; an unmounted one mounts on click. Mounting, unmounting

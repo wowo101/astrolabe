@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Remove a standalone install done by dist/install.sh (same PREFIX).
 set -euo pipefail
 

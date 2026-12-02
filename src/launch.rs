@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! How windows come to exist: the single application instance, its windows, the
 //! start arguments, and the `org.freedesktop.FileManager1` D-Bus service.
 //!

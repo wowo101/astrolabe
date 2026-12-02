@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Tab-completion logic for the console input (the `console` feature): the token
 //! under the cursor, and candidates for it — **command names** in command
 //! position, **paths** elsewhere. No GTK, so it's unit-testable; the popup UI and

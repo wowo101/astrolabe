@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! One Miller column: a header (folder/file/size summary) over a `GtkListView`
 //! of a single directory, backed by a `GtkDirectoryList` (async enumeration +
 //! live file-monitor updates for free).

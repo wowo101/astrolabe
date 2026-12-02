@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Indexed search (the `console` feature): the console's `s <words>` (long form
 //! `search <words>`), live as you type. A query looks for names and contents
 //! below one folder (its *scope*) through two sources at once:

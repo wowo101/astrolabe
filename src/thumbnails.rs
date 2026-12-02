@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Row thumbnails: images, videos, PDFs and every other type a freedesktop
 //! thumbnailer is installed for show a small picture of their content in place of
 //! the MIME icon.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! File preview: a relm4 component showing a selected file's contents (image /
 //! every page of a PDF / Markdown / pretty JSON / syntax-highlighted text / a
 //! generic icon) below a metadata header. Rendering is

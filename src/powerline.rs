@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Powerline status bar (the seam bar between the command surface / columns).
 //!
 //! Left: the clickable **path** breadcrumb. Right: a powerline group carrying

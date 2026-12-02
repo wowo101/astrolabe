@@ -25,7 +25,7 @@ dependencies = [
  "libadwaita",
  "libc",
  "lru",
- "poppler",
+ "poppler-rs",
  "pulldown-cmark",
  "relm4",
  "serde_json",
@@ -685,14 +685,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
-name = "poppler"
-version = "0.6.0"
+name = "poppler-rs"
+version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "275f6b71768d6726b1e8feb9d063c8784c4ac9c99dc8f6b8ea371eab8af6617c"
+checksum = "45b1f21ffe55c78cbe3b301950cf15a143c8ff2a0f05a2b9e8e9c80605347206"
 dependencies = [
  "cairo-rs",
+ "gio",
  "glib",
+ "libc",
+ "poppler-sys-rs",
+]
+
+[[package]]
+name = "poppler-sys-rs"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e970afd57f25a79b8e526c257bf9c8cd5a6a68973331b6da341c422a6db47755"
+dependencies = [
+ "cairo-sys-rs",
+ "gio-sys",
+ "glib-sys",
  "gobject-sys",
+ "libc",
+ "system-deps",
 ]
 
 [[package]]

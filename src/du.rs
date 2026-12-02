@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Disk usage: the one rule behind every size total Astrolabe shows – the map, a
 //! selection's summary, a column's header and Properties.
 //!

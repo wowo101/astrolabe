@@ -2,7 +2,8 @@
 name = "astrolabe"
 version = "0.2.1"
 edition = "2021"
-license = "MIT"
+license = "MPL-2.0"
+repository = "https://github.com/wowo101/astrolabe"
 description = "A Miller-column file navigator for Linux/Wayland"
 publish = false
 
@@ -17,7 +18,8 @@ console = []
 # gtk4. Best with `console,syntax`.
 treemap = []
 # PDF document preview (every page, rendered near the view). Requires the
-# `poppler-glib` system library (Arch: `pacman -S poppler-glib`).
+# `poppler-glib` system library (Arch: `pacman -S poppler-glib`). Poppler is GPL,
+# so a binary built with this feature is GPL-3.0 as a whole (see NOTICE).
 pdf = ["dep:poppler"]
 
 [dependencies]
@@ -40,7 +42,7 @@ serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision
 # dependency graph via glib.
 libc = "0.2"
 sourceview5 = { version = "0.9", optional = true }
-poppler = { version = "0.6", features = ["render"], optional = true }
+poppler = { package = "poppler-rs", version = "0.24.1", features = ["v0_82"], optional = true }
 # Bounded LRU caches: the treemap's directory sizes (so an unbounded walk of a huge
 # tree — worst case `/` — can't cache every directory on disk for the session) and
 # the row thumbnails' decoded textures.

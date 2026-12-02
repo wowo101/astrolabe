@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Make Astrolabe the desktop's file manager: the default handler for folders
 # (inode/directory, so `xdg-open DIR` and "Open folder" land in it) and the
 # provider of org.freedesktop.FileManager1 (so other apps' "Show in folder" does).

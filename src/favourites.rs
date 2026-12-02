@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Favourites: a small persisted list of folder shortcuts shown in a left rail
 //! (the `console` feature). Each is a `{icon, label, path}`; clicking one jumps the
 //! browser there. The list is stored as escaped tab-separated lines in the user
