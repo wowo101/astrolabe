@@ -1,11 +1,15 @@
 # Astrolabe
 
-A Miller-column file manager for Linux, in the spirit of the macOS Finder's column view. It shows
+Astrolabe is a [Miller-column](https://en.wikipedia.org/wiki/Miller_columns) file manager for Linux.
+
+It shows
 several levels of the folder tree side by side, previews the selected file next to them, and
 draws a disk-usage map below. Above the columns sits a command line that runs commands in the
 folder you're looking at. Every file action runs as a shell command you can see and undo.
 Astrolabe is written in Rust with GTK4 and libadwaita, and can stand in for GNOME Files day to
 day.
+
+It's named after the [astronomical instrument](https://en.wikipedia.org/wiki/Astrolabe) that serves as a star chart and physical model of the visible sky, inclinometer and calculation device capable of working out several kinds of problems in astronomy. I've picked the name because Astrolabe is meant to be an orientation device for your filesystem with multiple deeply integrated functions to navigate and understand it better.
 
 ## Features
 
@@ -16,9 +20,8 @@ day.
 - **A preview column.** Images (pinch to zoom), every page of a PDF (scroll, page, zoom),
   rendered Markdown, pretty-printed JSON and syntax-highlighted text, under a header with the
   file's type, dates and link target.
-- **A disk-usage map** below the columns, showing the current folder's contents as areas sized
-  by the space they take. It follows the columns, zooms one folder level at a time, stays on one
-  disk and says what it didn't count.
+- **A disk-usage treemap** below the columns, showing the current folder's contents as areas sized
+  by the space they take. It follows the columns, zooms one folder level at a time and states what it didn't count.
 - **A built-in command line.** Commands run in the folder you're in, with that folder's own
   history and environment variables (and its `mise` toolchain, if mise is installed); their output
   goes to a log above the columns. `cd` moves the columns. `grep`, `find`, `fd` and `locate` send
@@ -34,7 +37,7 @@ day.
   your Nautilus scripts, Open in Terminal, Quick Look through GNOME Sushi. Astrolabe can be the
   default folder handler and answer other apps' "Show in folder".
 
-[`FEATURES.md`](./FEATURES.md) describes all of it in detail.
+[`FEATURES.md`](./FEATURES.md) describes all of this in detail.
 
 ## Requirements
 

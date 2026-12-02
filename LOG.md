@@ -5,6 +5,16 @@ The *why* behind the project's current state. Newest entries first. `README.md` 
 
 ---
 
+## 2026-12-02 — 0.3.0, the first public release
+
+0.3.0 is the first version published with the repository public. It is a minor bump: the 85
+commits since 0.2.1 add features (all PDF pages, indexed search, thumbnails, Properties, light and
+dark, devices, scripts) and change the licence to MPL-2.0, and the app stays below 1.0. Wolfgang
+added the name's origin to the README: an astrolabe is an instrument for orientation, and so is
+this.
+
+---
+
 ## 2026-12-02 — Open-source release: MPL-2.0, docs for users, a GPL-clean PDF crate
 
 Wolfgang wants to publish Astrolabe. He asked for the docs to match the app, a README trimmed to
