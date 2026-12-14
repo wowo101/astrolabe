@@ -16,7 +16,7 @@ It's named after the [astronomical instrument](https://en.wikipedia.org/wiki/Ast
 - **Columns over the whole machine.** The leftmost column is always `/`, so wherever you go you
   see the chain of folders that leads there. Move with the arrow keys or `h` `j` `k` `l`, or the
   mouse. Columns keep the width you give them, and every column sorts by name, type, dates or
-  size.
+  size. Tabs across the top of the window each keep a location and its history.
 - **A preview column.** Images (pinch to zoom), every page of a PDF (scroll, page, zoom),
   rendered Markdown, pretty-printed JSON and syntax-highlighted text, under a header with the
   file's type, dates and link target.
@@ -122,7 +122,9 @@ The essential keys:
 | Ctrl+L / Ctrl+F | type a location / search, in the command line |
 | Ctrl+H | show hidden files |
 | `ö` `ä` | previous / next page of a previewed PDF (keys of a German keyboard; on other layouts, use the ‹ › buttons on the page) |
-| Ctrl+N / Ctrl+W / Ctrl+Q | new window / close window / quit |
+| Ctrl+T / Ctrl+W | new tab / close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | next / previous tab |
+| Ctrl+N / Ctrl+Q | new window / quit |
 
 The full list is in [`FEATURES.md`](./FEATURES.md#keyboard).
 

@@ -328,7 +328,7 @@ fn run_with_os_args(app: &gio::Application, args: Vec<std::ffi::OsString>) -> gl
 }
 
 /// Application actions and their accelerators: a new window at the active window's
-/// folder, close the active window, quit (every window). Closing the last window
+/// folder, close the active tab (or window), quit (every window). Closing the last window
 /// quits by itself — a GtkApplication runs while it has windows.
 fn install_actions(app: &adw::Application, windows: &Windows) {
     let new_window = {
@@ -342,19 +342,27 @@ fn install_actions(app: &adw::Application, windows: &Windows) {
             })
             .build()
     };
-    let close_window = gio::ActionEntry::builder("close-window")
-        .activate(|app: &adw::Application, _, _| {
-            if let Some(w) = app.active_window() {
-                w.close();
-            }
-        })
-        .build();
+    // Ctrl+W closes the active tab; the window's last tab closes the window. A
+    // window that isn't one of ours (a dialog) just closes.
+    let close_tab = {
+        let windows = windows.clone();
+        gio::ActionEntry::builder("close-tab")
+            .activate(move |app: &adw::Application, _, _| match windows.active(app) {
+                Some(sender) => sender.emit(AppMsg::CloseTab(None)),
+                None => {
+                    if let Some(w) = app.active_window() {
+                        w.close();
+                    }
+                }
+            })
+            .build()
+    };
     let quit = gio::ActionEntry::builder("quit")
         .activate(|app: &adw::Application, _, _| app.quit())
         .build();
-    app.add_action_entries([new_window, close_window, quit]);
+    app.add_action_entries([new_window, close_tab, quit]);
     app.set_accels_for_action("app.new-window", &["<Control>n"]);
-    app.set_accels_for_action("app.close-window", &["<Control>w"]);
+    app.set_accels_for_action("app.close-tab", &["<Control>w"]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
 }
 

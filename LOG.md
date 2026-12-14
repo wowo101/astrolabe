@@ -5,6 +5,53 @@ The *why* behind the project's current state. Newest entries first. `README.md` 
 
 ---
 
+## 2026-12-14 — Tabs: a tab is a saved location
+
+Wolfgang asked for Finder-style tabs: above the command log and path bar, square, filling the
+width and shrinking equally as more open. He chose a strip across the full window width (the rail
+starts below it), hidden while there is one tab, with a + button, a × per tab, drag to reorder, and
+middle-click or a menu item to open a folder in a new tab.
+
+**What a tab owns.** Two shapes were on the table. Fully separate browsers – each tab a live
+component with its own columns, map, results and log – would mean splitting the 4,700-line window
+component in two and holding every hidden tab's widgets and monitors. The other shape follows from
+P2: the columns are already a function of the location, and every jump (a favourite, back) rebuilds
+them from it. So a tab is just a saved location – folder, selected file, back/forward history, the
+columns' horizontal scroll – and switching is a navigation. Wolfgang chose this. Undo, the log,
+results, sorting, hidden files and column widths stay per window. No layer gave: P2 moved from "per
+window" to "per tab" without changing what it says, which is some evidence that it was the right
+abstraction.
+
+**Details.** New tabs from a folder (middle-click, Open in New Tab) open at the end of the strip in
+the background, the way Finder appends; Ctrl+T and + open at the current folder and switch.
+Closing the active tab activates its right neighbour, else its left. Ctrl+W, an application
+accelerator, now asks the active window to close a tab; the last tab closes the window from an
+idle, since closing drops the component whose update is running. A drag reorders only within its
+own strip: each strip remembers the tab it is dragging, and a strip with none refuses the drop. The
+strip is a homogeneous `GtkBox` of overlays (title, × at the left) and not `AdwTabBar`, whose tabs
+are rounded and which needs an `AdwTabView` holding a child per page. `util::scroll_to` generalises
+`scroll_to_end` so a tab can come back to where its columns were scrolled; scheduled after the
+navigation's own scroll to the end, it lands last.
+
+**Review.** An independent review found no fault in the index bookkeeping and five smaller
+problems, all fixed. The first drag carried the string "astrolabe-tab", which GTK offers as plain
+text: dropped on the command line it inserted those words, and tabs lit up as targets under any text
+or file drag. The drag now carries the tab widget, a type only the strip accepts; a tab from another
+window isn't among the strip's children and is refused. A homogeneous box needs n × the widest tab's
+minimum, so past about fifteen tabs it would have forced the window wider; the strip now sits in a
+scroller. A restored scroll stayed armed for half a second and could snap back after a collapse; it
+now disarms once reached. The tab buttons no longer take focus, and a switch that removes the
+focused column hands focus to the deepest one, so the keys keep working. The × is hidden, not
+transparent, away from the pointer, so a tap can't close a tab unseen.
+
+**Checked.** Unit tests cover the tab list's index rules (close, step, move), and fail when the
+close or move rule is broken. A throwaway hook on Broadway opened twelve tabs beside the first,
+switched to the third and closed the first: the strip showed twelve equal tabs, the switched-to
+tab stayed active and the columns showed its folder. With 25 tabs the window stayed 1024 px wide and
+the strip scrolled.
+
+---
+
 ## 2026-12-02 — 0.3.0, the first public release
 
 0.3.0 is the first version published with the repository public. It is a minor bump: the 85

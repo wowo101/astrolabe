@@ -381,6 +381,8 @@ pub enum ColumnOutput {
     Hovered(Option<PathBuf>),
     /// The column's empty space was clicked — deselect and collapse its children.
     Deselected { index: usize },
+    /// Open this folder in a new tab (middle-click, or the menu's Open in New Tab).
+    OpenInTab(PathBuf),
     /// An inline rename was committed: rename `old_path` to `new_name` (same dir).
     #[cfg(feature = "console")]
     Renamed { old_path: PathBuf, new_name: String },
@@ -1193,6 +1195,24 @@ impl FactoryComponent for Column {
                 let _ = sender.output(ColumnOutput::Deselected {
                     index: index.current_index(),
                 });
+            });
+            widgets.list_view.add_controller(click);
+        }
+
+        // Middle-click a folder → open it in a new tab, behind this one.
+        {
+            let rows = self.rows.clone();
+            let sender = sender.clone();
+            let click = gtk::GestureClick::new();
+            click.set_button(gtk::gdk::BUTTON_MIDDLE);
+            click.connect_released(move |gesture, _, x, y| {
+                let Some(list_view) = gesture.widget() else { return };
+                let dir = list_view
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .and_then(|w| rows.borrow().under(&w).filter(|r| r.is_dir()).map(|r| r.path.clone()));
+                if let Some(dir) = dir {
+                    let _ = sender.output(ColumnOutput::OpenInTab(dir));
+                }
             });
             widgets.list_view.add_controller(click);
         }
@@ -2146,6 +2166,17 @@ fn build_context_menu(
         if single && archive {
             add_output("extract", MenuAction::Extract, row.path.clone());
             item(&open, "Extract", "extract", None);
+        }
+        if single && row.is_dir {
+            let s = sender.clone();
+            let dir = row.path.clone();
+            add_fn(
+                "open-in-tab",
+                Box::new(move || {
+                    let _ = s.output(ColumnOutput::OpenInTab(dir.clone()));
+                }),
+            );
+            item(&open, "Open in New Tab", "open-in-tab", None);
         }
         if single && row.is_file {
             let gfile = gio::File::for_path(&row.path);

@@ -48,10 +48,33 @@ Release builds enable all four.
   directory, updated from clicks, keys and `cd`. Each segment's tooltip shows its full path, and a
   right-click copies it (“Copied” flashes). When the path doesn't fit, it collapses from the left to
   root + “…” + the tail.
-- **Back and forward** walk the window's history of visited locations, browser-style; a new visit
+- **Back and forward** walk the tab's history of visited locations, browser-style; a new visit
   drops the forward branch.
 - **Find in folder.** `/` opens a find field for the focused column; ↓ or Ctrl+G jumps to the next
   match, Enter or Esc closes it.
+
+## Tabs
+
+- **A tab is a location.** Each tab keeps its folder, the file selected in it, its back/forward
+  history (both with the console) and the columns' horizontal scroll. Switching tabs rebuilds the columns from the tab you
+  switch to; columns it shares with the one you left stay put. A multi-selection isn't kept. A
+  folder that has gone since opens at its nearest existing ancestor. Undo, the command log, the
+  results pane, the map's open state, column widths, sorting and hidden files belong to the window
+  and carry across tabs.
+- **The strip** runs the full width of the window under the title bar, above the favourites rail.
+  It shows only while there are two or more tabs. Tabs are square, share the width equally and
+  narrow as more open; titles are the folder's name, ellipsised as needed, with the full path as a
+  tooltip. Once the tabs can't narrow further (about 60 px each), the strip scrolls sideways and the
+  window keeps its width. The active tab takes the window's ground; the others sit on the title bar's.
+- **Opening.** Ctrl+T or the strip's + opens a tab at the current folder and switches to it.
+  Middle-click a folder, or choose **Open in New Tab** in its context menu, to open it in a tab at
+  the end of the strip without leaving the current one.
+- **Switching and closing.** Click a tab, or step with Ctrl+Tab / Ctrl+Shift+Tab or Ctrl+PgDn /
+  Ctrl+PgUp (wrapping round the ends). Close a tab with its × (shown on hover), a middle-click or
+  Ctrl+W; closing the active tab activates its right neighbour, or its left one at the end. Ctrl+W
+  on the last tab closes the window.
+- **Reordering.** Drag a tab along the strip and drop it on another tab to take its place. Tabs
+  stay in their window.
 
 ## Selection
 
@@ -206,7 +229,7 @@ File actions live on their keys and in the context menu.
 - **Open** (Enter, double-click) uses the default app. **Open With** in the context menu lists the
   default and the other apps for the file's type.
 - **Context menu.** Laid out in GNOME Files' sections and order, each item showing its key. On a row:
-  Extract, Open With, Scripts, Cut, Copy, Rename, Paste Into Folder, Compress, Move to Trash, Delete
+  Extract, Open in New Tab (a folder), Open With, Scripts, Cut, Copy, Rename, Paste Into Folder, Compress, Move to Trash, Delete
   Permanently, Open in Terminal, Add to Favourites, Properties. On empty space: New Folder, New
   Document, Open in Terminal, Paste, Select All, Empty Trash (in the Trash), Properties of the folder.
 - **Scripts ▸** runs your GNOME Files scripts (`~/.local/share/nautilus/scripts`) on the selection,
@@ -273,8 +296,9 @@ File actions live on their keys and in the context menu.
 ## System integration
 
 - **Single instance, one window per launch.** A second launch opens a new window in the running
-  instance and returns at once. Ctrl+N opens a window at the current folder, Ctrl+W closes one,
-  Ctrl+Q quits. Each window has its own location; favourites are shared.
+  instance and returns at once. Ctrl+N opens a window at the current folder, Ctrl+W closes a tab
+  (the last one closes the window), Ctrl+Q quits. Each window has its own tabs, and each tab its own
+  location; favourites are shared.
 - **Default folder handler.** `set-default` (see the README) makes Astrolabe the `inode/directory`
   handler, recording the previous one, and installs a user D-Bus service for
   `org.freedesktop.FileManager1`, so other apps' **Show in folder** reaches Astrolabe and starts it
@@ -316,7 +340,9 @@ Anywhere in the window:
 | Ctrl+F | search: the console with `s ` ready |
 | Ctrl+H | show or hide hidden files |
 | F5, Ctrl+R | reload every column from disk |
-| Ctrl+N / Ctrl+W / Ctrl+Q | new window / close window / quit |
+| Ctrl+T / Ctrl+W | new tab / close tab (the last closes the window) |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp | next / previous tab |
+| Ctrl+N / Ctrl+Q | new window / quit |
 
 Find uses `/` because `hjkl` already move.
 

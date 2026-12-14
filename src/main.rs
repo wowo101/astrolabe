@@ -33,6 +33,7 @@ mod pdf;
 mod powerline;
 mod preview;
 mod properties;
+mod tabs;
 mod theme;
 mod thumbnails;
 #[cfg(feature = "treemap")]

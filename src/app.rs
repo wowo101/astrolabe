@@ -47,6 +47,48 @@ impl NavState {
     }
 }
 
+/// A tab's saved location (see tabs.rs): what the live browser state is rebuilt
+/// from when the tab becomes active again. The active tab's entry is refreshed
+/// only as it is left; until then the live fields are its truth.
+#[derive(Clone, Debug)]
+struct TabState {
+    /// The deepest folder shown.
+    dir: PathBuf,
+    /// The single file selected in that folder, if any.
+    select: Option<PathBuf>,
+    /// Back/forward history and its cursor.
+    #[cfg(feature = "console")]
+    history: Vec<PathBuf>,
+    #[cfg(feature = "console")]
+    cursor: usize,
+    /// The columns' horizontal scroll; `None` = scrolled to the deepest column,
+    /// where every navigation lands.
+    scroll: Option<f64>,
+}
+
+impl TabState {
+    /// A fresh tab at `dir`, its history starting there.
+    fn at(dir: &Path) -> Self {
+        TabState {
+            dir: dir.to_path_buf(),
+            select: None,
+            #[cfg(feature = "console")]
+            history: vec![dir.to_path_buf()],
+            #[cfg(feature = "console")]
+            cursor: 0,
+            scroll: None,
+        }
+    }
+}
+
+/// A tab's title: the folder's name, or "/" for the root (as the window title).
+fn tab_title(dir: &Path) -> String {
+    match dir.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => "/".to_string(),
+    }
+}
+
 pub struct App {
     columns: FactoryVecDeque<Column>,
     preview: Controller<Preview>,
@@ -54,6 +96,11 @@ pub struct App {
     /// ("Astrolabe · <folder>").
     window: adw::ApplicationWindow,
     nav: NavState,
+    /// This window's tabs; the active one's location is `nav` and the history
+    /// fields, the others' are saved here.
+    tabs: crate::tabs::TabList<TabState>,
+    /// The strip above the content showing the tabs (hidden with one).
+    tab_strip: crate::tabs::TabStrip,
     /// Powerline status bar (path + git + runtimes + clock) at the seam.
     powerline: crate::powerline::Powerline,
     /// Chat-style command surface (WIP) shown above the browser.
@@ -417,6 +464,19 @@ pub enum AppMsg {
     NavigateTo(PathBuf),
     /// Open another window at this window's current folder (Ctrl+N).
     NewWindow,
+    /// Open a tab at the current folder and switch to it (Ctrl+T, the strip's +).
+    NewTab,
+    /// Open a tab at this folder behind the current one (middle-click, menu).
+    OpenInNewTab(PathBuf),
+    /// Close this tab, or the active one (`None`, Ctrl+W); the last tab closes
+    /// the window.
+    CloseTab(Option<usize>),
+    /// Switch to the tab at this index.
+    SelectTab(usize),
+    /// Switch to the tab this many places along, wrapping (Ctrl+Tab, Ctrl+PgDn).
+    StepTab(i32),
+    /// A tab was dragged from `from` to `to` in the strip.
+    MoveTab { from: usize, to: usize },
     /// Show the properties dialog for these paths (one or many). Sent by the context
     /// menu's Properties; the entry point for any other trigger (a shortcut, D-Bus).
     // Only the console build's context menu sends it so far.
@@ -787,9 +847,11 @@ fn browser_nav_shortcut(keyval: gtk::gdk::Key, ctrl: bool, alt: bool) -> Option<
     Some((msg, true))
 }
 
-/// Window-wide shortcuts (keys no text field uses): Alt+←/→ back/forward, Alt+↑
-/// parent, Alt+Home home, Ctrl+L location, Ctrl+F search, Ctrl+H hidden files,
-/// F5/Ctrl+R reload.
+/// Window-wide shortcuts, taken before any focused widget sees them: Alt+←/→
+/// back/forward, Alt+↑ parent, Alt+Home home, Ctrl+L location, Ctrl+F search,
+/// Ctrl+H hidden files, F5/Ctrl+R reload, Ctrl+T new tab, Ctrl+Tab/Ctrl+PgDn and
+/// Ctrl+Shift+Tab/Ctrl+PgUp next/previous tab. Ctrl+Tab is how GTK moves focus out
+/// of a text view; here it switches tabs even from the console input.
 fn window_shortcut(
     keyval: gtk::gdk::Key,
     state: gtk::gdk::ModifierType,
@@ -812,6 +874,9 @@ fn window_shortcut(
         Key::h | Key::H if ctrl => Some(AppMsg::SetShowHidden(!hidden_shown)),
         Key::F5 => Some(AppMsg::Reload),
         Key::r | Key::R if ctrl => Some(AppMsg::Reload),
+        Key::t | Key::T if ctrl => Some(AppMsg::NewTab),
+        Key::Tab | Key::Page_Down if ctrl => Some(AppMsg::StepTab(1)),
+        Key::ISO_Left_Tab | Key::Page_Up if ctrl => Some(AppMsg::StepTab(-1)),
         _ => None,
     }
 }
@@ -1387,17 +1452,96 @@ impl App {
     /// location; the *app name* comes from the app-id, and shells compose the two
     /// (e.g. DMS shows "Astrolabe · <folder>"). Putting "Astrolabe" in the
     /// title too would double it. The filesystem root has no name, so show "/".
+    /// The active tab carries the same title, with the full path as its tooltip.
     fn update_window_title(&self) {
-        let title = self
-            .nav
-            .path
-            .last()
-            .map(|p| match p.file_name() {
-                Some(name) => name.to_string_lossy().into_owned(),
-                None => "/".to_string(),
-            })
-            .unwrap_or_else(|| "/".to_string());
+        let dir = self.nav.deepest_dir();
+        let title = tab_title(&dir);
         self.window.set_title(Some(&title));
+        self.tab_strip
+            .set_title(self.tabs.active(), &title, &dir.to_string_lossy());
+    }
+
+    /// The live location as a tab to come back to.
+    fn capture_tab(&self) -> TabState {
+        let dir = self.nav.deepest_dir();
+        // A selected folder is the deepest column itself; only a file in it is
+        // a selection to restore. A multi-selection isn't kept.
+        #[cfg(feature = "console")]
+        let select = {
+            let sel = self.selection.borrow();
+            match sel.as_slice() {
+                [one] if one.parent() == Some(dir.as_path()) => Some(one.clone()),
+                _ => None,
+            }
+        };
+        #[cfg(not(feature = "console"))]
+        let select = None;
+        let scroll = self.columns_hadj.as_ref().and_then(|adj| {
+            let at_end = adj.value() >= adj.upper() - adj.page_size() - 1.0;
+            (!at_end).then(|| adj.value())
+        });
+        TabState {
+            dir,
+            select,
+            #[cfg(feature = "console")]
+            history: self.nav_history.borrow().clone(),
+            #[cfg(feature = "console")]
+            cursor: self.nav_cursor.get(),
+            scroll,
+        }
+    }
+
+    /// Rebuild the browser from the tab at `index` (already the active one): its
+    /// history, then its folder and selected file, then its scroll. A folder that
+    /// has gone since opens at its nearest existing ancestor.
+    fn restore_tab(&mut self, index: usize) {
+        let Some(state) = self.tabs.get(index).cloned() else { return };
+        #[cfg(feature = "console")]
+        {
+            *self.nav_history.borrow_mut() = state.history;
+            self.nav_cursor.set(state.cursor);
+            self.nav_history_lock.set(true);
+        }
+        let select = state.select.filter(|f| f.symlink_metadata().is_ok() && state.dir.is_dir());
+        match select {
+            Some(file) => self.reveal_entry(&file, None),
+            None => {
+                let dir = state.dir.ancestors().find(|d| d.is_dir()).unwrap_or(Path::new("/"));
+                self.go_to(dir);
+            }
+        }
+        // The switch may have removed the focused column; keep the keys working.
+        if gtk::prelude::GtkWindowExt::focus(&self.window).is_none() {
+            let last = self.columns.len().saturating_sub(1);
+            self.columns.send(last, ColumnInput::GrabFocus);
+        }
+        #[cfg(feature = "console")]
+        {
+            self.nav_history_lock.set(false);
+            // Record the fallback when the folder had gone (a no-op otherwise).
+            self.record_nav(&self.nav.deepest_dir(), false);
+            self.update_action_bar();
+        }
+        if let (Some(adj), Some(value)) = (&self.columns_hadj, state.scroll) {
+            crate::util::scroll_to(adj, value);
+        }
+    }
+
+    /// Make the tab at `index` the active one, saving the one being left.
+    fn activate_tab(&mut self, index: usize) {
+        if index == self.tabs.active() || self.tabs.get(index).is_none() {
+            return;
+        }
+        self.tabs.set(self.tabs.active(), self.capture_tab());
+        self.tabs.set_active(index);
+        self.tab_strip.set_active(index);
+        self.restore_tab(index);
+    }
+
+    /// Add a tab at `dir` at the end of the strip; returns its index.
+    fn add_tab(&mut self, dir: &Path) -> usize {
+        self.tab_strip.push(&tab_title(dir), &dir.to_string_lossy());
+        self.tabs.push(TabState::at(dir))
     }
 
     /// Refresh everything that tracks the location after `nav.path` changed: the
@@ -2306,6 +2450,7 @@ impl SimpleComponent for App {
                 }
                 ColumnOutput::Hovered(path) => AppMsg::Hover(path),
                 ColumnOutput::Deselected { index } => AppMsg::ColumnDeselected { index },
+                ColumnOutput::OpenInTab(dir) => AppMsg::OpenInNewTab(dir),
                 #[cfg(feature = "console")]
                 ColumnOutput::Renamed { old_path, new_name } => {
                     AppMsg::ColumnRenamed { old_path, new_name }
@@ -2422,7 +2567,24 @@ impl SimpleComponent for App {
             )
         };
 
+        let tab_strip = {
+            let input = sender.input_sender().clone();
+            crate::tabs::TabStrip::new(move |event| {
+                use crate::tabs::TabEvent;
+                let _ = input.send(match event {
+                    TabEvent::Select(i) => AppMsg::SelectTab(i),
+                    TabEvent::Close(i) => AppMsg::CloseTab(Some(i)),
+                    TabEvent::New => AppMsg::NewTab,
+                    TabEvent::Move { from, to } => AppMsg::MoveTab { from, to },
+                });
+            })
+        };
+        tab_strip.push("", "");
+        tab_strip.set_active(0);
+
         let mut model = App {
+            tabs: crate::tabs::TabList::new(TabState::at(&target.dir)),
+            tab_strip,
             columns,
             preview,
             sizing: SelectionSizing::default(),
@@ -2834,6 +2996,12 @@ impl SimpleComponent for App {
             });
         }
 
+        // The tab strip runs the full width under the title bar, above the rail
+        // and the content (inserted after the rail took everything below the header).
+        widgets
+            .outer
+            .insert_child_after(&model.tab_strip.widget, Some(&widgets.header_bar));
+
         // Keyboard shortcuts for the browser, scoped to the columns area so they
         // never intercept typing in the console input (which lives outside it).
         // Capture phase, so they win over the list's own bindings.
@@ -3031,6 +3199,34 @@ impl SimpleComponent for App {
             AppMsg::NewWindow => {
                 if let (Some(app), Some(dir)) = (self.window.application(), self.nav.path.last()) {
                     app.open(&[gio::File::for_path(dir)], "");
+                }
+            }
+
+            AppMsg::NewTab => {
+                let index = self.add_tab(&self.nav.deepest_dir());
+                self.activate_tab(index);
+            }
+            AppMsg::OpenInNewTab(dir) => {
+                self.add_tab(&dir);
+            }
+            AppMsg::SelectTab(index) => self.activate_tab(index),
+            AppMsg::StepTab(delta) => self.activate_tab(self.tabs.step(delta)),
+            AppMsg::MoveTab { from, to } => {
+                self.tabs.move_tab(from, to);
+                self.tab_strip.move_tab(from, to);
+            }
+            AppMsg::CloseTab(index) => {
+                let index = index.unwrap_or(self.tabs.active());
+                if self.tabs.len() <= 1 {
+                    // Closed outside this update: closing drops this component.
+                    let window = self.window.clone();
+                    glib::idle_add_local_once(move || window.close());
+                } else if let Some((_, was_active)) = self.tabs.remove(index) {
+                    self.tab_strip.remove(index);
+                    self.tab_strip.set_active(self.tabs.active());
+                    if was_active {
+                        self.restore_tab(self.tabs.active());
+                    }
                 }
             }
 

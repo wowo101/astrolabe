@@ -219,6 +219,60 @@ headerbar.main-header:backdrop {
     background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
 }
 
+/* Tab strip under the title bar, full width: square tabs sharing the width
+   equally, each ruled off from the next. The background tabs sit on the title
+   bar's ground; the active one takes the window's own ground, a step lighter. The
+   title bar draws its own bottom line; the strip rules itself off below. */
+.tab-strip {
+    background-color: @window_bg_color;
+    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+.tab-strip .tab {
+    min-height: 28px;
+    border-right: 1px solid alpha(currentColor, 0.12);
+    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
+}
+.tab-strip .tab:hover {
+    background-image: linear-gradient(alpha(currentColor, 0.08), alpha(currentColor, 0.08));
+}
+.tab-strip .tab.active {
+    background-color: @window_bg_color;
+    background-image: none;
+}
+.tab-strip .tab > label {
+    margin: 0 22px;
+    font-size: 0.9em;
+    opacity: 0.7;
+}
+.tab-strip .tab.active > label {
+    opacity: 1;
+}
+/* The close button, shown while the pointer is over its tab (tabs.rs). */
+.tab-strip .tab-close {
+    min-height: 0;
+    min-width: 0;
+    padding: 2px;
+    margin-left: 4px;
+    border-radius: 0;
+    opacity: 0.7;
+}
+.tab-strip .tab .tab-close:hover {
+    opacity: 1;
+    background-color: alpha(currentColor, 0.12);
+}
+.tab-strip .tab-new {
+    min-height: 0;
+    min-width: 0;
+    padding: 0 8px;
+    border-radius: 0;
+    opacity: 0.78;
+}
+.tab-strip .tab-new:hover {
+    opacity: 1;
+    background-color: alpha(currentColor, 0.12);
+}
+
 /* Favourites rail: a slim, full-height icon-only sidebar left of the content,
    styled like the action bar (a subtle ground + a separating right rule). Icons
    are dimmed at rest (chrome, not content) and brighten on hover; the favourite

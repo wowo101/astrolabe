@@ -129,26 +129,48 @@ pub fn set_row_icon(image: &gtk::Image, info: &gio::FileInfo) {
 }
 
 /// Scroll an adjustment to its far end (reveal the rightmost column / the current
-/// breadcrumb segment), once the content just added has been laid out. Done from
-/// an idle, and again after the next change to the adjustment's range: on a
-/// compositor the idle can run before the frame that lays the new content out
-/// (frames follow the display's clock), which left a just-opened preview column
-/// out of view on Wayland while Broadway, drawing at once, showed it. A range that
-/// doesn't change within half a second (the content already fitted) drops the
-/// second pass.
+/// breadcrumb segment), once the content just added has been laid out.
 pub fn scroll_to_end(adj: &gtk::Adjustment) {
-    let to_end = |adj: &gtk::Adjustment| {
-        let adj = adj.clone();
-        gtk::glib::idle_add_local_once(move || adj.set_value(adj.upper()));
-    };
-    to_end(adj);
+    scroll_to(adj, None);
+}
+
+/// Scroll an adjustment to `value` (clamped to its range), or its far end for
+/// `None`, once the content just added has been laid out. Done from an idle, and
+/// again after the next change to the adjustment's range: on a compositor the idle
+/// can run before the frame that lays the new content out (frames follow the
+/// display's clock), which left a just-opened preview column out of view on Wayland
+/// while Broadway, drawing at once, showed it. A range that doesn't change within
+/// half a second (the content already fitted) drops the second pass. Called after
+/// another `scroll_to` on the same adjustment, it lands last: idles and handlers
+/// run in the order they were added.
+pub fn scroll_to(adj: &gtk::Adjustment, value: impl Into<Option<f64>>) {
+    let value = value.into();
     let handler: std::rc::Rc<std::cell::RefCell<Option<gtk::glib::SignalHandlerId>>> =
         Default::default();
+    // A set value that is reached at once (the range already fits it) needs no
+    // second pass: drop the handler, so a later collapse or resize doesn't scroll
+    // back to it.
+    let apply = {
+        let handler = handler.clone();
+        move |adj: &gtk::Adjustment| {
+            let (adj, handler) = (adj.clone(), handler.clone());
+            gtk::glib::idle_add_local_once(move || {
+                adj.set_value(value.unwrap_or_else(|| adj.upper()));
+                if value.is_some_and(|v| (adj.value() - v).abs() < 0.5) {
+                    if let Some(id) = handler.borrow_mut().take() {
+                        adj.disconnect(id);
+                    }
+                }
+            });
+        }
+    };
+    apply(adj);
     let id = adj.connect_changed({
         let handler = handler.clone();
+        let apply = apply.clone();
         move |adj| {
             // The range changes inside the allocation pass; scroll after it.
-            to_end(adj);
+            apply(adj);
             if let Some(id) = handler.borrow_mut().take() {
                 adj.disconnect(id);
             }

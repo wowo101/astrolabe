@@ -53,10 +53,13 @@ back to `fork` (binds stalled up to 86 ms); an absolute program path keeps it on
 “Where am I” lives in one place (`NavState`: one directory per column + the focused
 index). The visible columns are a **pure function** of that state. No widget is allowed to
 *be* the truth about location; widgets are kept in sync with the state. This is what makes
-navigation predictable and fully keyboard-driveable. Location is **per window**: each window owns its
-`NavState`. What windows share lives in files, which are the single source of truth for it –
-favourites are re-read before every change and followed by a file watch, so two windows can't
-overwrite each other's edits.
+navigation predictable and fully keyboard-driveable. Location is **per tab**: a window owns one
+live `NavState` and one set of columns, and each background tab holds only a saved location (folder,
+selected file, history, scroll). Because the columns are a function of the location, switching tabs
+is a navigation: save the live location into the tab being left, rebuild from the one entered.
+Everything else – undo, the log, view options – stays per window. What windows share lives in
+files, which are the single source of truth for it – favourites are re-read before every change and
+followed by a file watch, so two windows can't overwrite each other's edits.
 
 ### P3 – Navigation vs. mutation (the central cut)
 **Navigation is movement *between* directories. Actions happen *in* a directory (the
@@ -538,7 +541,7 @@ the path.
   target for recorded batch mutations (P3).
 - **One process, many windows.** An installed build is a single application instance: a second
   launch, a launcher click or `xdg-open` on a folder opens a new window in the running process. Each
-  window is its own component with its own `NavState` and undo stack (P2); what they share lives in
-  files. The `org.freedesktop.FileManager1` service (“show in folder” from other apps) is served
+  window is its own component with its own `NavState`, tabs and undo stack (P2); what they share
+  lives in files. The `org.freedesktop.FileManager1` service (“show in folder” from other apps) is served
   only while astrolabe is the default handler for folders, so those calls reach whichever file
   manager the desktop has chosen.

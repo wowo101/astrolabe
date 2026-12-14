@@ -76,6 +76,7 @@ its native Wayland scrolling, which a column browser leans on more than anything
 | `main.rs` | start-up |
 | `launch.rs` | the single instance, its windows, start arguments, the `FileManager1` D-Bus service |
 | `app.rs` | the root component: column stack, panes, menus, keys, action dispatch |
+| `tabs.rs` | the tab list and the tab strip |
 | `column.rs` | one Miller column: list, sorting, selection, rename, drag and drop |
 | `preview.rs` | the preview column: images, text, Markdown, JSON, metadata |
 | `pdf.rs` | the PDF preview: page layout, rendering worker, zoom |
