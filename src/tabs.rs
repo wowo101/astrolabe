@@ -129,6 +129,14 @@ impl TabStrip {
     pub fn new(emit: impl Fn(TabEvent) + 'static) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         widget.add_css_class("tab-strip");
+        // The background tabs' shade needs a deeper step in dark mode (styles.css).
+        crate::theme::follow(&widget, |w, dark| {
+            if dark {
+                w.add_css_class("dark");
+            } else {
+                w.remove_css_class("dark");
+            }
+        });
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         strip.set_homogeneous(true);
         let scroller = gtk::ScrolledWindow::new();

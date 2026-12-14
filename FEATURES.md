@@ -65,7 +65,8 @@ Release builds enable all four.
   It shows only while there are two or more tabs. Tabs are square, share the width equally and
   narrow as more open; titles are the folder's name, ellipsised as needed, with the full path as a
   tooltip. Once the tabs can't narrow further (about 60 px each), the strip scrolls sideways and the
-  window keeps its width. The active tab takes the window's ground; the others sit on the title bar's.
+  window keeps its width. The active tab has the title bar's and rail's colour; the others sit on a
+  darker shade of it, a deeper step in dark mode.
 - **Opening.** Ctrl+T or the strip's + opens a tab at the current folder and switches to it.
   Middle-click a folder, or choose **Open in New Tab** in its context menu, to open it in a tab at
   the end of the strip without leaving the current one.

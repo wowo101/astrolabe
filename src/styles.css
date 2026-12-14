@@ -220,25 +220,29 @@ headerbar.main-header:backdrop {
 }
 
 /* Tab strip under the title bar, full width: square tabs sharing the width
-   equally, each ruled off from the next. The background tabs sit on the title
-   bar's ground; the active one takes the window's own ground, a step lighter. The
-   title bar draws its own bottom line; the strip rules itself off below. */
+   equally, each ruled off from the next. The active tab is chrome – the title
+   bar's and rail's ground; the strip behind the background tabs is a darker shade
+   of it, a deeper step in dark mode (`.dark`, set from tabs.rs), where the same
+   step would barely show. The title bar draws its own bottom line; the strip rules
+   itself off below. */
 .tab-strip {
     background-color: @window_bg_color;
-    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
+    background-image: linear-gradient(alpha(black, 0.06), alpha(black, 0.06));
     border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+.tab-strip.dark {
+    background-image: linear-gradient(alpha(black, 0.25), alpha(black, 0.25));
 }
 .tab-strip .tab {
     min-height: 28px;
     border-right: 1px solid alpha(currentColor, 0.12);
-    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
 }
 .tab-strip .tab:hover {
-    background-image: linear-gradient(alpha(currentColor, 0.08), alpha(currentColor, 0.08));
+    background-color: alpha(currentColor, 0.05);
 }
 .tab-strip .tab.active {
     background-color: @window_bg_color;
-    background-image: none;
+    background-image: linear-gradient(alpha(currentColor, 0.04), alpha(currentColor, 0.04));
 }
 .tab-strip .tab > label {
     margin: 0 22px;

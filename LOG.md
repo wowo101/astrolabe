@@ -5,6 +5,18 @@ The *why* behind the project's current state. Newest entries first. `README.md` 
 
 ---
 
+## 2026-12-14 — Tab colours: the active tab is chrome
+
+Wolfgang wanted the active tab in the chrome colour (title bar, rail) and the others darker. The
+first version gave the active tab the window's own ground, which in dark mode came out darker than
+the background tabs. Now the active tab is the title bar's ground (window plus 4 % ink) and the
+strip behind the others is that ground under black: 6 % in light mode, 25 % in dark, where 6 %
+moved the colour by two levels and didn't show. The strip carries a `dark` class from the style
+manager to pick the step. Sampled on Broadway: active 242 and 43, the same as the title bar and
+rail; background tabs 229 and 32.
+
+---
+
 ## 2026-12-14 — Tabs: a tab is a saved location
 
 Wolfgang asked for Finder-style tabs: above the command log and path bar, square, filling the
