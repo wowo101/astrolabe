@@ -5,6 +5,38 @@ The *why* behind the project's current state. Newest entries first. `README.md` 
 
 ---
 
+## 2026-12-17 — Audio in the preview, the same way as video
+
+Wolfgang asked for an audio player built like the video one, except that it plays with sound.
+He chose that selecting another file stops it, as for video; a player that keeps going while you
+browse would need a home outside the preview column. He also chose the embedded cover art as the
+still, else the file's icon, over reading tags in the sandbox as well. In his music folder about 1
+in 60 files has embedded art (a sample of 60), and none of the 2,734 album folders has a cover
+image file, so the icon will be the usual sight.
+
+The video page became a media page with two kinds. A video swaps in the video view on Play; audio
+keeps the still in view and shows GTK's control bar over its foot. The still is the same
+`thumbnails::still`: the audio thumbnailer (`ffmpegthumbnailer -a`) pulls the cover. A FLAC with
+art gave a 1024 px cover in 0.4 s; an MP3 without failed in 0.1 s, and its failure record answered
+the next ask in 0.14 ms. Audio also loses the 50 MiB thumbnail limit: on 117–231 MiB files the
+thumbnailer took 80–120 ms, reading only the header. Playback was checked off-screen on Broadway
+into a fake sink, with the sound servers pointed at nonexistent sockets: it starts unmuted at
+volume 1, plays, and stops cleanly.
+
+A review caught two things. Playlists sniff as `audio/x-mpegurl` and similar, so they matched the
+`audio/` prefix and got a play button; a local `.m3u8` with web addresses would have had GStreamer
+fetch from the network on Play. Text playlists descend from `text/plain` in gio's type tree, so the
+text check now follows that tree and shows them as text (as it now does `.desktop` files); the
+media page refuses every playlist type. And GTK's control bar shows no error, so an unplayable
+file left an inert bar: GTK does report one (checked off-screen with a junk `.mp3`), and the page
+now shows “Can't play this file” with GStreamer's reason in a tooltip. Audio that keeps playing
+while the window is minimised was left as is; media players behave that way.
+
+DESIGN's principle now covers audio: selecting it decodes nothing in-process, and it starts with
+sound because sound is what the click asked for, where a video's picture is already the glance.
+
+---
+
 ## 2026-12-17 — Videos: thumbnails at any size, a still and a player in the preview
 
 Wolfgang asked for video thumbnails and previews. Row thumbnails already covered videos through

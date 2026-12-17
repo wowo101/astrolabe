@@ -23,11 +23,11 @@
 //! the user is looking at now come first), and a row that scrolls away drops its
 //! [`Ticket`], so its queued request is skipped unread. Decoded textures are held in a
 //! bounded LRU. Only local (native) files are considered; generation is skipped above
-//! [`MAX_GENERATE_BYTES`] (videos excepted, see [`generate_limit`]) and on network or
-//! FUSE mounts, where a cached thumbnail is still shown.
+//! [`MAX_GENERATE_BYTES`] (video and audio excepted, see [`generate_limit`]) and on
+//! network or FUSE mounts, where a cached thumbnail is still shown.
 //!
-//! The preview column asks for one large [`still`] of a video, from the same cache
-//! and the same sandboxed thumbnailers, at the `xx-large` size.
+//! The preview column asks for one large [`still`] of a video or audio file, from the
+//! same cache and the same sandboxed thumbnailers, at the `xx-large` size.
 //!
 //! PNGs are decoded and encoded with GDK's own loader (libpng, in-process), not
 //! gdk-pixbuf, which on this platform routes PNG through glycin's sandboxed loader
@@ -81,7 +81,7 @@ const FAIL_DIR: &str = concat!("astrolabe-", env!("CARGO_PKG_VERSION"));
 /// again here would fail too.
 const GNOME_FAIL_DIR: &str = "gnome-thumbnail-factory";
 /// Files above this size get no *generated* thumbnail (GNOME Files' default limit),
-/// except videos (see [`generate_limit`]). A valid cached one is still shown: reading
+/// except video and audio (see [`generate_limit`]). A valid cached one is still shown: reading
 /// it costs the same at any file size.
 const MAX_GENERATE_BYTES: u64 = 50 * 1024 * 1024;
 /// A thumbnailer still running after this is killed and the file recorded as failed.
@@ -629,8 +629,9 @@ fn slot_px(image: &gtk::Image) -> i32 {
     px
 }
 
-/// Whether rows show content thumbnails, and the preview a video's still: on unless the process was started with
-/// `--no-thumbnails` (see launch.rs). Process-wide and fixed for the run.
+/// Whether rows show content thumbnails, and the preview a video's or audio file's
+/// still: on unless the process was started with `--no-thumbnails` (see launch.rs).
+/// Process-wide and fixed for the run.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// Switch thumbnails off for this process (the `--no-thumbnails` flag). Called
@@ -680,10 +681,12 @@ pub fn show(image: &gtk::Image, info: &gio::FileInfo) -> Option<Ticket> {
 }
 
 /// The largest file of `content_type` a thumbnail is generated for; `None` for no
-/// limit. Videos have none: their thumbnailers seek to one frame and read little of
-/// the file (ffmpegthumbnailer, measured: 150–250 ms on 0.3–1 GiB files).
+/// limit. Video and audio have none: their thumbnailer seeks to one frame or reads
+/// the embedded cover, and little of the file (ffmpegthumbnailer, measured: 150–250 ms
+/// on 0.3–1 GiB videos, 80–120 ms on 117–231 MiB audio files).
 pub fn generate_limit(content_type: &str) -> Option<u64> {
-    (!content_type.starts_with("video/")).then_some(MAX_GENERATE_BYTES)
+    let streamed = content_type.starts_with("video/") || content_type.starts_with("audio/");
+    (!streamed).then_some(MAX_GENERATE_BYTES)
 }
 
 /// The path, mtime, size and thumbnailer of a listing item that could have a
@@ -742,9 +745,9 @@ pub fn cached_still(path: &Path, mtime: u64, size: u64) -> Option<gdk::Texture> 
     find_cached(&uri, mtime, size, STILL, STILL.px)
 }
 
-/// A large still of a file's content for the preview column – a video's frame: a
-/// valid cached thumbnail of at least `x-large`, else one generated at `xx-large`
-/// (1024 px) and written to the cache. `None` when thumbnails are off, no thumbnailer
+/// A large still of a file's content for the preview column – a video's frame or an
+/// audio file's cover: a valid cached thumbnail of at least `x-large`, else one
+/// generated at `xx-large` (1024 px) and written to the cache. `None` when thumbnails are off, no thumbnailer
 /// handles `content_type`, the file isn't local, `stale` turns true (a running
 /// thumbnailer is killed), or none can be made. Blocking (it may run a thumbnailer
 /// for a few hundred milliseconds): call it off the main thread.
@@ -1686,9 +1689,10 @@ mod tests {
     }
 
     #[test]
-    fn videos_have_no_generation_limit() {
+    fn video_and_audio_have_no_generation_limit() {
         assert_eq!(generate_limit("video/mp4"), None);
         assert_eq!(generate_limit("video/quicktime"), None);
+        assert_eq!(generate_limit("audio/flac"), None);
         assert_eq!(generate_limit("image/png"), Some(MAX_GENERATE_BYTES));
         assert_eq!(generate_limit("application/pdf"), Some(MAX_GENERATE_BYTES));
     }

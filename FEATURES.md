@@ -95,15 +95,23 @@ sits above the content.
 
 - **Images** fit the column and pinch-zoom (touchpad) in from the fit, centred on the pinch, with
   panning. Files over 64 MiB show an icon instead.
-- **Videos** show a still frame with a play button over it. The frame comes from the thumbnail cache
-  (at least 512 px), or is made at 1024 px by the same sandboxed thumbnailer as row thumbnails and
-  written back to the cache – a few hundred milliseconds the first time. A frame is only made once
-  the selection has rested on the video for 150 ms, and the thumbnailer is stopped if the selection
-  moves on, so arrowing through a folder of videos starts none. Selecting a video decodes nothing in
-  Astrolabe itself. The button swaps in a player that starts muted, with GTK's controls
-  for pause, seeking and sound. Selecting anything else, or hiding the preview, stops it and closes
-  the file. Without a frame (no `ffmpegthumbnailer` or `bubblewrap`, a failed thumbnailer, a network
-  mount with nothing cached, `--no-thumbnails`) the file's icon shows under the play button.
+- **Videos and audio** show a still with a play button over it: a video's frame, or an audio
+  file's embedded cover art. The still comes from the thumbnail cache (at least 512 px), or is
+  made at 1024 px by the same sandboxed thumbnailer as row thumbnails and written back to the
+  cache – a few hundred milliseconds the first time. A still is only made once the selection has
+  rested on the file for 150 ms, and the thumbnailer is stopped if the selection moves on, so
+  arrowing through a folder starts none. Selecting a video or audio file decodes nothing in
+  Astrolabe itself. Without a still (no cover art, no `ffmpegthumbnailer` or `bubblewrap`, a failed
+  thumbnailer, a network mount with nothing cached, `--no-thumbnails`) the file's icon shows under
+  the play button.
+  - **Video:** the button swaps in a player that starts muted, with GTK's controls for pause,
+    seeking and sound.
+  - **Audio:** the button starts playback with sound, and a control bar (pause, seek bar, time,
+    volume) floats over the foot of the still. A file that can't be played shows “Can't play this
+    file” there instead, with the reason in its tooltip.
+  - Playlists don't get a play button: `.m3u`, `.m3u8` and XSPF show as text, `.pls`, `.asx` and
+    `.wpl` as their icon.
+  - Selecting anything else, or hiding the preview, stops playback and closes the file.
 - **PDFs** (`pdf`) show every page in one scrolling column, each page filling the panel's height (or
   its width, if narrower). A page counter with ‹ › buttons floats over the page's foot; it names the
   page showing the most of itself (the first at the top of the scroll, the last at its end). `ö` and
@@ -116,7 +124,9 @@ sits above the content.
 - **Markdown** renders as styled text: headings, emphasis, code blocks, lists, quotes, links.
 - **JSON** is pretty-printed (key order and number precision kept) and highlighted.
 - **Text and code** show with syntax highlighting and line numbers (`syntax`), detected by name and
-  content type, with a shebang fallback for scripts without an extension. Text over 256 KiB is cut.
+  content type, with a shebang fallback for scripts without an extension. Types that descend from
+  plain text under another name – `.m3u` playlists, `.desktop` files – count as text. Text over
+  256 KiB is cut.
 - **Anything else** shows its icon.
 - A grep hit opened from the results pane shows the file's text scrolled to the matched line, which
   is highlighted.
@@ -292,8 +302,8 @@ File actions live on their keys and in the context menu.
 - Rows show **thumbnails**, read from the freedesktop cache (`~/.cache/thumbnails`). Missing ones are
   made by the installed thumbnailers, sandboxed in bubblewrap (read-only `/usr`, no network, CPU and
   file-size limits), and written back for other apps. Only visible rows ask; local files up to
-  50 MiB, and videos of any size (the video thumbnailer reads one frame, not the file); never
-  generated on network or FUSE mounts. Generation needs `bubblewrap`.
+  50 MiB, and video and audio of any size (their thumbnailer reads one frame or the cover, not the
+  file); never generated on network or FUSE mounts. Generation needs `bubblewrap`.
   `--no-thumbnails` shows type icons instead.
 - File-type icons come from a fuller icon theme (Papirus) when installed, so specific types get
   specific icons; folders and the interface stay on the base theme.
@@ -360,7 +370,8 @@ Find uses `/` because `hjkl` already move.
 ## Command-line options
 
 - `astrolabe [DIR|FILE]` – where to open (default `.`); a path or `file://` URI.
-- `--no-thumbnails` – type icons instead of thumbnails, and no video stills, for the whole process.
+- `--no-thumbnails` – type icons instead of thumbnails, and no video or audio stills, for the whole
+  process.
   A launch handed to a running instance can't change that instance's setting.
 - `ASTROLABE_UNIQUE=1` – debug builds run as independent processes; this makes one behave as the
   single instance a release build is.
@@ -377,8 +388,8 @@ GTK 4 and libadwaita are always needed; a build with `pdf` links `poppler-glib`,
 | `libarchive` (`bsdtar`) | Compress and Extract |
 | `polkit` (`pkexec`) and an authentication agent | acting on locations you can't write |
 | `bubblewrap` | generating missing thumbnails |
-| `ffmpegthumbnailer` | video thumbnails and the preview's still frame |
-| `gst-plugins-good`, `gst-libav` | playing videos in the preview (GTK plays through GStreamer) |
+| `ffmpegthumbnailer` | video and cover-art thumbnails, and the preview's still |
+| `gst-plugins-good`, `gst-libav` | playing video and audio in the preview (GTK plays through GStreamer) |
 | `localsearch`, `tinysparql` | indexed name and content search |
 | `fd` | the live name walk in search (`find` is the fallback) |
 | `gvfs-mtp`, `gvfs-smb` | phones and SMB shares in the device section |

@@ -136,8 +136,9 @@ pub fn unique_instance() -> bool {
 }
 
 /// Astrolabe's own command-line flag: show MIME icons instead of content
-/// thumbnails, and no still in a video's preview, for this process (see thumbnails.rs). A launch that hands off to an
-/// already-running instance can't change that instance's setting.
+/// thumbnails, and no still in a video's or audio file's preview, for this process
+/// (see thumbnails.rs). A launch that hands off to an already-running instance can't
+/// change that instance's setting.
 pub const NO_THUMBNAILS: &str = "no-thumbnails";
 
 /// The command line GApplication should parse: with no path at all (nothing but
@@ -225,7 +226,7 @@ pub fn run() -> glib::ExitCode {
         glib::Char::from(0),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        "Show file-type icons instead of content thumbnails and video stills",
+        "Show file-type icons instead of content thumbnails and media stills",
         None,
     );
     // Local options are parsed in the launching process, before it registers; the

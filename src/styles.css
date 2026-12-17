@@ -528,11 +528,17 @@ pdfpage {
     margin: 0 4px;
 }
 
-/* The play button over a video's still in the preview. */
-.video-play {
+/* The play button over a video's or audio file's still in the preview. */
+.media-play {
     min-width: 56px;
     min-height: 56px;
 }
-.video-play image {
+.media-play image {
     -gtk-icon-size: 24px;
+}
+/* Audio's control bar, over the foot of the still while it plays. */
+.media-bar {
+    margin: 0 10px 10px 10px;
+    padding: 2px 6px;
+    border-radius: 999px;
 }

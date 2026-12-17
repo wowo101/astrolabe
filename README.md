@@ -17,7 +17,7 @@ It's named after the [astronomical instrument](https://en.wikipedia.org/wiki/Ast
   see the chain of folders that leads there. Move with the arrow keys or `h` `j` `k` `l`, or the
   mouse. Columns keep the width you give them, and every column sorts by name, type, dates or
   size. Tabs across the top of the window each keep a location and its history.
-- **A preview column.** Images (pinch to zoom), videos (a still frame; click to play, muted),
+- **A preview column.** Images (pinch to zoom), videos and audio (a frame or cover; click to play, videos muted),
   every page of a PDF (scroll, page, zoom), rendered Markdown, pretty-printed JSON and
   syntax-highlighted text, under a header with the file's type, dates and link target.
 - **A disk-usage treemap** below the columns, showing the current folder's contents as areas sized
@@ -59,8 +59,8 @@ Optional:
 | `localsearch`, `tinysparql` | the indexed part of search (names and contents) |
 | `fd` | the live part of search (falls back to `find`) |
 | `bubblewrap` | generating missing thumbnails, sandboxed |
-| `ffmpegthumbnailer` | video thumbnails and the preview's still frame |
-| `gst-plugins-good`, `gst-libav` | playing videos in the preview |
+| `ffmpegthumbnailer` | video and cover-art thumbnails, and the preview's still |
+| `gst-plugins-good`, `gst-libav` | playing video and audio in the preview |
 | `sushi` | Quick Look (Space) |
 | `polkit` and an authentication agent | actions on folders you can't write |
 | `libarchive` (`bsdtar`) | Compress and Extract |
@@ -106,7 +106,7 @@ starts the new build.
 
 `astrolabe [DIR | FILE | URI]` opens a window at a folder, or at a file's folder with the file
 selected (default: the current directory). With Astrolabe running, the launch opens a new window
-in it. `--no-thumbnails` shows file-type icons instead of thumbnails and video stills.
+in it. `--no-thumbnails` shows file-type icons instead of thumbnails and video or audio stills.
 
 The essential keys:
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! File preview: a relm4 component showing a selected file's contents (image /
-//! a video's still and player / every page of a PDF / Markdown / pretty JSON /
+//! a video's or audio file's still and player / every page of a PDF / Markdown / pretty JSON /
 //! syntax-highlighted text / a generic icon) below a metadata header. Rendering is
 //! asynchronous: file queries, decoding and reading run off the main thread.
 //! The app shows it as the preview column, right of the selection's column, and
@@ -32,8 +32,9 @@ const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// decoding only to fill the preview pane — over the cap the icon shows instead.
 #[cfg(feature = "pdf")]
 const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
-/// How long a video's preview waits before making a still that isn't cached: arrowing
-/// through a folder passes each video in less, and starts no thumbnailer for it.
+/// How long a video's or audio file's preview waits before making a still that isn't
+/// cached: arrowing through a folder passes each file in less, and starts no
+/// thumbnailer for it.
 const STILL_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// How long a render may run before the loading page replaces the previous file's
 /// content (about six frames: long enough that a local file never flashes it).
@@ -58,8 +59,8 @@ struct ImagePage {
 struct Panes {
     stack: gtk::Stack,
     image_page: ImagePage,
-    /// A video's still, with a play button that swaps in a player.
-    video: crate::video::VideoPage,
+    /// A video's frame or an audio file's cover, with a play button.
+    media: crate::media::MediaPage,
     /// Every page of a PDF, scrolling.
     #[cfg(feature = "pdf")]
     pdf: crate::pdf::PdfView,
@@ -284,10 +285,10 @@ impl SimpleComponent for Preview {
             pdf
         };
 
-        // A video's still and player. Leaving its page stops the player.
-        let video = crate::video::VideoPage::new();
-        stack.add_named(video.widget(), Some("video"));
-        video.stop_when_left(&stack);
+        // Videos and audio. Leaving the page stops the player.
+        let media = crate::media::MediaPage::new();
+        stack.add_named(media.widget(), Some("media"));
+        media.stop_when_left(&stack);
 
         // The metadata header, then the content below it.
         root.append(&meta);
@@ -301,7 +302,7 @@ impl SimpleComponent for Preview {
                     scroll: image_scroll,
                     zoom,
                 },
-                video,
+                media,
                 #[cfg(feature = "pdf")]
                 pdf,
                 icon,
@@ -343,10 +344,10 @@ impl SimpleComponent for Preview {
 }
 
 impl Preview {
-    /// Invalidate any in-flight render and stop a playing video; returns the new
+    /// Invalidate any in-flight render and stop a playing file; returns the new
     /// generation.
     fn supersede(&self) -> u64 {
-        self.panes.video.stop();
+        self.panes.media.stop();
         self.render_gen.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -382,7 +383,7 @@ impl Render {
         move || current.load(Ordering::Relaxed) != gen
     }
 
-    /// A video's still: the cached one, else – once the selection has rested for
+    /// A video's frame or an audio file's cover: the cached one, else – once the selection has rested for
     /// [`STILL_SETTLE`] – one made by the sandboxed thumbnailer, which is killed if
     /// the selection moves on while it runs.
     async fn still(&self, path: std::path::PathBuf, kind: String, mtime: u64, size: u64) -> Option<gtk::gdk::Texture> {
@@ -397,8 +398,8 @@ impl Render {
             return None;
         }
         let stale = self.stale_fn();
-        // TODO(TODO.md): a file that changes while its still is made shows its icon until
-        // reselected.
+        // TODO(TODO.md): a file that changes while its still is made shows its icon
+        // until reselected.
         self.off_thread(path, move |p| crate::thumbnails::still(&p, &kind, mtime, size, stale))
             .await
     }
@@ -480,7 +481,7 @@ impl Render {
             }
         }
 
-        if content_type.starts_with("video/") {
+        if let Some(kind) = crate::media::Kind::of(&content_type) {
             // The still is made by a sandboxed thumbnailer, so it waits for one off
             // the main thread; a file with no local path shows its icon instead.
             let mtime = info.as_ref().map(|i| i.attribute_uint64("time::modified")).unwrap_or(0);
@@ -492,8 +493,8 @@ impl Render {
                 return;
             }
             let icon = info.as_ref().and_then(|i| i.icon());
-            panes.video.show(&file, still.as_ref(), icon.as_ref());
-            panes.stack.set_visible_child_name("video");
+            panes.media.show(&file, kind, still.as_ref(), icon.as_ref());
+            panes.stack.set_visible_child_name("media");
             return;
         }
 
@@ -941,6 +942,9 @@ fn shebang_lang(text: &str) -> Option<&'static str> {
 
 pub fn is_textual(content_type: &str) -> bool {
     content_type.starts_with("text/")
+        // Text by descent, under another name: `.m3u` playlists (`audio/x-mpegurl`),
+        // `.desktop` files and the like.
+        || gio::content_type_is_a(content_type, "text/plain")
         || content_type.ends_with("+xml")
         || content_type.ends_with("+json")
         || matches!(
@@ -1059,5 +1063,7 @@ mod tests {
         assert!(is_textual("application/x-yaml"));
         assert!(!is_textual("image/png"));
         assert!(!is_textual("application/octet-stream"));
+        assert!(is_textual("audio/x-mpegurl"), "an .m3u playlist is text");
+        assert!(!is_textual("audio/mpeg"));
     }
 }

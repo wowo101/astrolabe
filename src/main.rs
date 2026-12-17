@@ -24,6 +24,7 @@ mod du;
 #[cfg(feature = "console")]
 mod favourites;
 mod launch;
+mod media;
 #[cfg(feature = "console")]
 mod results;
 #[cfg(feature = "console")]
@@ -39,7 +40,6 @@ mod thumbnails;
 #[cfg(feature = "treemap")]
 mod treemap;
 mod util;
-mod video;
 
 use tracing_subscriber::EnvFilter;
 
