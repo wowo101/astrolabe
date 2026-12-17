@@ -5,6 +5,45 @@ The *why* behind the project's current state. Newest entries first. `README.md` 
 
 ---
 
+## 2026-12-17 — Videos: thumbnails at any size, a still and a player in the preview
+
+Wolfgang asked for video thumbnails and previews. Row thumbnails already covered videos through
+`ffmpegthumbnailer`, but generation stopped at 50 MiB, GNOME Files' limit. That skipped 101 of the
+658 videos in his home folder. The limit guards against thumbnailers that read the whole file, and
+the video thumbnailer doesn't: it seeks to one frame. Measured on 0.3–1 GiB files, 150–250 ms
+each. So videos now have no size limit; the 15 s timeout and the sandbox's CPU cap still bound a
+bad file. The limit is per content type (`video/*`), since the cost belongs to the thumbnailer's
+way of reading.
+
+The preview showed a video's icon. Three shapes were offered: a still with click-to-play, a player
+that starts on selection, and a still alone with Quick Look for playback. Wolfgang picked the
+still with click-to-play, muted until he turns the sound up. Autoplay would decode every clip the
+arrow keys pass through. It would also run GStreamer in-process on every selected file, where
+the still comes from the same bubblewrapped thumbnailer as the rows. The still is cached at
+`xx-large` (1024 px), so other apps reuse it. A cached `x-large` (512 px) is also accepted;
+anything smaller would show blurred. Measured on a 979 MiB file: 0.7 s to make, 24 ms from the
+cache. With the old cap the same call returned nothing, which is what the test checked against.
+
+GTK 4 has GStreamer built in, so the player (`GtkVideo` over a `GtkMediaFile`) needs no new
+dependency, only the codec packages. Checked off-screen on Broadway: `play()` before the stream is
+prepared still starts it, it stays muted, and pause plus `clear()` closes the file. Any new
+preview, or the stack leaving the video page, stops the player, the way the PDF view drops its
+document. The player and button can't take focus, so the arrow keys stay with the columns.
+
+A review found that making a still could not be cancelled: arrowing through uncached videos
+started one 1024 px run per video passed, each up to 15 s, on GIO's shared blocking pool. Now the
+preview reads the cache first, waits 150 ms of rest before making a still, and the sandbox's poll
+loop kills a thumbnailer whose asker has gone (rows too: a row that scrolls away mid-run now
+stops its thumbnailer, and caches nothing for that file).
+
+DESIGN gains a principle: selecting a video decodes nothing in our own process, and playing it
+is a click. A first draft said no glance decodes untrusted data in-process. That was wrong. GDK
+decodes PNG, JPEG and TIFF in-process; a probe on GTK 4.24 saw no loader child for them, while
+gdk-pixbuf started glycin's bwrap child. The principle was narrowed to video, and the preview
+comment that credited glycin with image decoding was corrected.
+
+---
+
 ## 2026-12-14 — Tab colours: the active tab is chrome
 
 Wolfgang wanted the active tab in the chrome colour (title bar, rail) and the others darker. The

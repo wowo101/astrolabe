@@ -79,8 +79,9 @@ its native Wayland scrolling, which a column browser leans on more than anything
 | `tabs.rs` | the tab list and the tab strip |
 | `column.rs` | one Miller column: list, sorting, selection, rename, drag and drop |
 | `preview.rs` | the preview column: images, text, Markdown, JSON, metadata |
+| `video.rs` | the video preview: still frame, play button, player |
 | `pdf.rs` | the PDF preview: page layout, rendering worker, zoom |
-| `thumbnails.rs` | row thumbnails: cache lookup, sandboxed generation, texture cache |
+| `thumbnails.rs` | row thumbnails and the video preview's still: cache lookup, sandboxed generation, texture cache |
 | `treemap.rs` | the disk-usage map |
 | `du.rs` | the one rule behind every size total |
 | `console.rs` | the command line and per-folder log |

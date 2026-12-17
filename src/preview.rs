@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! File preview: a relm4 component showing a selected file's contents (image /
-//! every page of a PDF / Markdown / pretty JSON / syntax-highlighted text / a
-//! generic icon) below a metadata header. Rendering is
+//! a video's still and player / every page of a PDF / Markdown / pretty JSON /
+//! syntax-highlighted text / a generic icon) below a metadata header. Rendering is
 //! asynchronous: file queries, decoding and reading run off the main thread.
 //! The app shows it as the preview column, right of the selection's column, and
 //! hides that column while a directory is selected.
@@ -22,15 +22,19 @@ const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// Don't decode images past this size into a preview texture — generous for real
 /// photos, but caps a hostile/accidental huge file (a local DoS: decoding a
 /// multi-GB "image" would tie up a worker / exhaust memory). Pixel bombs
-/// (a tiny file that decodes to a gigapixel surface) aren't caught by a byte cap,
-/// but on GTK ≥ 4.20 image decoding runs in glycin's sandboxed, memory-limited
-/// loader, which is the backstop for those.
+/// (a tiny file that decodes to a gigapixel surface) aren't caught by a byte cap.
+/// `Texture::from_file` decodes PNG, JPEG and TIFF in this process with GDK's own
+/// loaders (checked on GTK 4.24: no loader child starts); other formats go through
+/// gdk-pixbuf, which on GTK ≥ 4.20 systems routes them to glycin's sandboxed loader.
 const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Don't render PDFs past this size. The render runs on a worker thread (so it
 /// can't freeze the UI), but a giant document would still spend real CPU/memory
 /// decoding only to fill the preview pane — over the cap the icon shows instead.
 #[cfg(feature = "pdf")]
 const MAX_PDF_BYTES: u64 = 100 * 1024 * 1024;
+/// How long a video's preview waits before making a still that isn't cached: arrowing
+/// through a folder passes each video in less, and starts no thumbnailer for it.
+const STILL_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 /// How long a render may run before the loading page replaces the previous file's
 /// content (about six frames: long enough that a local file never flashes it).
 const LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -54,6 +58,8 @@ struct ImagePage {
 struct Panes {
     stack: gtk::Stack,
     image_page: ImagePage,
+    /// A video's still, with a play button that swaps in a player.
+    video: crate::video::VideoPage,
     /// Every page of a PDF, scrolling.
     #[cfg(feature = "pdf")]
     pdf: crate::pdf::PdfView,
@@ -278,6 +284,11 @@ impl SimpleComponent for Preview {
             pdf
         };
 
+        // A video's still and player. Leaving its page stops the player.
+        let video = crate::video::VideoPage::new();
+        stack.add_named(video.widget(), Some("video"));
+        video.stop_when_left(&stack);
+
         // The metadata header, then the content below it.
         root.append(&meta);
         root.append(&stack);
@@ -290,6 +301,7 @@ impl SimpleComponent for Preview {
                     scroll: image_scroll,
                     zoom,
                 },
+                video,
                 #[cfg(feature = "pdf")]
                 pdf,
                 icon,
@@ -331,8 +343,10 @@ impl SimpleComponent for Preview {
 }
 
 impl Preview {
-    /// Invalidate any in-flight render; returns the new generation.
+    /// Invalidate any in-flight render and stop a playing video; returns the new
+    /// generation.
     fn supersede(&self) -> u64 {
+        self.panes.video.stop();
         self.render_gen.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -360,6 +374,33 @@ struct Render {
 impl Render {
     fn stale(&self) -> bool {
         self.current.load(Ordering::Relaxed) != self.gen
+    }
+
+    /// [`Render::stale`] for a worker thread.
+    fn stale_fn(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let (current, gen) = (self.current.clone(), self.gen);
+        move || current.load(Ordering::Relaxed) != gen
+    }
+
+    /// A video's still: the cached one, else – once the selection has rested for
+    /// [`STILL_SETTLE`] – one made by the sandboxed thumbnailer, which is killed if
+    /// the selection moves on while it runs.
+    async fn still(&self, path: std::path::PathBuf, kind: String, mtime: u64, size: u64) -> Option<gtk::gdk::Texture> {
+        let cached = self
+            .off_thread(path.clone(), move |p| crate::thumbnails::cached_still(&p, mtime, size))
+            .await;
+        if cached.is_some() {
+            return cached;
+        }
+        gtk::glib::timeout_future(STILL_SETTLE).await;
+        if self.stale() {
+            return None;
+        }
+        let stale = self.stale_fn();
+        // TODO(TODO.md): a file that changes while its still is made shows its icon until
+        // reselected.
+        self.off_thread(path, move |p| crate::thumbnails::still(&p, &kind, mtime, size, stale))
+            .await
     }
 
     async fn run(self, file: gio::File, at_line: Option<u32>) {
@@ -439,14 +480,30 @@ impl Render {
             }
         }
 
+        if content_type.starts_with("video/") {
+            // The still is made by a sandboxed thumbnailer, so it waits for one off
+            // the main thread; a file with no local path shows its icon instead.
+            let mtime = info.as_ref().map(|i| i.attribute_uint64("time::modified")).unwrap_or(0);
+            let still = match file.path() {
+                Some(path) => self.still(path, content_type.clone(), mtime, size).await,
+                None => None,
+            };
+            if self.stale() {
+                return;
+            }
+            let icon = info.as_ref().and_then(|i| i.icon());
+            panes.video.show(&file, still.as_ref(), icon.as_ref());
+            panes.stack.set_visible_child_name("video");
+            return;
+        }
+
         #[cfg(feature = "pdf")]
         if content_type == "application/pdf" && size <= MAX_PDF_BYTES {
             if let Some(path) = file.path() {
                 // poppler opens and renders on the document's own worker thread;
                 // the spinner shows until the page sizes are in.
                 panes.stack.set_visible_child_name("loading");
-                let (current, gen) = (self.current.clone(), self.gen);
-                let loaded = crate::pdf::load(path, move || current.load(Ordering::Relaxed) != gen).await;
+                let loaded = crate::pdf::load(path, self.stale_fn()).await;
                 if self.stale() {
                     tracing::debug!(gen = self.gen, "pdf load discarded (stale)");
                     return;
@@ -489,10 +546,9 @@ impl Render {
         I: Send + 'static,
         T: Send + 'static,
     {
-        let current = self.current.clone();
-        let gen = self.gen;
+        let stale = self.stale_fn();
         gio::spawn_blocking(move || {
-            if current.load(Ordering::Relaxed) != gen {
+            if stale() {
                 return None;
             }
             work(input)

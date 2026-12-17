@@ -527,3 +527,12 @@ pdfpage {
 .pdf-bar label {
     margin: 0 4px;
 }
+
+/* The play button over a video's still in the preview. */
+.video-play {
+    min-width: 56px;
+    min-height: 56px;
+}
+.video-play image {
+    -gtk-icon-size: 24px;
+}

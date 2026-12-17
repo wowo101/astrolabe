@@ -39,6 +39,7 @@ mod thumbnails;
 #[cfg(feature = "treemap")]
 mod treemap;
 mod util;
+mod video;
 
 use tracing_subscriber::EnvFilter;
 

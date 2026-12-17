@@ -397,6 +397,14 @@ filesystem effect, no undo, not recorded. So there are two preview surfaces by i
 glance we own (fast, always visible) and an on-demand floating look we borrow (fuller, the
 platform's) – and we don't reimplement the latter.
 
+**Selecting a video decodes nothing in our own process; playing it is a deliberate click.** A
+video's glance is a still frame from the bubblewrapped thumbnailers that make row thumbnails.
+GStreamer, a large decoder surface, runs in-process only after a click on Play, and starts muted.
+Other glances already decode in-process under size caps: GDK's loaders for PNG, JPEG and TIFF
+(checked on GTK 4.24; other image formats go through glycin's sandbox) and poppler for PDFs. Video
+is held to a stricter line because every arrow-key step through a folder would otherwise decode a
+file, with sound.
+
 **The input is an assisted command line.** It completes **live as you type** (one match → dim ghost
 text accepted with Tab; several → a dropdown at the fragment), suggests this directory's **past typed
 commands** through the same surface, and **highlights shell syntax** (GtkSourceView) – so the command
